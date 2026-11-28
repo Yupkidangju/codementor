@@ -21,6 +21,7 @@ export type {
     ModelCache,
     ModelSpec,
     ModelUserOverride,
+    PromptProfile,
     ProviderModelCache,
     RemoteFileRef,
     SessionSummary,

@@ -4,6 +4,7 @@
     type ChatMessage,
   } from '../../bindings/codementor/internal/session/models.js';
   import type { MediaStatusEvent } from '../../bindings/codementor/internal/app/index.js';
+  import type { VisualZoomPayload } from '../lib/richRender.js';
   import MessageItem from './MessageItem.svelte';
 
   interface Props {
@@ -22,6 +23,7 @@
     onOpenRecentWorkspace: (path: string) => void;
     onDraftHandoff: (messageId: string) => void;
     onOpenHandoffDoc: (docId: string) => void;
+    onZoomVisual?: (payload: VisualZoomPayload) => void;
   }
 
   let {
@@ -40,6 +42,7 @@
     onOpenRecentWorkspace,
     onDraftHandoff,
     onOpenHandoffDoc,
+    onZoomVisual,
   }: Props = $props();
 
   let feedEl: HTMLElement | undefined = $state();
@@ -128,16 +131,17 @@
       </div>
     {:else}
       {#each messages as m (m.messageId)}
-        <MessageItem message={m} {hasWorkspace} {onDraftHandoff} {onOpenHandoffDoc} />
+        <MessageItem message={m} {hasWorkspace} {onDraftHandoff} {onOpenHandoffDoc} {onZoomVisual} />
       {/each}
 
       {#if streamingMessage}
         <MessageItem
           message={streamingMessage}
-          isStreaming={true}
+          isStreaming={streamingMessage.status !== 'error' && isBusy}
           {hasWorkspace}
           {onDraftHandoff}
           {onOpenHandoffDoc}
+          {onZoomVisual}
         />
       {/if}
     {/if}

@@ -34,16 +34,17 @@ type ToolReadRecord struct {
 	DurationMs int64  `json:"durationMs"`
 }
 
-// RemoteFileRef tracks a file uploaded via Gemini Files API along with its local TTL guard.
+// RemoteFileRef tracks a file uploaded via Gemini Files API along with its content digest and local TTL guard.
 type RemoteFileRef struct {
-	LocalRelPath string          `json:"localRelPath"`
-	RemoteName   string          `json:"remoteName"`
-	FileURI      string          `json:"fileUri"`
-	MimeType     string          `json:"mimeType"`
-	State        RemoteFileState `json:"state"`
-	UploadedAt   string          `json:"uploadedAt"`
-	ExpiresAt    string          `json:"expiresAt"`
-	DeleteError  string          `json:"deleteError,omitempty"`
+	LocalRelPath  string          `json:"localRelPath"`
+	RemoteName    string          `json:"remoteName"`
+	FileURI       string          `json:"fileUri"`
+	MimeType      string          `json:"mimeType"`
+	ContentSHA256 string          `json:"contentSha256,omitempty"`
+	State         RemoteFileState `json:"state"`
+	UploadedAt    string          `json:"uploadedAt"`
+	ExpiresAt     string          `json:"expiresAt"`
+	DeleteError   string          `json:"deleteError,omitempty"`
 }
 
 // TokenUsage stores per-message and session token accounting returned by a provider.
@@ -68,38 +69,45 @@ type HandoffActionRecord struct {
 
 // ChatMessage represents a single user or advisor message in a session.
 type ChatMessage struct {
-	MessageID      string                `json:"messageId"`
-	Role           string                `json:"role"` // "user" | "assistant"
-	Mode           AdvisorModeID         `json:"mode"`
-	ModelID        string                `json:"modelId,omitempty"`
-	ReasoningLevel ReasoningLevel        `json:"reasoningLevel,omitempty"`
-	Status         string                `json:"status,omitempty"` // "" | "complete" | "cancelled" | "error"
-	ErrorMessage   string                `json:"errorMessage,omitempty"`
-	Content        string                `json:"content"`
-	ThoughtContent string                `json:"thoughtContent,omitempty"`
-	Attachments    []AttachmentInput     `json:"attachments,omitempty"`
-	ToolReads      []ToolReadRecord      `json:"toolReads,omitempty"`
-	HandoffActions []HandoffActionRecord `json:"handoffActions,omitempty"`
-	Usage          *TokenUsage           `json:"usage,omitempty"`
-	CreatedAt      string                `json:"createdAt"`
+	MessageID         string                `json:"messageId"`
+	Role              string                `json:"role"` // "user" | "assistant"
+	Mode              AdvisorModeID         `json:"mode"`
+	ModelID           string                `json:"modelId,omitempty"`
+	ReasoningLevel    ReasoningLevel        `json:"reasoningLevel,omitempty"`
+	PromptProfileID   string                `json:"promptProfileId,omitempty"`
+	PromptProfileName string                `json:"promptProfileName,omitempty"`
+	Status            string                `json:"status,omitempty"` // "" | "complete" | "cancelled" | "error"
+	ErrorMessage      string                `json:"errorMessage,omitempty"`
+	Content           string                `json:"content"`
+	ThoughtContent    string                `json:"thoughtContent,omitempty"`
+	Attachments       []AttachmentInput     `json:"attachments,omitempty"`
+	ToolReads         []ToolReadRecord      `json:"toolReads,omitempty"`
+	HandoffActions    []HandoffActionRecord `json:"handoffActions,omitempty"`
+	Usage             *TokenUsage           `json:"usage,omitempty"`
+	CreatedAt         string                `json:"createdAt"`
 }
 
-// ChatSession persists a conversation, pinned prefix map, cumulative telemetry, and remote file refs.
+// ChatSession persists a conversation, pinned prefix map & workspace rules, cumulative telemetry, and remote file refs.
 type ChatSession struct {
-	SessionID            string          `json:"sessionId"`
-	WorkspaceHash        string          `json:"workspaceHash"`
-	Title                string          `json:"title"`
-	Mode                 AdvisorModeID   `json:"mode"`
-	ProviderID           ProviderID      `json:"providerId,omitempty"`
-	ModelID              string          `json:"modelId,omitempty"`
-	ReasoningLevel       ReasoningLevel  `json:"reasoningLevel,omitempty"`
-	PinnedProjectMap     string          `json:"pinnedProjectMap,omitempty"`
-	PinnedProjectMapToks int             `json:"pinnedProjectMapToks,omitempty"`
-	SessionUsage         TokenUsage      `json:"sessionUsage"`
-	Messages             []ChatMessage   `json:"messages"`
-	RemoteFiles          []RemoteFileRef `json:"remoteFiles,omitempty"`
-	CreatedAt            string          `json:"createdAt"`
-	UpdatedAt            string          `json:"updatedAt"`
+	SessionID                string          `json:"sessionId"`
+	WorkspaceHash            string          `json:"workspaceHash"`
+	Title                    string          `json:"title"`
+	Mode                     AdvisorModeID   `json:"mode"`
+	ProviderID               ProviderID      `json:"providerId,omitempty"`
+	ModelID                  string          `json:"modelId,omitempty"`
+	ReasoningLevel           ReasoningLevel  `json:"reasoningLevel,omitempty"`
+	PromptProfileID          string          `json:"promptProfileId,omitempty"`
+	PinnedProjectMap             string          `json:"pinnedProjectMap,omitempty"`
+	PinnedProjectMapToks         int             `json:"pinnedProjectMapToks,omitempty"`
+	PinnedWorkspaceRules         string          `json:"pinnedWorkspaceRules,omitempty"`
+	PinnedWorkspaceRulesToks     int             `json:"pinnedWorkspaceRulesToks,omitempty"`
+	PinnedWorkspaceRuleFiles     []string        `json:"pinnedWorkspaceRuleFiles,omitempty"`
+	PinnedWorkspaceRulesCaptured bool            `json:"pinnedWorkspaceRulesCaptured,omitempty"`
+	SessionUsage                 TokenUsage      `json:"sessionUsage"`
+	Messages                 []ChatMessage   `json:"messages"`
+	RemoteFiles              []RemoteFileRef `json:"remoteFiles,omitempty"`
+	CreatedAt                string          `json:"createdAt"`
+	UpdatedAt                string          `json:"updatedAt"`
 }
 
 // SessionSummary provides lightweight metadata and usage summary for listing sessions.

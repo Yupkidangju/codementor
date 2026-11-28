@@ -18,14 +18,15 @@ const HandoffDirName = "_codementor_handoff"
 // WorkspaceSummary describes an opened read-only workspace folder.
 // Spec: §11.2.
 type WorkspaceSummary struct {
-	RootPath      string `json:"rootPath"`
-	WorkspaceHash string `json:"workspaceHash"`
-	TotalFiles    int    `json:"totalFiles"`
-	SkippedCount  int    `json:"skippedCount"`
-	Truncated     bool   `json:"truncated"`
-	ReadOnly      bool   `json:"readOnly"`
-	HandoffDir    string `json:"handoffDir"`
-	HandoffCount  int    `json:"handoffCount"`
+	RootPath      string           `json:"rootPath"`
+	WorkspaceHash string           `json:"workspaceHash"`
+	TotalFiles    int              `json:"totalFiles"`
+	SkippedCount  int              `json:"skippedCount"`
+	Truncated     bool             `json:"truncated"`
+	ReadOnly      bool             `json:"readOnly"`
+	HandoffDir    string           `json:"handoffDir"`
+	HandoffCount  int              `json:"handoffCount"`
+	Grounding     GroundingContext `json:"grounding"`
 }
 
 // FileEntry describes a file or folder node in the filtered workspace index.
@@ -49,6 +50,9 @@ type Workspace struct {
 	workspaceHash string
 	gitignore     *GitIgnoreMatcher
 	files         []FileEntry
+	rulePrompt    string
+	ruleTokens    int
+	ruleFiles     []WorkspaceRuleFile
 	summary       WorkspaceSummary
 	mu            sync.RWMutex
 }
@@ -154,11 +158,15 @@ func NormalizeRelPath(rel string) (string, error) {
 //  2. Per-segment Lstat + ReparsePoint (junction/symlink) rejection inside os.Root
 //  3. Canonical resolved target check ensuring the final resolved path stays inside canonical root and passes Denylist
 func (w *Workspace) openSafeRegularFile(relPath string) (*os.File, string, error) {
+	return w.openSafeRegularFileOpts(relPath, false)
+}
+
+func (w *Workspace) openSafeRegularFileOpts(relPath string, bypassGitIgnore bool) (*os.File, string, error) {
 	norm, err := NormalizeRelPath(relPath)
 	if err != nil {
 		return nil, "", err
 	}
-	if IsHardDenied(norm) || w.isIgnored(norm, false) {
+	if IsHardDenied(norm) || (!bypassGitIgnore && w.isIgnored(norm, false)) {
 		return nil, "", fmt.Errorf("%w: %s", ErrDeniedPath, norm)
 	}
 	if w.root == nil {
@@ -170,7 +178,7 @@ func (w *Workspace) openSafeRegularFile(relPath string) (*os.File, string, error
 	for i := range segs {
 		prefix := strings.Join(segs[:i+1], "/")
 		isDirSeg := i < len(segs)-1
-		if IsHardDenied(prefix) || w.isIgnored(prefix, isDirSeg) {
+		if IsHardDenied(prefix) || (!bypassGitIgnore && w.isIgnored(prefix, isDirSeg)) {
 			return nil, "", fmt.Errorf("%w: %s", ErrDeniedPath, prefix)
 		}
 		info, lerr := w.root.Lstat(prefix)
@@ -202,7 +210,7 @@ func (w *Workspace) openSafeRegularFile(relPath string) (*os.File, string, error
 		return nil, "", fmt.Errorf("%w: canonical escape for %s", ErrPathEscape, norm)
 	}
 	resolvedRel := filepath.ToSlash(relCanon)
-	if IsHardDenied(resolvedRel) || w.isIgnored(resolvedRel, false) {
+	if IsHardDenied(resolvedRel) || (!bypassGitIgnore && w.isIgnored(resolvedRel, false)) {
 		return nil, "", fmt.Errorf("%w: %s", ErrDeniedPath, resolvedRel)
 	}
 

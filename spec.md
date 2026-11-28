@@ -1,8 +1,8 @@
 # CodeMentor Master Specification (`spec.md`)
 
-**문서 버전:** `0.2.0`  
-**기준일:** 2026-11-28  
-**상태:** v0.2.0 Production Specification (제1차 독립 감사 보완 반영)
+**문서 버전:** `0.3.0`  
+**기준일:** 2026-11-29  
+**상태:** v0.3.0 Specification (리치 오프라인 Markdown/Mermaid/Chart.js/KaTeX, 그라운딩 컨텍스트, `AGENTS.md`/`CLAUDE.md` 자동 인식, 마스터 프롬프트 프로파일 실시간 전환)
 
 ---
 
@@ -20,7 +20,7 @@
 | 항목 | 확정 값 |
 | --- | --- |
 | **프로젝트명** | `CodeMentor` |
-| **기준 버전** | `0.2.0` |
+| **기준 버전** | `0.3.0` |
 | **제품 성격** | 로컬 폴더 기반 Read-Only AI 코드·산출물 리뷰/설계 조언자 데스크톱 앱 |
 | **실행 형태** | 단일 GUI 데스크톱 애플리케이션 (Windows 10/11 우선 지원) |
 | **대상 사용자** | IDE나 작업창 옆에 작은 창을 띄워 독립된 제3자의 코드 리뷰, 설계 트레이드오프 검토, 산출물 평가, Hand-off 문서 초안 작성을 받고 싶은 개발자/기획자 |
@@ -137,6 +137,9 @@ CodeMentor/
 │   ├── workspace/                       # os.Root 기반 Read-Only 스캐너, Denylist, 검색
 │   │   ├── root_fs.go
 │   │   ├── filter.go
+│   │   ├── reparse_windows.go
+│   │   ├── reparse_other.go
+│   │   ├── grounding.go                 # GroundingContext, .git/HEAD 읽기전용 힌트, AGENTS.md/CLAUDE.md 탐색
 │   │   ├── scanner.go
 │   │   └── reader.go
 │   ├── handoff/                         # _codementor_handoff/ 전용 생성(O_EXCL) 및 소유권 관리
@@ -168,9 +171,10 @@ CodeMentor/
 │   ├── advisor/                         # 통합 제3자 조언자, 적응형 추론, Read-Only + 샌드박스 Hand-off Tool 루프
 │   │   ├── modes.go
 │   │   └── loop.go
-│   └── session/                         # %LOCALAPPDATA%\CodeMentor 영속성 (config, cache, sessions)
+│   └── session/                         # %LOCALAPPDATA%\CodeMentor 영속성 (config, cache, prompt_profiles, sessions)
 │       ├── paths.go
 │       ├── config_store.go
+│       ├── prompt_store.go
 │       └── session_store.go
 └── frontend/
     ├── package.json
@@ -182,7 +186,11 @@ CodeMentor/
         ├── App.svelte
         ├── styles/
         │   └── tokens.css               # 기업형 스위스 디자인 토큰
-        ├── lib/                         # Wails 이벤트·서비스 브리지, XSS 정화 Markdown 렌더, 토큰/캐시 포맷터
+        ├── lib/                         # Wails 브리지, markdown-it+DOMPurify+KaTeX+Mermaid+Chart.js 렌더, 토큰 포맷터
+        │   ├── bridge.ts
+        │   ├── markdown.ts
+        │   ├── richRender.ts
+        │   └── tokens.ts
         └── components/
             ├── HeaderBar.svelte
             ├── WorkspaceStrip.svelte
@@ -190,6 +198,7 @@ CodeMentor/
             ├── MessageFeed.svelte
             ├── MessageItem.svelte
             ├── Composer.svelte
+            ├── VisualZoomModal.svelte
             ├── FilesDrawer.svelte
             ├── HandoffDrawer.svelte
             ├── SessionsDrawer.svelte
@@ -232,8 +241,8 @@ idle
 streaming ◀──▶ tool_reading (턴당 최대 8회 도구 호출)
   ├── (정상 완료 + 세션 저장 성공) ──▶ idle (codementor:chat:done)
   ├── (중단 요청) ──▶ cancelling ──▶ idle (부분 답변 보존 저장 후 codementor:chat:done reason="cancelled", 빈 응답 미저장)
-  ├── (제공자 스트림/네트워크 실패) ──▶ 부분 답변 status="error" 저장 후 codementor:chat:error (done 미발행)
-  └── (세션 저장 실패) ──▶ error (ERR_SESSION_SAVE_FAILED 발행, done 미발행, 화면 부분 본문 보존)
+  ├── (제공자 스트림/네트워크 실패) ──▶ 부분 답변 status="error" 저장 후 codementor:chat:error (done 미발행; 저장 실패가 겹치면 ERR_SESSION_SAVE_FAILED / retryable=false 발행 및 화면 부분 본문 보존)
+  └── (세션 저장 실패) ──▶ error (ERR_SESSION_SAVE_FAILED / retryable=false 발행, done 미발행, 화면 부분 본문 보존 및 복사 가능)
 ```
 
 ---
@@ -251,9 +260,15 @@ streaming ◀──▶ tool_reading (턴당 최대 8회 도구 호출)
   - **Self-Isolation 예외 규칙**: `_codementor_handoff/` 디렉터리 내부는 사용자가 생성한 Hand-off 산출물 조회를 위해 읽기는 허용하나, 쓰기는 오직 `internal/handoff`만 수행한다.
 - **인덱싱 및 읽기 제한**:
   - 최대 인덱싱 엔트리 수: `10,000`개 (초과 시 `truncated: true` 플래그 및 경고 배지 표시)
-  - `read_file(path, startLine, endLine)`: 텍스트 UTF-8 검증(초기 `8 KiB` 내 `0x00` 바이트 포함 시 바이너리로 판정), 1회 최대 `300`라인 또는 `64 KiB` 반환.
+  - `read_file(path, startLine, endLine)`: 텍스트 UTF-8 검증(초기 `8 KiB` 샘플 끝의 잘린 멀티바이트 UTF-8 문자 경계는 실제 잘못된 UTF-8/NUL 바이트와 구분해 허용), 1회 최대 `300`라인 또는 `64 KiB` 반환.
   - `search_text(query, globFilter)`: 정규식 또는 리터럴 검색, 파일당 `1 MiB` 상한, 최대 매치 `50`건, 타임아웃 `3,000 ms`.
   - AI 턴당 Tool 상한: 최대 `8`회 호출, 누적 Tool 응답 바이트 상한 `48,000 bytes`.
+
+- **GroundingContext & 워크스페이스 규칙(`AGENTS.md` / `CLAUDE.md`) 자동 인식 (`v0.3.0`)**:
+  - 폴더 스캔 시 `GroundingContext{kind: "local_fs", displayLabel: "LOCAL", targetPath, gitBranch, ruleFiles}`를 생성해 UI가 현재 그라운딩 대상을 항상 표시하고 향후 Git 워크트리/커밋 그라운딩으로 확장할 수 있게 한다.
+  - `gitBranch` 힌트는 `w.root.Lstat(".git")` 및 `w.root.Lstat(".git/HEAD")`가 리파스 포인트/심볼릭 링크가 아닌 일반 디렉터리·파일(`<= 256B`)일 때만 읽기 전용으로 추출하며, `.git/` 디렉터리 전체는 여전히 인덱서 및 모든 AI 도구(`list_dir`, `read_file`, `search_text`)와 첨부에서 영구 차단한다.
+  - `AutoLoadWorkspaceRules == true`(기본값)일 때 `AGENTS.md`, `CLAUDE.md`, `.claude/CLAUDE.md` 후보를 `openSafeRuleFile`(`os.OpenRoot`, 세그먼트 `Lstat` + Windows Reparse Point 거부, `filepath.EvalSymlinks` 루트 격리, `IsHardDenied`, 전체 읽기 바이트 기준 UTF-8 텍스트 검증)로 읽어 합산 `24 KiB`(`MaxWorkspaceRulesBytes`) 상한 내에서 **완전한 UTF-8 룬 경계까지 보존해 절단**한 뒤 시스템 프롬프트에 포함한다(`.claude/CLAUDE.md`만 개인 로컬 룰 활용을 위해 `.gitignore` 예외 허용).
+  - 단, `AGENTS.md`/`CLAUDE.md`는 신뢰되지 않은 프로젝트 데이터로 간주해 우선순위를 **Core Safety > 사용자 마스터 프롬프트 > 프로젝트 규칙(`AGENTS.md`/`CLAUDE.md`)**으로 제한하며, `SEC-F001` Hand-off 쓰기 권한 승인(`allowHandoffWrite`)에는 절대 영향을 주지 않는다.
 
 ### 10.2 Dynamic Model Catalog (`internal/llm/catalog`) — Zero Hardcoding
 코드와 설정 기본값에 어떠한 모델 ID 배열이나 모델별 토큰 한계 매핑 테이블도 포함하지 않는다.
@@ -274,7 +289,7 @@ Gemini 모델이 다양한 파일을 인식하는 API 메커니즘을 기준으�
 
 #### Gemini의 파일 인식 메커니즘 (설계 반영 근거)
 1. **Inline Data (`inline_data: { mime_type, data(base64) }`)**: 요청 본문에 base64 인코딩으로 직접 포함한다. Base64 오버헤드(~33%)를 고려해 본 앱에서는 원시 파일 **`15 MiB` 이하**의 이미지·PDF(및 선택적 소형 OOXML)에만 적용한다.
-2. **Gemini Files API (`file_data: { file_uri, mime_type }`)**: 대용량 PDF·오디오·비디오에 대해 2단계 Resumable Upload(`POST /upload/v1beta/files`, `X-Goog-Upload-Protocol: resumable`, `start` → `upload, finalize`)로 업로드한다. 오디오·비디오는 서버 트랜스코딩 동안 `state: "PROCESSING"`이므로 `GET /v1beta/{file.name}`을 폴링하여 `state: "ACTIVE"`가 된 후에만 `generateContent`에 `file_data.file_uri`로 전달한다. 업로드된 파일은 Google 서버에서 **48시간 후 자동 만료**된다.
+2. **Gemini Files API (`file_data: { file_uri, mime_type }`)**: 대용량 PDF·오디오·비디오에 대해 2단계 Resumable Upload(`POST /upload/v1beta/files`, `X-Goog-Upload-Protocol: resumable`, `start` → `upload, finalize`)로 업로드한다. 서버가 `file.name`을 발급한 시점(`PROCESSING` 포함)부터 파일 단위로 `PROCESSING`/`ACTIVE` 상태 이벤트를 송출하기 **직전** 및 상태 전이(`PROCESSING -> ACTIVE/FAILED`)마다 즉시 세션 파일(`sessions/<wsHash>/<sessionId>.json`)에 `RemoteFileRef`를 영속화한다. 영속화 실패(`ErrRemoteRefPersist`)는 무시하지 않고 즉시 준비 단계를 중단하여 호출자에게 `ERR_SESSION_SAVE_FAILED` (`Retryable: false`)로 전파한다. `ACTIVE` 대기 중 취소·폴링 실패·타임아웃이 발생하더라도 이미 발급된 참조가 세션에 남아 `원격정리`·삭제 정리가 누락되지 않는다. 단, 모델 대화 입력(`file_data.file_uri`)에는 오직 `state == "ACTIVE"`에 도달한 파일만 전달하며, 업로드된 파일은 Google 서버에서 **48시간 후 자동 만료**된다.
 3. **Office 문서(`.docx`, `.xlsx`) 처리 전략**: 최신 Gemini 모델은 OOXML 공식 MIME을 직접 인식하나 구형 모델/타 제공자(`openai_compat`, `anthropic`)나 특정 모델 체크포인트에서는 `400 Unsupported MIME type` 오류가 발생할 수 있다. 따라서 **Pure-Go ZIP/XML 텍스트 추출(`office_extracted_text`)을 모든 제공자 공통 1차 경로**로 채택하고, Gemini에서 사용자가 `"Gemini Native Office (실험적)"` 토글을 켠 경우에만 OOXML MIME을 직접 전송하며 `400 Unsupported MIME` 수신 시 즉시 Pure-Go 추출기로 자동 폴백한다.
 
 #### 4-Tier 지원 매트릭스
@@ -287,14 +302,15 @@ Gemini 모델이 다양한 파일을 인식하는 API 메커니즘을 기준으�
 | **Tier 3B** | Office (`application/vnd.openxmlformats-officedocument.wordprocessingml.document`, `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`) | 기본: `office_extracted_text` (`.docx` → 단락·제목·표 Markdown, `.xlsx` → 시트별 CSV + 셀 좌표)<br>옵션: Gemini Native OOXML (`400` 시 자동 폴백) | 아카이브 `<= 25 MiB`, Zip-Bomb 방어(압축 해제 총량 `<= 50 MiB`, 엔트리 `<= 500`개), `.xlsx` 시트 최대 `20`개 / 시트당 최대 `2,000`행 | 기본 경로: 전체<br>Native 경로: `gemini` | Phase 3 |
 | **Tier 4** | 오디오 (`audio/wav`, `audio/mpeg`, `audio/aiff`, `audio/aac`, `audio/ogg`, `audio/flac`)<br>비디오 (`video/mp4`, `video/mpeg`, `video/mov`, `video/avi`, `video/flv`, `video/mpg`, `video/webm`, `video/wmv`, `video/3gpp`) | `gemini_files_api` (Resumable Upload + `ACTIVE` 폴링 + `file_uri` 참조) | 앱 기본 `<= 200 MiB` (설정 최대 `2 GiB`), **명시적 사용자 첨부 시에만 업로드**, 48h TTL 관리 (`47h` 로컬 만료 가드) | `gemini` 전용 (타 제공자 선택 시 첨부 전 `ERR_PROVIDER_UNSUPPORTED_MEDIA` 차단 및 안내) | Phase 4 |
 
-- **매직 바이트 검증**: 첨부 전 파일 확장자 신뢰를 금지하고, 앞 `512 bytes` 매직 바이트(`http.DetectContentType` + OOXML/RIFF/MP4 시그니처 보강)를 검사해 확장자 위조나 알 수 없는 바이너리를 차단한다.
+- **매직 바이트 검증 및 live 파일 검사 (`IMP-F005`)**: 첨부 전 파일 확장자 신뢰를 금지하고, 앞 `512 bytes` 매직 바이트(`http.DetectContentType` + OOXML/RIFF/MP4 시그니처 보강)를 검사해 확장자 위조나 알 수 없는 바이너리를 차단한다. 또한 전송 전 미리보기(`EstimateSingleAttachment`, `PreviewFileMetaForModel`, `EstimateTurnBudget`)와 실제 전송(`PrepareAttachments`) 모두 인덱스 캐시 크기가 아닌 **현재 디스크 파일을 `os.Root`·리파스 검사로 안전하게 열어 얻은 live 크기(`Stat().Size()`)와 매직 바이트 정체성(`InspectAttachment`)**을 사용한다.
+- **원격 파일 콘텐츠 해시 재사용 검증 (`DBG-F009`)**: Gemini Files API 재사용(`findReusableRemoteRef`)은 단순 상대경로 일치가 아니라 실제 업로드된 안전한 바이트의 `SHA-256` 해시(`RemoteFileRef.ContentSHA256`)가 현재 첨부 파일 내용과 일치하고 `state == "active"`, `fileUri != ""`, 만료 전(`uploadedAt + 47h`)일 때만 허용한다. `ContentSHA256`가 비어 있는 레거시 세션 참조는 맹목 재사용하지 않고 안전하게 재업로드하며, 새 업로드와 기존 `remoteName`은 세션 `remoteFiles`에 함께 보존되어 `CleanupRemoteFiles`/`DeleteSession`으로 정리할 수 있다.
 
 ### 10.4 Unified Advisor, Adaptive Reasoning & Prompt Caching (`internal/advisor`, `internal/llm/providers`)
 
 1. **통합 제3자 조언자 프롬프트 및 서버 기반 Hand-off 쓰기 승인 (`SEC-F001`)**:
    - 상단 고정 모드 탭 없이 단일 통합 제3자 조언자 프롬프트로 코드 리뷰·설계 비교·산출물 평가·아키텍처 조언을 자연스럽게 수행한다.
    - 모든 응답은 `[관찰된 사실(파일:라인)]`과 `[제안/추론]`을 분리한다.
-   - **서버 측 턴 권한 게이트**: 기존 프로젝트 파일에 대한 Read-Only 도구(`list_dir`, `read_file`, `search_text`) 외의 쓰기 도구(`create_handoff_doc`, `update_handoff_doc`)는 **사용자 명시 요청 flag(`AllowHandoffWrite`) 또는 사용자의 현재 턴 입력 프롬프트(`PromptRequestsHandoffWrite(userPrompt)`)에서 직접 Hand-off 생성/갱신 의사가 확인된 턴에만** 도구 정의에 포함(발행)하고 실행 시에도 재검증한다. 모델이 반환한 도구 호출 인자나 소스 파일 내 프롬프트 인젝션 텍스트로는 절대 쓰기 권한을 획득할 수 없다. 두 도구는 내부적으로 `handoff.Store`의 `os.OpenRoot(_codementor_handoff)` 격리, `os.O_CREATE|O_EXCL`, 소유권 레지스트리 및 SHA-256 충돌 검사를 그대로 강제한다.
+   - **서버 측 턴 권한 게이트 (Option A — Fail-Closed 긍정 Allow-List + 턴별 UI 토글)**: 기존 프로젝트 파일에 대한 Read-Only 도구(`list_dir`, `read_file`, `search_text`) 외의 쓰기 도구(`create_handoff_doc`, `update_handoff_doc`)는 **신뢰되는 턴별 UI 선택(`Hand-off 쓰기` 토글 → `SendMessageRequest.AllowHandoffWrite`, 기본 `false`, 전송 후 자동 리셋) 또는 사용자의 현재 턴 입력 프롬프트(`PromptRequestsHandoffWrite(userPrompt)`)에서 긍정적인 현재 턴 파일 작성·저장·갱신 요청이 명확한 절(clause)로 확인된 턴에만** 도구 정의에 포함(발행)하고 실행 시에도 재검증한다. `PromptRequestsHandoffWrite`는 Fail-Closed 긍정 allow-list 기반으로 동작해 인용구, 부정문, 과거 사실·이력 조회(예: *"Did we create a handoff document yesterday?"*, *"어제 인계 문서를 작성했나요?"*), 가정·확인 질문, 규칙·방법을 묻는 설명 요청(예: *"Explain how to create a handoff document."*, *"인계 문서의 작성 규칙을 설명해 주세요"*), 읽기 후 **채팅 출력/요약** 요청(예: *"기존 인계 문서를 읽고, 그 내용을 채팅에 세 줄로 정리해 주세요"*) 및 해석이 모호한 표현에서는 항상 `false`(읽기 전용)로 판정한다. 모호한 자연어를 쓰기로 승인해야 할 때는 사용자가 Composer의 `Hand-off 쓰기` 토글로 명시 승인한다. 모델이 반환한 도구 호출 인자나 소스 파일/`AGENTS.md` 내 프롬프트 인젝션 텍스트로는 절대 쓰기 권한을 획득할 수 없다. 두 도구는 내부적으로 `handoff.Store`의 `os.OpenRoot(_codementor_handoff)` 격리, `os.O_CREATE|O_EXCL`, 소유권 레지스트리 및 SHA-256 충돌 검사를 그대로 강제한다.
 
 2. **적응형 추론 수준 (`ReasoningLevel`: `default | off | minimal | low | medium | high | xhigh`)**:
    - **Gemini**:
@@ -304,11 +320,18 @@ Gemini 모델이 다양한 파일을 인식하는 API 메커니즘을 기준으�
    - **Anthropic**: `thinking: { type: "enabled", budget_tokens }` 및 `thinking_delta` 스트리밍을 지원하며, `400` 시 `reasoningParamMode = "none"`으로 폴백한다.
    - **OpenAI 호환**: `reasoning_effort` 파라미터 및 `reasoning_content` / `completion_tokens_details.reasoning_tokens`를 지원한다.
 
-3. **프롬프트 캐시 히트(Prefix Pinning) 및 실시간 텔레메트리**:
-   - **Prefix Pinning**: 세션 첫 턴에 생성한 `ProjectMap`을 `ChatSession.PinnedProjectMap`에 고정해 후속 턴의 앞부분(Prefix) 바이트 동일성을 유지한다. (이후 조회/변경 파일은 대화 Tail에만 추가한다.)
+3. **프롬프트 계층화, 내장 하네스 인지, 마스터 프롬프트 실시간 전환 및 캐시 히트 (`Prefix Pinning`)**:
+   - **계층 순서 (`BuildLayeredSystemPrompt`)**: KV 캐시 효율과 보안 우선순위를 위해 시스템 프롬프트를 ① `[Core Safety, Tool & Renderer Harness]` → ② `[PinnedProjectMap]` → ③ `[PinnedWorkspaceRules (`AGENTS.md`/`CLAUDE.md`)]` → ④ `[Active Master Prompt Profile]` 순서로 조립한다. ① 불변 코어 하네스에는 Read-Only/Hand-off 도구의 호출·바이트 상한·첨부 경계(`[사용 가능 도구 및 경계]`)와 내장 오프라인 렌더러(`GFM/highlight.js`, `KaTeX`, `Mermaid` strict 규칙, `Chart.js` 순수 JSON 블록) 규격(`[지원 출력 포맷 및 내장 오프라인 렌더러]`)을 명시해 모든 모델이 사용 가능한 기능과 문법 제약을 정확히 인지하도록 한다.
+   - **기존 컨텍스트 즉시 반영 (`v0.3.0`)**: 매 턴 동적으로 시스템 프롬프트를 재구성하므로, 사용자가 세션을 새로 열지 않고 `ChatControlTelemetryBar` 또는 `SettingsDrawer`에서 마스터 프롬프트 프로파일을 바꾸면 **다음 턴부터 기존 대화 이력과 고정 프로젝트 맵·규칙을 유지한 채 즉시 새 페르소나/분석 규칙으로 전환**된다. 직전 어시스턴트 메시지의 `PromptProfileID`와 현재 프로파일이 다를 때는 전환 지시 1줄을 추가해 이전 턴 말투 관성을 완화한다.
+   - **Prefix Pinning & 단일 예산·유효성 게이트 (`IMP-F005`, `IMP-F006`)**: 세션 첫 턴에 생성한 `ProjectMap`과 `WorkspaceRules` 스냅샷(첫 턴 시점에 규칙 파일이 없어 비어 있는 경우 포함 — `PinnedWorkspaceRulesCaptured` 플래그로 미초기화와 구분)은 세션에 고정해 캐시 앞단 동일성을 유지하며, 이후 워크스페이스 재스캔으로 규칙 파일이 추가·변경되어도 기존 세션에 끼어들지 않는다(`AutoLoadWorkspaceRules == false`로 끄면 즉시 미주입, 다시 켜면 고정된 스냅샷 복원; 구버전 세션 중 `PinnedProjectMap != ""`인 경우는 이미 스냅샷 완료로 간주). 프론트엔드의 전송 전 예산 미리보기(`WorkspaceService.PreviewFileMetaForModel`, `ChatService.EstimateTurnBudget`)와 실제 전송(`SendMessage`)은 원격 업로드 없이 동일한 live 파일 검사(`InspectAttachment`)·로컬 첨부 준비 파이프라인(`300`라인/`64 KiB` 텍스트 포맷 절단, Pure-Go OOXML 추출·포맷, live 바이너리/원격 미디어 크기·상한 검증)과 `advisor.AssembleAndEvaluateBudget` 계산을 공유한다. `EstimateTurnBudget`은 첨부 유효성 오류(`AttachmentError`, 예: 미지원 모델로의 전환, 상한 초과, 매직 바이트 불일치, 누락 파일)를 묵시적으로 건너뛰지 않고 `BudgetCheckResult.AttachmentError`에 담아 예산 결과와 함께 반환하며, UI는 `AttachmentError` 또는 `IsBudgetBlocked` 상태에서 전송 버튼을 차단하고 첨부 제거·지원 모델 재선택 시 즉시 복구한다. `SendMessage` 역시 사용자 메시지를 세션에 영속화하기 전에 동일 로컬 첨부/예산 사전 검증을 수행해 실패한 전송이 단독 사용자 메시지로 세션에 남지 않도록 한다.
    - **Gemini Implicit Caching**: 고정 Prefix + `usageMetadata.cachedContentTokenCount` 및 `thoughtsTokenCount` 실시간 수집.
    - **Anthropic Prompt Caching**: `system`, 마지막 `tool`, 직전 턴 마지막 블록에 `cache_control: {"type": "ephemeral"}` 자동 적용 및 `cache_read_input_tokens` / `cache_creation_input_tokens` 수집.
    - **OpenAI 호환**: 고정 Prefix + `prompt_tokens_details.cached_tokens` 수집.
+
+4. **오프라인 리치 Markdown·수식·Mermaid·차트 렌더링 (`v0.3.0`, `frontend/src/lib/markdown.ts`, `richRender.ts`)**:
+   - `markdown-it`(`html: false`, GFM 표/링크/줄바꿈) + `DOMPurify` + `KaTeX`(`$...$`, `$$...$$`, `\(...\)`, `\[...\]`, 이스케이프 `\$` 제외) + `highlight.js` + `Mermaid`(`securityLevel: 'strict'`, `htmlLabels: false`, `suppressErrorRendering: true`) + `Chart.js`(`chart`/`chartjs` JSON 코드 블록, `animation: false`)를 100% 로컬 번들에 임베드해 오프라인으로 렌더링한다.
+   - 코드·다이어그램·차트 원문은 DOMPurify 속성 스트리핑(`-->` 등)의 영향을 받는 `data-*` 속성이 아니라 정화된 `<pre><code>` 텍스트 노드에서 읽어 렌더링·복사·확대한다. Mermaid SVG는 `svg` 프로필로 정화하되 안전한 SVG 라벨 텍스트는 유지하고 `<foreignObject>`·`<script>`·`on*` 속성과 실패 후 `document.body` 잔여 고아 SVG를 제거한다. KaTeX 출력은 근호(`\sqrt`) 등 기하 SVG(`<svg>/<path>/<line>`) 및 MathML 접근성 트리를 보존하면서 임의 HTML·위험 SVG 태그/속성을 차단하며, 프로젝트 내 `jsdom` + `DOMPurify` 활성 회귀 테스트(`frontend/scripts/test-markdown.mjs`)로 검증한다.
+   - 스트리밍 중 미완성 `mermaid`/`chart` 블록은 파싱하지 않고 플레이스홀더를 표시하며, 완료 후 코드/렌더 전환 및 확대 모달(`VisualZoomModal`)을 제공한다.
 
 ---
 
@@ -349,22 +372,50 @@ export type RemoteFileState =
   | "deleted"
   | "expired";
 export type DrawerID = "none" | "files" | "handoff" | "sessions" | "settings";
+export type GroundingKind = "local_fs";
 ```
 
 ### 11.2 핵심 Go / TypeScript 도메인 타입
 모든 필드의 의미를 정의한다.
 
 ```go
+// GroundingContext & WorkspaceRuleFile: 현재 그라운딩 대상 및 감지된 로컬 규칙
+type WorkspaceRuleFile struct {
+    RelPath   string `json:"relPath"`
+    SizeBytes int64  `json:"sizeBytes"`
+    Truncated bool   `json:"truncated"`
+    Snippet   string `json:"snippet"`
+}
+
+type GroundingContext struct {
+    Kind         GroundingKind       `json:"kind"`                   // "local_fs" (향후 git 확장 대비)
+    DisplayLabel string              `json:"displayLabel"`           // 예: "LOCAL"
+    TargetPath   string              `json:"targetPath"`             // 전체 로컬 경로
+    GitBranch    string              `json:"gitBranch,omitempty"`    // .git/HEAD 읽기전용 브랜치 힌트
+    RuleFiles    []WorkspaceRuleFile `json:"ruleFiles,omitempty"`    // 감지된 AGENTS.md / CLAUDE.md
+}
+
+// PromptProfile: %LOCALAPPDATA%\CodeMentor\prompt_profiles.json 에 저장되는 사용자 마스터 프롬프트
+type PromptProfile struct {
+    ID          string `json:"id"`
+    Name        string `json:"name"`
+    Description string `json:"description"`
+    Content     string `json:"content"`   // 최대 32 KiB
+    IsBuiltin   bool   `json:"isBuiltin"` // builtin_default는 삭제 불가
+    UpdatedAt   string `json:"updatedAt"`
+}
+
 // WorkspaceSummary: 열린 로컬 폴더의 요약 메타데이터
 type WorkspaceSummary struct {
-    RootPath     string `json:"rootPath"`     // 정규화된 절대 경로
-    WorkspaceHash string `json:"workspaceHash"` // SHA-256 앞 16자리 (세션/레지스트리 키)
-    TotalFiles   int    `json:"totalFiles"`   // Denylist 제외 후 인덱싱된 파일 수
-    SkippedCount int    `json:"skippedCount"` // Denylist/.gitignore로 제외된 수
-    Truncated    bool   `json:"truncated"`    // 10,000개 상한 도달 여부
-    ReadOnly     bool   `json:"readOnly"`     // 항상 true (UI 배지 표시용 불변 계약)
-    HandoffDir   string `json:"handoffDir"`   // "<rootPath>/_codementor_handoff"
-    HandoffCount int    `json:"handoffCount"` // 현재 소유 Hand-off 문서 수
+    RootPath      string           `json:"rootPath"`      // 정규화된 절대 경로
+    WorkspaceHash string           `json:"workspaceHash"` // SHA-256 앞 16자리 (세션/레지스트리 키)
+    TotalFiles    int              `json:"totalFiles"`    // Denylist 제외 후 인덱싱된 파일 수
+    SkippedCount  int              `json:"skippedCount"`  // Denylist/.gitignore로 제외된 수
+    Truncated     bool             `json:"truncated"`     // 10,000개 상한 도달 여부
+    ReadOnly      bool             `json:"readOnly"`      // 항상 true (UI 배지 표시용 불변 계약)
+    HandoffDir    string           `json:"handoffDir"`    // "<rootPath>/_codementor_handoff"
+    HandoffCount  int              `json:"handoffCount"`  // 현재 소유 Hand-off 문서 수
+    Grounding     GroundingContext `json:"grounding"`     // 현재 그라운딩 대상 및 규칙 요약
 }
 
 // FileEntry: 파일 트리 및 첨부 선택용 메타데이터
@@ -454,21 +505,36 @@ type ToolReadRecord struct {
 }
 
 type RemoteFileRef struct {
-    LocalRelPath string          `json:"localRelPath"`
-    RemoteName   string          `json:"remoteName"`  // 예: "files/abc123xyz"
-    FileURI      string          `json:"fileUri"`
-    MimeType     string          `json:"mimeType"`
-    State        RemoteFileState `json:"state"`
-    UploadedAt   string          `json:"uploadedAt"`
-    ExpiresAt    string          `json:"expiresAt"`   // uploadedAt + 47h (안전 가드)
-    DeleteError  string          `json:"deleteError,omitempty"` // 삭제 실패 시 재시도 안내용 오류 기록
+    LocalRelPath  string          `json:"localRelPath"`
+    RemoteName    string          `json:"remoteName"`    // 예: "files/abc123xyz"
+    FileURI       string          `json:"fileUri"`
+    MimeType      string          `json:"mimeType"`
+    ContentSHA256 string          `json:"contentSha256,omitempty"` // 업로드된 실제 바이트 SHA-256(소문자 hex)
+    State         RemoteFileState `json:"state"`
+    UploadedAt    string          `json:"uploadedAt"`
+    ExpiresAt     string          `json:"expiresAt"`     // uploadedAt + 47h (안전 가드)
+    DeleteError   string          `json:"deleteError,omitempty"` // 삭제 실패 시 재시도 안내용 오류 기록
+}
+
+// BudgetCheckResult: 사전 예산 및 첨부 유효성 판정 결과 (IMP-F005)
+type BudgetCheckResult struct {
+    EstimatedPromptTokens int     `json:"estimatedPromptTokens"`
+    UsableInputBudget     int     `json:"usableInputBudget"`
+    EffectiveInputLimit   int     `json:"effectiveInputLimit"`
+    BudgetRatio           float64 `json:"budgetRatio"`
+    IsBudgetWarn          bool    `json:"isBudgetWarn"`
+    IsBudgetBlocked       bool    `json:"isBudgetBlocked"`
+    IsAPISpecMissing      bool    `json:"isApiSpecMissing"`
+    AttachmentError       string  `json:"attachmentError,omitempty"` // 비어있지 않으면 전송 차단
 }
 
 // ChatMessageStatus: "" | "complete" | "cancelled" | "error"
-// ChatMessage: Role, Mode, ModelID, ReasoningLevel, Content, ThoughtContent, Status, ErrorMessage, ToolReads, HandoffActions, Usage
+// ChatMessage: Role, Mode, ModelID, ReasoningLevel, PromptProfileID, PromptProfileName, Content, ThoughtContent, Status, ErrorMessage, ToolReads, HandoffActions, Usage
+// ChatSession: ..., PromptProfileID, PinnedProjectMap, PinnedWorkspaceRules, PinnedWorkspaceRulesToks, PinnedWorkspaceRuleFiles, PinnedWorkspaceRulesCaptured
+// AppConfig: ..., ActivePromptProfileID, AutoLoadWorkspaceRules
 ```
 
-### 11.3 Wails v3 Service Method Contracts
+### 11.3 Wails v3 Service Method Contracts (`5` 서비스, `38` 메서드)
 
 | 서비스명 | 메서드 시그니처 | 설명 |
 | --- | --- | --- |
@@ -478,20 +544,27 @@ type RemoteFileRef struct {
 | | `GetWorkspaceTree(maxDepth int) ([]FileEntry, error)` | 최신 인덱스 기반 필터링된 파일 트리 반환(필요 시 최신 스캔 동기화) |
 | | `SearchFiles(query string) ([]FileEntry, error)` | `@파일` 자동완성용 상대 경로 부분 일치 검색 (상한 30건) |
 | | `PreviewFileMeta(relPaths []string) (PreviewMetaResult, error)` | 기본 활성 모델 기준 첨부 전 크기·MIME·전송모드·예상 토큰 계산 |
-| | `PreviewFileMetaForModel(provider ProviderID, modelID string, relPaths []string) (PreviewMetaResult, error)` | 대화창에서 선택한 턴 모델·오버라이드 기준 첨부 능력·예상 토큰 계산 (`IMP-F002`) |
-| `ConfigSecretService` | `GetConfig() (AppConfig, error)` | 비비밀 설정 및 활성 모델 프로필 조회 |
-| | `SavePreferences(prefs UserPreferences) (AppConfig, error)` | 테마/언어/항상위/미디어 상한/Native Office 토글 저장 |
+| | `PreviewFileMetaForModel(provider ProviderID, modelID string, relPaths []string) (PreviewMetaResult, error)` | 대화창에서 선택한 턴 모델·오버라이드 기준 live 파일 검사(`InspectAttachment`) + 로컬 첨부 준비(`300`라인 텍스트 절단·Pure-Go OOXML 추출·live 바이너리/미디어 크기·상한 검증, 원격 업로드 미수행)로 첨부 능력·예상 토큰 계산 (`IMP-F002`, `IMP-F005`) |
+| `ConfigSecretService` | `GetConfig() (AppConfig, error)` | 비비밀 설정 및 활성 모델·프롬프트 프로파일·규칙 설정 조회 |
+| | `SavePreferences(prefs UserPreferences) (AppConfig, error)` | 테마/항상위/미디어 상한/Native Office/`AutoLoadWorkspaceRules` 저장 |
 | | `SetProviderAPIKey(provider ProviderID, rawKey string, baseURL string) (SecretStatus, error)` | 쓰기 전용 API 키 DPAPI 암호화 저장 (직후 Go 버퍼 zeroize) |
 | | `DeleteProviderAPIKey(provider ProviderID) (SecretStatus, error)` | `vault.bin`에서 해당 키 제거 |
 | | `GetSecretStatuses() ([]SecretStatus, error)` | 평문 없이 설정 여부 및 마스킹 힌트만 반환 |
 | | `FetchModels(provider ProviderID) ([]ModelSpec, error)` | 실시간 제공자 API 조회 후 `model_cache.json` 갱신 |
 | | `SaveActiveModel(provider ProviderID, modelID string, defaultReasoning ReasoningLevel, override *ModelUserOverride) (AppConfig, error)` | 선택한 모델, 기본 추론 수준 및 사용자 보정 사양 저장 |
+| | `GetModelCache() (ModelCache, error)` | 캐시된 제공자별 모델 카탈로그 조회 |
+| | `ResetCorruptVault() (string, error)` | 손상된 `vault.bin` 백업 후 초기화 |
+| | `ListPromptProfiles() ([]PromptProfile, error)` | 사용자 마스터 프롬프트 프로파일 목록 조회 (최초 3종 시드 포함) |
+| | `SavePromptProfile(profile PromptProfile) (PromptProfile, error)` | 마스터 프롬프트 프로파일 생성 또는 수정 (최대 32 KiB) |
+| | `DeletePromptProfile(id string) error` | 커스텀 마스터 프롬프트 프로파일 삭제 (`builtin_default` 보호, 활성 중이면 기본으로 복귀) |
+| | `SetActivePromptProfile(id string) (AppConfig, error)` | 기본 마스터 프롬프트 프로파일 선택·저장 |
 | `ChatService` | `ListSessions(workspaceHash string) ([]SessionSummary, error)` | 현재 워크스페이스의 저장된 대화 목록 (토큰·캐시 요약 포함) |
 | | `LoadSession(workspaceHash string, sessionID string) (ChatSession, error)` | 특정 대화 히스토리 및 원격 파일 상태 복원 |
 | | `CreateSession(workspaceHash string, mode AdvisorModeID) (ChatSession, error)` | 새 대화 생성 |
 | | `RenameSession(workspaceHash string, sessionID string, title string) (ChatSession, error)` | 대화 세션 제목 변경 |
-| | `DeleteSession(workspaceHash string, sessionID string) error` | `AutoDeleteRemoteOnSessionClose == true`일 때만 연결된 원격 파일 `DELETE` 시도; 원격 삭제 실패 시 로컬 세션을 보존하고 오류 반환 (`XPF-F002`) |
-| | `SendMessage(req SendMessageRequest) (SendMessageAck, error)` | 비동기 실행 시작 (`AllowHandoffWrite`, 모델/추론 수준 전환 지원); 실패·취소·업로드 완료 `RemoteFileRef` 즉시 영속화 및 저장 실패 시 `ERR_SESSION_SAVE_FAILED` 발행 |
+| | `DeleteSession(workspaceHash string, sessionID string) error` | `AutoDeleteRemoteOnSessionClose == true`일 때만 연결된 원격 파일 `DELETE` 시도; `config.json` 또는 기존 세션 JSON을 읽지 못하거나 원격 삭제가 실패하면 로컬 세션을 삭제하지 않고 오류 반환 (`XPF-F002`) |
+| | `SendMessage(req SendMessageRequest) (SendMessageAck, error)` | 비동기 실행 시작 (`AllowHandoffWrite`, 모델/추론 수준 전환 지원); 서버 `file.name` 발급 시점(`PROCESSING` 포함)과 상태 전이마다 파일 단위로 상태 이벤트 송출 전 `RemoteFileRef` 즉시 영속화 및 저장 실패(원격 참조 영속화/스트림 오류 결합 시 포함) 시 `ERR_SESSION_SAVE_FAILED` (`Retryable: false`) 발행 |
+| | `EstimateTurnBudget(req EstimateTurnBudgetRequest) (BudgetCheckResult, error)` | 현재 세션·프롬프트 프로파일·로컬 규칙·live 파일 검사(`InspectAttachment`)·로컬 첨부 준비(`300`라인 텍스트 절단·Pure-Go OOXML 추출 포함, 원격 업로드 미수행)·초안을 기준으로 `SendMessage`와 동일한 백엔드 예산 수식과 첫 첨부 유효성 오류(`AttachmentError`)를 함께 사전 계산 (`IMP-F005`) |
 | | `CancelRun(sessionID string) error` | 진행 중인 미디어 업로드/폴링/스트리밍 `ctx.Cancel` (부분 수신 본문 보존) |
 | | `CleanupRemoteFiles(sessionID string) (int, error)` | 활성·대기·삭제실패 Gemini Files API 원격 파일 수동 즉시 삭제 및 재시도 (`DBG-F003`) |
 | `HandoffService` | `ListHandoffDocs(workspaceHash string) ([]HandoffDocMeta, error)` | 소유 레지스트리 기준 Hand-off 문서 목록 조회 |
@@ -523,9 +596,11 @@ type RemoteFileRef struct {
 
 ## 12. 영속성, 설정 및 수명주기 정책 (Persistence & Lifecycle Policies)
 
-1. **저장 위치 원칙**: 모든 앱 상태(`vault.bin`, `config.json`, `model_cache.json`, `handoff_registry.json`, `sessions/`, `logs/`)는 `%LOCALAPPDATA%\CodeMentor\`에 저장한다. 사용자 프로젝트 폴더에는 사용자가 명시적으로 생성한 `_codementor_handoff/*.md` 외 어떤 파일도 쓰지 않는다.
+1. **저장 위치 원칙**: 모든 앱 상태(`vault.bin`, `config.json`, `model_cache.json`, `prompt_profiles.json`, `handoff_registry.json`, `sessions/`, `logs/`)는 `%LOCALAPPDATA%\CodeMentor\`에 저장한다. 사용자 프로젝트 폴더에는 사용자가 명시적으로 생성한 `_codementor_handoff/*.md` 외 어떤 파일도 쓰지 않는다.
 2. **초기 기본값 (`AppConfig` Defaults)**:
    - `activeProvider`: `""` (미설정 상태로 시작, 첫 실행 시 Settings 드로어 안내 배너 노출)
+   - `activePromptProfileId`: `"builtin_default"`
+   - `autoLoadWorkspaceRules`: `true`
    - `endpoints`:
      - `gemini`: `"https://generativelanguage.googleapis.com"`
      - `anthropic`: `"https://api.anthropic.com"`
@@ -535,8 +610,8 @@ type RemoteFileRef struct {
    - `recentWorkspaces`: 최대 `5`개 보관
 3. **초기화/복구 정책**:
    - `vault.bin` 손상 또는 다른 Windows 사용자 계정 복사본으로 DPAPI 복호화 실패 시: 앱 크래시 대신 `ERR_VAULT_UNREADABLE` 배너를 띄우고, 사용자 확인 후 `vault.bin` 재초기화(기존 손상 파일은 `vault.bin.corrupt.<ts>`로 백업) 경로를 제공한다.
-   - `RemoteFileRef` 수명주기: Gemini Files API의 48시간 만료를 고려해 로컬에서는 `uploadedAt + 47h` 시점부터 `expired`로 간주하여 재전송 시 재업로드한다. 업로드가 `ACTIVE`로 완료된 직후(턴 도중 실패·취소·후속 첨부 실패 포함)에는 즉시 세션 `remoteFiles`에 영속화하여 사용자가 `원격정리` 또는 재시도로 고아 파일을 정리할 수 있게 한다.
-   - `DeleteSession` 시 `media.autoDeleteRemoteOnSessionClose == true`인 경우에만 원격 삭제를 수행하며, 원격 삭제가 1건이라도 실패하면 `DeleteError`를 기록하고 세션을 남겨 재시도 가능 상태를 보장한다.
+   - `RemoteFileRef` 수명주기: Gemini Files API의 48시간 만료를 고려해 로컬에서는 `uploadedAt + 47h` 시점부터 `expired`로 간주하여 재전송 시 재업로드한다. 또한 재첨부 시에는 `LocalRelPath`뿐 아니라 live 파일 바이트의 `ContentSHA256` 해시 일치까지 확인해 수정된 동일 크기 미디어가 이전 원격 URI를 재사용하지 못하게 하며(`DBG-F009`), 이전 참조와 새 참조 모두 `remoteFiles`에 유지되어 삭제·정리가 가능하다. 서버가 `file.name`을 발급한 시점(`PROCESSING` 포함)부터 파일 단위로 상태 이벤트를 UI에 알리기 직전 및 상태 전이(`PROCESSING -> ACTIVE/FAILED`) 시마다 즉시 세션 `remoteFiles`에 영속화하며, 영속화 오류는 즉시 준비 실패(`ERR_SESSION_SAVE_FAILED`, `Retryable: false`)로 전파하여 배치 실행 중이나 취소·타임아웃·오류 시에도 세션만으로 고아 파일을 복구·정리할 수 있게 한다.
+   - `DeleteSession` 시 정책 파일(`config.json`) 또는 기존 세션 파일을 읽지 못하면 원격 정리 여부를 확정할 수 없으므로 세션을 삭제하지 않고 오류를 반환한다. `media.autoDeleteRemoteOnSessionClose == true`일 때 원격 삭제가 1건이라도 실패하면 `DeleteError`를 기록하고 세션을 남겨 재시도 가능 상태를 보장한다.
 
 ---
 

@@ -123,24 +123,26 @@ func (s *WorkspaceService) PreviewFileMetaForModel(
 		spec = session.ModelSpec{Provider: resolvedProv, ID: modelID}
 	}
 
-	atts := make([]session.AttachmentInput, 0, len(relPaths))
-	totalToks := 0
 	for _, rp := range relPaths {
-		entry, found := ws.FindEntry(rp)
-		if !found {
+		if _, found := ws.FindEntry(rp); !found {
 			return PreviewMetaResult{}, errors.New("첨부 대상 파일을 찾을 수 없습니다: " + rp)
 		}
-		att, err := multimodal.PlanAttachment(resolvedProv, spec, cfg.Media, entry, false)
-		if err != nil {
-			return PreviewMetaResult{}, err
-		}
-		atts = append(atts, att)
-		totalToks += entry.EstimatedToks
 	}
 
-	budget := multimodal.EvaluateBudget(spec, totalToks)
+	prep, err := multimodal.EstimateAttachments(multimodal.PrepareRequest{
+		Workspace:  ws,
+		Provider:   resolvedProv,
+		Model:      spec,
+		MediaPrefs: cfg.Media,
+		RelPaths:   relPaths,
+	})
+	if err != nil {
+		return PreviewMetaResult{}, err
+	}
+
+	budget := multimodal.EvaluateBudget(spec, prep.EstimatedTokens)
 	return PreviewMetaResult{
-		Attachments: atts,
+		Attachments: prep.Attachments,
 		Budget:      budget,
 	}, nil
 }

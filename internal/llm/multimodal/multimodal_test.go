@@ -345,3 +345,366 @@ func TestPrepareAttachmentsReturnsPartialRemoteRefsOnLaterFailure(t *testing.T) 
 		t.Fatalf("expected partial NewRemoteRefs preserved on failure, got %+v", res.NewRemoteRefs)
 	}
 }
+
+func TestUploadCancelAndFailureDuringProcessingPreservesRemoteRef(t *testing.T) {
+	var srvURL string
+	pollErrMode := atomic.Bool{}
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/upload/v1beta/files":
+			w.Header().Set("X-Goog-Upload-URL", srvURL+"/upload/session/proc1")
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPost && r.URL.Path == "/upload/session/proc1":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"file":{"name":"files/proc_1","uri":"https://generativelanguage.googleapis.com/v1beta/files/proc_1","mimeType":"video/mp4","state":"PROCESSING"}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1beta/files/proc_1":
+			if pollErrMode.Load() {
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`server error`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"name":"files/proc_1","uri":"https://generativelanguage.googleapis.com/v1beta/files/proc_1","mimeType":"video/mp4","state":"ACTIVE"}`))
+		default:
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+	srvURL = srv.URL
+
+	vault := secret.NewVault(filepath.Join(t.TempDir(), "vault.bin"), noopProtector{})
+	_, _ = vault.SetKey(session.ProviderGemini, []byte("AIzaProcCancelKey12345"), srv.URL)
+
+	wsDir := t.TempDir()
+	mp4Stub := append([]byte{0x00, 0x00, 0x00, 0x18}, []byte("ftypmp42\x00\x00\x00\x00")...)
+	_ = os.WriteFile(filepath.Join(wsDir, "proc.mp4"), mp4Stub, 0o644)
+	ws, err := workspace.Open(wsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+
+	// 1. Cancel immediately when PROCESSING state and remoteName arrive -> NewRemoteRefs retains files/proc_1, Parts omits PartFileURI.
+	ctx, cancel := context.WithCancel(context.Background())
+	fc := NewGeminiFilesClient(srv.Client())
+	fc.PollSchedule = []time.Duration{50 * time.Millisecond}
+	res, err := PrepareAttachments(ctx, PrepareRequest{
+		Workspace:   ws,
+		Provider:    session.ProviderGemini,
+		BaseURL:     srv.URL,
+		Model:       session.ModelSpec{Provider: session.ProviderGemini, ID: "m-gem", SupportsVideo: true},
+		MediaPrefs:  session.DefaultConfig().Media,
+		Vault:       vault,
+		FilesClient: fc,
+		RelPaths:    []string{"proc.mp4"},
+		OnMediaStatus: func(_, name string, st session.RemoteFileState, _ int, _ string) {
+			if st == session.RemoteStateProcessing && name != "" {
+				cancel()
+			}
+		},
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	if len(res.NewRemoteRefs) != 1 || res.NewRemoteRefs[0].RemoteName != "files/proc_1" || res.NewRemoteRefs[0].State != session.RemoteStateProcessing {
+		t.Fatalf("expected tracked PROCESSING remote ref on cancel, got %+v", res.NewRemoteRefs)
+	}
+	if len(res.Parts) != 0 {
+		t.Fatalf("non-ACTIVE file must not be added to model parts, got %+v", res.Parts)
+	}
+
+	// 2. Poll failure after file.name issuance preserves RemoteStateFailed ref for cleanup.
+	pollErrMode.Store(true)
+	fcFail := NewGeminiFilesClient(srv.Client())
+	fcFail.PollSchedule = []time.Duration{5 * time.Millisecond}
+	ref, err := fcFail.UploadAndAwaitActive(context.Background(), srv.URL, vault, "proc.mp4", "video/mp4", []byte("mp4bytes"), nil)
+	if err == nil || ref.RemoteName != "files/proc_1" || ref.State != session.RemoteStateFailed {
+		t.Fatalf("expected failed tracked ref on poll error, got ref=%+v err=%v", ref, err)
+	}
+}
+
+func TestEstimateAttachmentsMatchesPreparedTokensWithoutUploads(t *testing.T) {
+	wsDir := t.TempDir()
+	shortBytes := []byte("Hello\n")
+	longLinesBytes := []byte(strings.Repeat("value=1\n", 1700))
+	docxBytes := buildZipBytes(t, map[string][]byte{
+		"word/document.xml": []byte(`<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>` +
+			strings.Repeat("Compressed meeting note entry approved by reviewers. ", 180) +
+			`</w:t></w:r></w:p></w:body></w:document>`),
+	})
+	mp4Bytes := append([]byte{0x00, 0x00, 0x00, 0x18}, []byte("ftypmp42\x00\x00\x00\x00")...)
+
+	_ = os.WriteFile(filepath.Join(wsDir, "short.txt"), shortBytes, 0o644)
+	_ = os.WriteFile(filepath.Join(wsDir, "notes.txt"), longLinesBytes, 0o644)
+	_ = os.WriteFile(filepath.Join(wsDir, "minutes.docx"), docxBytes, 0o644)
+	_ = os.WriteFile(filepath.Join(wsDir, "clip.mp4"), mp4Bytes, 0o644)
+
+	ws, err := workspace.Open(wsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+
+	spec := session.ModelSpec{
+		Provider:         session.ProviderGemini,
+		ID:               "est-m",
+		InputTokenLimit:  32000,
+		OutputTokenLimit: 4096,
+		SupportsVideo:    true,
+	}
+	prefs := session.DefaultConfig().Media
+
+	for _, name := range []string{"short.txt", "notes.txt", "minutes.docx"} {
+		estRes, err := EstimateAttachments(PrepareRequest{
+			Workspace:  ws,
+			Provider:   session.ProviderOpenAICompat,
+			Model:      spec,
+			MediaPrefs: prefs,
+			RelPaths:   []string{name},
+		})
+		if err != nil {
+			t.Fatalf("EstimateAttachments(%s): %v", name, err)
+		}
+		prepRes, err := PrepareAttachments(context.Background(), PrepareRequest{
+			Workspace:  ws,
+			Provider:   session.ProviderOpenAICompat,
+			Model:      spec,
+			MediaPrefs: prefs,
+			RelPaths:   []string{name},
+		})
+		if err != nil {
+			t.Fatalf("PrepareAttachments(%s): %v", name, err)
+		}
+		if estRes.EstimatedTokens != prepRes.EstimatedTokens {
+			t.Fatalf("prepared token mismatch for %s: est=%d prep=%d", name, estRes.EstimatedTokens, prepRes.EstimatedTokens)
+		}
+	}
+
+	// Video GeminiFilesAPI estimation must succeed with nil FilesClient (0 network uploads).
+	vidEst, err := EstimateAttachments(PrepareRequest{
+		Workspace:   ws,
+		Provider:    session.ProviderGemini,
+		Model:       spec,
+		MediaPrefs:  prefs,
+		FilesClient: nil,
+		RelPaths:    []string{"clip.mp4"},
+	})
+	if err != nil || vidEst.EstimatedTokens <= 0 || len(vidEst.Attachments) != 1 || vidEst.Attachments[0].Transport != session.TransportGeminiFilesAPI {
+		t.Fatalf("unexpected video estimation: %+v err=%v", vidEst, err)
+	}
+}
+
+func TestUploadTrackedPersistsBeforeStatusNotificationAndPropagatesError(t *testing.T) {
+	var srvURL string
+	var pollCount atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/upload/v1beta/files":
+			w.Header().Set("X-Goog-Upload-URL", srvURL+"/upload/session/tr1")
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPost && r.URL.Path == "/upload/session/tr1":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"file":{"name":"files/tr_1","uri":"https://example.invalid/tr_1","mimeType":"video/mp4","state":"PROCESSING"}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1beta/files/tr_1":
+			n := pollCount.Add(1)
+			st := "PROCESSING"
+			if n >= 2 {
+				st = "ACTIVE"
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"name":"files/tr_1","uri":"https://example.invalid/tr_1","mimeType":"video/mp4","state":"%s"}`, st)
+		default:
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+	srvURL = srv.URL
+
+	vault := secret.NewVault(filepath.Join(t.TempDir(), "vault.bin"), noopProtector{})
+	_, _ = vault.SetKey(session.ProviderGemini, []byte("AIzaTrackedKey123456"), srv.URL)
+
+	fc := NewGeminiFilesClient(srv.Client())
+	fc.PollSchedule = []time.Duration{5 * time.Millisecond}
+
+	var events []string
+	var persistedStates []session.RemoteFileState
+	ref, err := fc.UploadAndAwaitActiveTracked(
+		context.Background(),
+		srv.URL,
+		vault,
+		"demo.mp4",
+		"video/mp4",
+		[]byte("mp4bytes"),
+		func(_, name string, st session.RemoteFileState, _ int, _ string) {
+			if st == session.RemoteStateProcessing && len(persistedStates) == 0 {
+				t.Errorf("OnMediaStatus(PROCESSING) fired BEFORE OnRefUpdate persisted %s", name)
+			}
+			events = append(events, fmt.Sprintf("status:%s", st))
+		},
+		func(r session.RemoteFileRef) error {
+			persistedStates = append(persistedStates, r.State)
+			events = append(events, fmt.Sprintf("persist:%s", r.State))
+			return nil
+		},
+	)
+	if err != nil || ref.State != session.RemoteStateActive {
+		t.Fatalf("expected ACTIVE completion, got ref=%+v err=%v", ref, err)
+	}
+	if len(persistedStates) != 2 || persistedStates[0] != session.RemoteStateProcessing || persistedStates[1] != session.RemoteStateActive {
+		t.Fatalf("expected persist sequence [processing, active], got %+v (events=%+v)", persistedStates, events)
+	}
+
+	// Persistence error must propagate wrapped in ErrRemoteRefPersist and abort before polling.
+	persistBoom := errors.New("disk read-only")
+	_, err = fc.UploadAndAwaitActiveTracked(
+		context.Background(),
+		srv.URL,
+		vault,
+		"demo.mp4",
+		"video/mp4",
+		[]byte("mp4bytes"),
+		nil,
+		func(r session.RemoteFileRef) error {
+			return persistBoom
+		},
+	)
+	if !errors.Is(err, ErrRemoteRefPersist) || !errors.Is(err, persistBoom) {
+		t.Fatalf("expected ErrRemoteRefPersist wrapping disk error, got %v", err)
+	}
+}
+
+func makeWavePCM(sampleVal byte, sampleBytes int) []byte {
+	var b bytes.Buffer
+	totalLen := uint32(36 + sampleBytes)
+	b.WriteString("RIFF")
+	b.Write([]byte{byte(totalLen), byte(totalLen >> 8), byte(totalLen >> 16), byte(totalLen >> 24)})
+	b.WriteString("WAVEfmt ")
+	b.Write([]byte{16, 0, 0, 0, 1, 0, 1, 0})
+	b.Write([]byte{0x40, 0x1F, 0, 0, 0x80, 0x3E, 0, 0, 2, 0, 16, 0})
+	b.WriteString("data")
+	dLen := uint32(sampleBytes)
+	b.Write([]byte{byte(dLen), byte(dLen >> 8), byte(dLen >> 16), byte(dLen >> 24)})
+	b.Write(bytes.Repeat([]byte{sampleVal}, sampleBytes))
+	return b.Bytes()
+}
+
+func TestRemoteFileRefContentHashReuseEditedLegacyAndExpired(t *testing.T) {
+	var srvURL string
+	var uploadSeq atomic.Int32
+	var deletedNames []string
+	var uploadedBodies [][]byte
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/upload/v1beta/files":
+			w.Header().Set("X-Goog-Upload-URL", srvURL+"/upload/session/item")
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPost && r.URL.Path == "/upload/session/item":
+			var bodyBuf bytes.Buffer
+			_, _ = bodyBuf.ReadFrom(r.Body)
+			uploadedBodies = append(uploadedBodies, bodyBuf.Bytes())
+			id := uploadSeq.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"file":{"name":"files/wav_%d","uri":"https://example.invalid/wav_%d","mimeType":"audio/wav","state":"ACTIVE"}}`, id, id)
+		case r.Method == http.MethodDelete:
+			deletedNames = append(deletedNames, strings.TrimPrefix(r.URL.Path, "/v1beta/"))
+			w.WriteHeader(http.StatusOK)
+		default:
+			t.Fatalf("unexpected HTTP %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+	srvURL = srv.URL
+
+	wsDir := t.TempDir()
+	wavPath := filepath.Join(wsDir, "recording.wav")
+	wavV1 := makeWavePCM(0x01, 1600)
+	wavV2 := makeWavePCM(0x02, 1600) // Identical byte length (1644B), distinct content!
+	if err := os.WriteFile(wavPath, wavV1, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := workspace.Open(wsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+
+	vault := secret.NewVault(filepath.Join(t.TempDir(), "vault.bin"), noopProtector{})
+	_, _ = vault.SetKey(session.ProviderGemini, []byte("AIzaHashReuseKey123456"), srv.URL)
+	fc := NewGeminiFilesClient(srv.Client())
+
+	baseReq := PrepareRequest{
+		Workspace:   ws,
+		Provider:    session.ProviderGemini,
+		BaseURL:     srv.URL,
+		Model:       session.ModelSpec{Provider: session.ProviderGemini, ID: "gem-aud", SupportsAudio: true},
+		MediaPrefs:  session.DefaultConfig().Media,
+		Vault:       vault,
+		FilesClient: fc,
+		RelPaths:    []string{"recording.wav"},
+	}
+
+	// 1. Initial upload records ContentSHA256.
+	res1, err := PrepareAttachments(context.Background(), baseReq)
+	if err != nil || len(res1.NewRemoteRefs) != 1 || res1.NewRemoteRefs[0].ContentSHA256 == "" {
+		t.Fatalf("initial upload failed or missing ContentSHA256: res=%+v err=%v", res1, err)
+	}
+
+	// 2. Re-attach unchanged file -> reuses URI (uploads == 1).
+	baseReq.ExistingRemoteRefs = res1.NewRemoteRefs
+	res2, err := PrepareAttachments(context.Background(), baseReq)
+	if err != nil || len(res2.Parts) != 1 || res2.Parts[0].FileURI != res1.Parts[0].FileURI || uploadSeq.Load() != 1 {
+		t.Fatalf("unchanged re-attach should reuse URI without re-upload: res=%+v uploads=%d err=%v", res2, uploadSeq.Load(), err)
+	}
+
+	// 3. Overwrite with same-length modified WAV & rescan -> MUST re-upload (uploads == 2) with new URI and bytes.
+	if err := os.WriteFile(wavPath, wavV2, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.Rescan(); err != nil {
+		t.Fatal(err)
+	}
+	res3, err := PrepareAttachments(context.Background(), baseReq)
+	if err != nil || uploadSeq.Load() != 2 || res3.Parts[0].FileURI == res1.Parts[0].FileURI {
+		t.Fatalf("same-length edited media must re-upload: uploads=%d uri1=%s uri3=%s err=%v",
+			uploadSeq.Load(), res1.Parts[0].FileURI, res3.Parts[0].FileURI, err)
+	}
+	if !bytes.Equal(uploadedBodies[0], wavV1) || !bytes.Equal(uploadedBodies[1], wavV2) {
+		t.Fatal("uploaded bytes do not match before/after WAV contents")
+	}
+
+	// 4. Legacy ref without ContentSHA256 must safely re-upload (no blind reuse).
+	legacyReq := baseReq
+	legacyReq.ExistingRemoteRefs = []session.RemoteFileRef{{
+		LocalRelPath: "recording.wav",
+		RemoteName:   "files/legacy_no_hash",
+		FileURI:      "https://example.invalid/legacy_no_hash",
+		MimeType:     "audio/wav",
+		State:        session.RemoteStateActive,
+		ExpiresAt:    time.Now().Add(time.Hour).Format(time.RFC3339),
+	}}
+	resLegacy, err := PrepareAttachments(context.Background(), legacyReq)
+	if err != nil || uploadSeq.Load() != 3 || resLegacy.Parts[0].FileURI == "https://example.invalid/legacy_no_hash" {
+		t.Fatalf("legacy hash-less ref must re-upload safely: uploads=%d res=%+v err=%v", uploadSeq.Load(), resLegacy, err)
+	}
+
+	// 5. Expired ref even with matching ContentSHA256 must re-upload.
+	expiredRef := res3.NewRemoteRefs[0]
+	expiredRef.ExpiresAt = time.Now().Add(-time.Minute).Format(time.RFC3339)
+	expReq := baseReq
+	expReq.ExistingRemoteRefs = []session.RemoteFileRef{expiredRef}
+	resExpired, err := PrepareAttachments(context.Background(), expReq)
+	if err != nil || uploadSeq.Load() != 4 || resExpired.Parts[0].FileURI == res3.Parts[0].FileURI {
+		t.Fatalf("expired ref must re-upload: uploads=%d res=%+v err=%v", uploadSeq.Load(), resExpired, err)
+	}
+
+	// 6. Both old and new remote files remain deletable via DeleteFile.
+	if err := fc.DeleteFile(context.Background(), srv.URL, vault, res1.NewRemoteRefs[0].RemoteName); err != nil {
+		t.Fatalf("delete previous remote ref: %v", err)
+	}
+	if err := fc.DeleteFile(context.Background(), srv.URL, vault, res3.NewRemoteRefs[0].RemoteName); err != nil {
+		t.Fatalf("delete revised remote ref: %v", err)
+	}
+	if len(deletedNames) != 2 || deletedNames[0] != res1.NewRemoteRefs[0].RemoteName || deletedNames[1] != res3.NewRemoteRefs[0].RemoteName {
+		t.Fatalf("expected both old and new remote files deleted, got %+v", deletedNames)
+	}
+}

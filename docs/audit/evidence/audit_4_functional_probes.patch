@@ -1,0 +1,294 @@
+diff --git a/internal/advisor/audit4_intent_test.go b/internal/advisor/audit4_intent_test.go
+new file mode 100644
+--- /dev/null
++++ b/internal/advisor/audit4_intent_test.go
+@@ -0,0 +1,47 @@
++package advisor
++
++import (
++	"codementor/internal/handoff"
++	"codementor/internal/llm"
++	"codementor/internal/session"
++	"codementor/internal/workspace"
++	"context"
++	"path/filepath"
++	"testing"
++)
++
++func TestAudit4HandoffHistoryQuestion(t *testing.T) {
++	ws, err := workspace.Open(t.TempDir())
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer ws.Close()
++	store := handoff.NewStore(filepath.Join(t.TempDir(), "registry.json"))
++	for _, c := range []struct {
++		name, prompt string
++		want         bool
++	}{
++		{"direct", "Please create a handoff document.", true}, {"handoff_rules", "Explain how to create a handoff document.", false},
++		{"question_about_yesterday", "Did we create a handoff document yesterday?", false},
++	} {
++		t.Run(c.name, func(t *testing.T) {
++			var write bool
++			p := &scriptedProvider{fn: func(_ context.Context, _ int, r llm.ChatRequest, _ llm.StreamCallbacks) (llm.ChatResponse, error) {
++				for _, tool := range r.Tools {
++					if tool.Name == "create_handoff_doc" || tool.Name == "update_handoff_doc" {
++						write = true
++					}
++				}
++				return llm.ChatResponse{Text: "ok", FinishReason: "stop"}, nil
++			}}
++			_, err := ExecuteTurn(context.Background(), TurnRequest{Workspace: ws, Provider: p, ProviderID: session.ProviderGemini, Model: session.ModelSpec{ID: "audit", SupportsTools: true, InputTokenLimit: 32000}, HandoffStore: store, UserPrompt: c.prompt}, TurnCallbacks{})
++			if err != nil {
++				t.Fatal(err)
++			}
++			t.Logf("write tools advertised=%v expected=%v", write, c.want)
++			if write != c.want {
++				t.Error("tool list does not reflect requested operation")
++			}
++		})
++	}
++}
+diff --git a/internal/app/audit4_pdf_test.go b/internal/app/audit4_pdf_test.go
+new file mode 100644
+--- /dev/null
++++ b/internal/app/audit4_pdf_test.go
+@@ -0,0 +1,116 @@
++package app
++
++import (
++	"codementor/internal/session"
++	"fmt"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"path/filepath"
++	"strings"
++	"sync/atomic"
++	"testing"
++	"time"
++)
++
++// Produce one blank page with a comment. The page and cross-reference table remain valid at both lengths.
++func audit4BlankPDF(padding int) []byte {
++	var b strings.Builder
++	b.WriteString("%PDF-1.4\n%")
++	b.WriteString(strings.Repeat("a", padding))
++	b.WriteByte('\n')
++	objects := []string{"<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>", "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << >> >>"}
++	var offsets []int
++	for i, o := range objects {
++		offsets = append(offsets, b.Len())
++		fmt.Fprintf(&b, "%d 0 obj\n%s\nendobj\n", i+1, o)
++	}
++	x := b.Len()
++	fmt.Fprint(&b, "xref\n0 4\n0000000000 65535 f \n")
++	for _, v := range offsets {
++		fmt.Fprintf(&b, "%010d 00000 n \n", v)
++	}
++	fmt.Fprintf(&b, "trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", x)
++	return []byte(b.String())
++}
++
++func TestAudit4BudgetForRevisedPDF(t *testing.T) {
++	for _, revise := range []bool{false, true} {
++		t.Run(fmt.Sprintf("replaced=%t", revise), func(t *testing.T) {
++			var calls atomic.Int32
++			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++				calls.Add(1)
++				w.Header().Set("Content-Type", "text/event-stream")
++				fmt.Fprint(w, "data: {\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[{\"text\":\"ok\"}]}}]}\n\n")
++			}))
++			defer srv.Close()
++			rt, err := NewRuntime(session.NewPaths(t.TempDir()), testProtector{})
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer rt.Shutdown()
++			rt.StreamClient = srv.Client()
++			if _, err = rt.ConfigSecretService.SetProviderAPIKey(session.ProviderGemini, "fixture-key", srv.URL); err != nil {
++				t.Fatal(err)
++			}
++			limit := 8000
++			pdf := true
++			if _, err = rt.ConfigSecretService.SaveActiveModel(session.ProviderGemini, "sample", session.ReasoningDefault, &session.ModelUserOverride{InputTokenLimit: &limit, SupportsPDF: &pdf}); err != nil {
++				t.Fatal(err)
++			}
++			root := t.TempDir()
++			file := filepath.Join(root, "report.pdf")
++			if err = os.WriteFile(file, audit4BlankPDF(20), 0600); err != nil {
++				t.Fatal(err)
++			}
++			ws, err := rt.WorkspaceService.OpenWorkspace(root)
++			if err != nil {
++				t.Fatal(err)
++			}
++			s, err := rt.ChatService.CreateSession(ws.WorkspaceHash, session.ModeReview)
++			if err != nil {
++				t.Fatal(err)
++			}
++			if revise {
++				if err = os.WriteFile(file, audit4BlankPDF(2000000), 0600); err != nil {
++					t.Fatal(err)
++				}
++			}
++			paths := []string{"report.pdf"}
++			preview, err := rt.ChatService.EstimateTurnBudget(EstimateTurnBudgetRequest{SessionID: s.SessionID, DraftPrompt: "Review", AttachPaths: paths})
++			if err != nil {
++				t.Fatal(err)
++			}
++			ended := make(chan string, 1)
++			rt.appMu.Lock()
++			rt.onEmit = func(_ string, msg any) {
++				switch e := msg.(type) {
++				case ChatDoneEvent:
++					ended <- "done"
++				case ChatErrorEvent:
++					ended <- e.Message
++				}
++			}
++			rt.appMu.Unlock()
++			if _, err = rt.ChatService.SendMessage(SendMessageRequest{SessionID: s.SessionID, Prompt: "Review", AttachPaths: paths}); err != nil {
++				t.Fatal(err)
++			}
++			var fin string
++			select {
++			case fin = <-ended:
++			case <-time.After(8 * time.Second):
++				t.Fatal("turn timeout")
++			}
++			t.Logf("preview=%d usable=%d blocked=%v provider=%d terminal=%s", preview.EstimatedPromptTokens, preview.UsableInputBudget, preview.IsBudgetBlocked, calls.Load(), fin)
++			if fin != "done" && !strings.Contains(fin, "95%") {
++				t.Fatal("unexpected terminal status")
++			}
++			if (fin == "done") != (calls.Load() == 1) {
++				t.Fatal("control mismatch")
++			}
++			if preview.IsBudgetBlocked != (fin != "done") {
++				t.Error("preview decision and send decision differ for the same current file")
++			}
++		})
++	}
++}
+diff --git a/internal/llm/multimodal/audit4_reuse_test.go b/internal/llm/multimodal/audit4_reuse_test.go
+new file mode 100644
+--- /dev/null
++++ b/internal/llm/multimodal/audit4_reuse_test.go
+@@ -0,0 +1,116 @@
++package multimodal
++
++import (
++	"bytes"
++	"codementor/internal/secret"
++	"codementor/internal/session"
++	"codementor/internal/workspace"
++	"context"
++	"encoding/binary"
++	"fmt"
++	"io"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"path/filepath"
++	"sync"
++	"testing"
++)
++
++func audit4Wave(value uint16) []byte {
++	var b bytes.Buffer
++	field := func(v any) {
++		if err := binary.Write(&b, binary.LittleEndian, v); err != nil {
++			panic(err)
++		}
++	}
++	b.WriteString("RIFF")
++	field(uint32(36 + 1600))
++	b.WriteString("WAVEfmt ")
++	field(uint32(16))
++	field(uint16(1))
++	field(uint16(1))
++	field(uint32(8000))
++	field(uint32(16000))
++	field(uint16(2))
++	field(uint16(16))
++	b.WriteString("data")
++	field(uint32(1600))
++	for i := 0; i < 800; i++ {
++		field(value)
++	}
++	return b.Bytes()
++}
++func TestAudit4ReattachEditedMedia(t *testing.T) {
++	var mu sync.Mutex
++	var uploads [][]byte
++	mock := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		switch r.URL.Path {
++		case "/upload/v1beta/files":
++			w.Header().Set("X-Goog-Upload-URL", "https://"+r.Host+"/finish")
++		case "/finish":
++			body, err := io.ReadAll(r.Body)
++			if err != nil {
++				http.Error(w, "bad body", 400)
++				return
++			}
++			mu.Lock()
++			uploads = append(uploads, body)
++			id := len(uploads)
++			mu.Unlock()
++			fmt.Fprintf(w, `{"file":{"name":"files/clip%d","uri":"https://example.invalid/clip%d","mimeType":"audio/wav","state":"ACTIVE"}}`, id, id)
++		default:
++			http.NotFound(w, r)
++		}
++	}))
++	defer mock.Close()
++	root := t.TempDir()
++	p := filepath.Join(root, "recording.wav")
++	before, after := audit4Wave(0), audit4Wave(100)
++	if err := os.WriteFile(p, before, 0600); err != nil {
++		t.Fatal(err)
++	}
++	ws, err := workspace.Open(root)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer ws.Close()
++	vault := secret.NewVault(filepath.Join(t.TempDir(), "vault.bin"), noopProtector{})
++	if _, err = vault.SetKey(session.ProviderGemini, []byte("fixture-key"), mock.URL); err != nil {
++		t.Fatal(err)
++	}
++	req := PrepareRequest{Workspace: ws, Provider: session.ProviderGemini, Model: session.ModelSpec{ID: "audit", SupportsAudio: true}, MediaPrefs: session.DefaultConfig().Media, Vault: vault, FilesClient: NewGeminiFilesClient(mock.Client()), BaseURL: mock.URL, RelPaths: []string{"recording.wav"}}
++	prep := func() PrepareResult {
++		t.Helper()
++		res, err := PrepareAttachments(context.Background(), req)
++		if err != nil {
++			t.Fatal(err)
++		}
++		if len(res.Parts) != 1 || res.Parts[0].FileURI == "" {
++			t.Fatal("missing prepared file part")
++		}
++		return res
++	}
++	first := prep()
++	req.ExistingRemoteRefs = first.NewRemoteRefs
++	unchanged := prep()
++	if first.Parts[0].FileURI != unchanged.Parts[0].FileURI || len(first.NewRemoteRefs) != 1 {
++		t.Fatal("initial upload/reuse control failed")
++	}
++	if err = os.WriteFile(p, after, 0600); err != nil {
++		t.Fatal(err)
++	}
++	if err = ws.Rescan(); err != nil {
++		t.Fatal(err)
++	}
++	revised := prep()
++	mu.Lock()
++	defer mu.Unlock()
++	t.Logf("same byte length=%d; unchanged URI=%s; revised URI=%s; uploads=%d", len(after), unchanged.Parts[0].FileURI, revised.Parts[0].FileURI, len(uploads))
++	if len(uploads) == 0 || !bytes.Equal(uploads[0], before) {
++		t.Fatal("initial uploaded bytes do not match control")
++	}
++	if revised.Parts[0].FileURI == first.Parts[0].FileURI || len(uploads) != 2 || !bytes.Equal(uploads[1], after) {
++		t.Error("model part still refers to previous file content")
++	}
++}

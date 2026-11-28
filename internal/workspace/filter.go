@@ -374,6 +374,60 @@ func ClassifyFile(relPath string, head []byte) (session.AttachmentKind, string, 
 	return "", "", false
 }
 
+// TrimTrailingPartialUTF8 removes at most one incomplete trailing multi-byte UTF-8 sequence
+// caused by truncating a stream or fixed-size sample buffer mid-rune, while leaving invalid bytes intact.
+func TrimTrailingPartialUTF8(b []byte) []byte {
+	n := len(b)
+	if n == 0 {
+		return b
+	}
+	cont := 0
+	for cont < 3 && n-1-cont >= 0 && (b[n-1-cont]&0xC0) == 0x80 {
+		cont++
+	}
+	leadIdx := n - 1 - cont
+	if leadIdx < 0 {
+		return b
+	}
+	lead := b[leadIdx]
+	var expectedLen int
+	var firstContPad byte = 0x80
+	switch {
+	case lead >= 0xC2 && lead <= 0xDF:
+		expectedLen = 2
+	case lead >= 0xE0 && lead <= 0xEF:
+		expectedLen = 3
+		if lead == 0xE0 {
+			firstContPad = 0xA0
+		}
+	case lead >= 0xF0 && lead <= 0xF4:
+		expectedLen = 4
+		if lead == 0xF0 {
+			firstContPad = 0x90
+		}
+	default:
+		return b
+	}
+	have := n - leadIdx
+	if have >= expectedLen {
+		return b
+	}
+	var probe [4]byte
+	copy(probe[:], b[leadIdx:])
+	if cont == 0 {
+		probe[have] = firstContPad
+	} else {
+		probe[have] = 0x80
+	}
+	for i := have + 1; i < expectedLen; i++ {
+		probe[i] = 0x80
+	}
+	if utf8.Valid(probe[:expectedLen]) {
+		return b[:leadIdx]
+	}
+	return b
+}
+
 // IsLikelyText checks that head contains no NUL bytes and consists of valid UTF-8 text.
 func IsLikelyText(head []byte) bool {
 	if len(head) == 0 {
@@ -386,14 +440,7 @@ func IsLikelyText(head []byte) bool {
 	if bytes.IndexByte(sample, 0x00) >= 0 {
 		return false
 	}
-	// Trim trailing incomplete UTF-8 rune boundary when sampling a prefix.
-	for len(sample) > 0 && !utf8.Valid(sample) {
-		if len(head)-len(sample) >= 4 {
-			return false
-		}
-		sample = sample[:len(sample)-1]
-	}
-	return true
+	return utf8.Valid(TrimTrailingPartialUTF8(sample))
 }
 
 // EstimateTokens computes estimated prompt tokens per spec.md §13.1.

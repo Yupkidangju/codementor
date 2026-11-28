@@ -21,6 +21,7 @@ export type {
     ChatStateEvent,
     ChatThoughtDeltaEvent,
     CreateHandoffRequest,
+    EstimateTurnBudgetRequest,
     HandoffActionEvent,
     HandoffDraft,
     HandoffUpdatedEvent,

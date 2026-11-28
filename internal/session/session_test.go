@@ -2,7 +2,9 @@ package session
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -165,5 +167,93 @@ func TestSessionStoreCRUDAndValidation(t *testing.T) {
 	}
 	if len(listAfter) != 1 || listAfter[0].SessionID != "sess_02" {
 		t.Fatalf("unexpected list after delete: %+v", listAfter)
+	}
+}
+
+func TestPromptProfileStoreCRUDAndBuiltinLock(t *testing.T) {
+	paths := NewPaths(t.TempDir())
+	if err := paths.EnsureDirs(); err != nil {
+		t.Fatalf("EnsureDirs: %v", err)
+	}
+	store := NewPromptProfileStore(paths)
+
+	list, err := store.List()
+	if err != nil {
+		t.Fatalf("initial List: %v", err)
+	}
+	if len(list) < 3 || list[0].ID != DefaultPromptProfileID || !list[0].IsBuiltin {
+		t.Fatalf("expected >=3 seeded profiles starting with builtin_default, got %+v", list)
+	}
+
+	if err := store.Delete(DefaultPromptProfileID); !errors.Is(err, ErrBuiltinProfileLocked) {
+		t.Fatalf("expected ErrBuiltinProfileLocked deleting builtin_default, got %v", err)
+	}
+
+	if _, err := store.Save(PromptProfile{Name: "Empty", Content: "   "}); err == nil {
+		t.Fatal("expected error saving empty content")
+	}
+	oversize := strings.Repeat("a", MaxPromptProfileBytes+1)
+	if _, err := store.Save(PromptProfile{Name: "Huge", Content: oversize}); err == nil {
+		t.Fatal("expected error saving oversize prompt profile")
+	}
+
+	created, err := store.Save(PromptProfile{
+		Name:        "성능 리뷰어",
+		Description: "할당·락 경합 분석",
+		Content:     "메모리 할당과 뮤텍스 경합 위주로 검토하라.",
+	})
+	if err != nil {
+		t.Fatalf("Save create: %v", err)
+	}
+	if created.ID == "" || created.IsBuiltin {
+		t.Fatalf("unexpected created profile: %+v", created)
+	}
+
+	created.Content = "수정된 마스터 프롬프트"
+	updated, err := store.Save(created)
+	if err != nil {
+		t.Fatalf("Save update: %v", err)
+	}
+	if updated.ID != created.ID || updated.Content != "수정된 마스터 프롬프트" {
+		t.Fatalf("unexpected updated profile: %+v", updated)
+	}
+
+	got, err := store.Get(created.ID)
+	if err != nil || got.Content != "수정된 마스터 프롬프트" {
+		t.Fatalf("Get: got=%+v err=%v", got, err)
+	}
+
+	if err := store.Delete(created.ID); err != nil {
+		t.Fatalf("Delete custom profile: %v", err)
+	}
+	if _, err := store.Get(created.ID); !errors.Is(err, ErrPromptProfileNotFound) {
+		t.Fatalf("expected ErrPromptProfileNotFound after delete, got %v", err)
+	}
+}
+
+func TestLegacyConfigAutoLoadWorkspaceRulesDefault(t *testing.T) {
+	paths := NewPaths(t.TempDir())
+	if err := paths.EnsureDirs(); err != nil {
+		t.Fatalf("EnsureDirs: %v", err)
+	}
+	legacyJSON := `{
+  "schemaVersion": 1,
+  "activeProvider": "gemini",
+  "activeModelKey": "gemini:m1",
+  "activeReasoningLevel": "high"
+}`
+	if err := os.WriteFile(paths.ConfigFile, []byte(legacyJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store := NewConfigStore(paths)
+	cfg, err := store.LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if !cfg.AutoLoadWorkspaceRules {
+		t.Fatal("expected legacy config without autoLoadWorkspaceRules to default true")
+	}
+	if cfg.ActivePromptProfileID != DefaultPromptProfileID {
+		t.Fatalf("expected legacy config ActivePromptProfileID=%q, got %q", DefaultPromptProfileID, cfg.ActivePromptProfileID)
 	}
 }

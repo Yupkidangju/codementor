@@ -4,6 +4,7 @@
     type ChatMessage,
   } from '../../bindings/codementor/internal/session/models.js';
   import { renderMarkdown } from '../lib/markdown.js';
+  import { enhanceRichMarkdown, type VisualZoomPayload } from '../lib/richRender.js';
   import {
     calcCacheHitRatePct,
     formatBytes,
@@ -17,6 +18,7 @@
     hasWorkspace: boolean;
     onDraftHandoff: (messageId: string) => void;
     onOpenHandoffDoc: (docId: string) => void;
+    onZoomVisual?: (payload: VisualZoomPayload) => void;
   }
 
   let {
@@ -25,6 +27,7 @@
     hasWorkspace,
     onDraftHandoff,
     onOpenHandoffDoc,
+    onZoomVisual,
   }: Props = $props();
 
   let readsExpanded = $state(false);
@@ -41,26 +44,6 @@
       copied = false;
     }, 800);
   }
-
-  function delegateCodeCopy(node: HTMLElement) {
-    const handler = (ev: MouseEvent) => {
-      const target = ev.target as HTMLElement | null;
-      const btn = target?.closest('button[data-copy-code]') as HTMLButtonElement | null;
-      if (!btn) return;
-      const codeText = btn.getAttribute('data-copy-code') ?? '';
-      navigator.clipboard?.writeText(codeText).catch(() => {});
-      btn.textContent = '복사됨';
-      setTimeout(() => {
-        btn.textContent = '복사';
-      }, 800);
-    };
-    node.addEventListener('click', handler);
-    return {
-      destroy() {
-        node.removeEventListener('click', handler);
-      },
-    };
-  }
 </script>
 
 <article class="msg-block" class:is-assistant={message.role === 'assistant'}>
@@ -75,6 +58,9 @@
         {/if}
         {#if message.reasoningLevel && message.reasoningLevel !== ReasoningLevel.ReasoningDefault}
           <span class="msg-reasoning">· {message.reasoningLevel}</span>
+        {/if}
+        {#if message.promptProfileName && message.promptProfileId && message.promptProfileId !== 'builtin_default'}
+          <span class="msg-profile" title="이 턴에 적용된 마스터 프롬프트 프로파일">· {message.promptProfileName}</span>
         {/if}
         {#if message.status === 'error'}
           <span class="msg-status is-error" title={message.errorMessage || ''}>· 오류 중단</span>
@@ -165,9 +151,12 @@
       </div>
     {/if}
 
-    <div class="md-body" use:delegateCodeCopy>
+    <div
+      class="md-body"
+      use:enhanceRichMarkdown={{ contentKey: message.content, isStreaming, onZoom: onZoomVisual }}
+    >
       <!-- eslint-disable-next-line svelte/no-at-html-tags -->
-      {@html renderMarkdown(message.content)}
+      {@html renderMarkdown(message.content, { streaming: isStreaming })}
       {#if isStreaming}
         <span class="stream-cursor" aria-hidden="true"></span>
       {/if}
@@ -243,6 +232,11 @@
   .msg-reasoning {
     font-weight: 500;
     color: var(--accent-primary);
+  }
+
+  .msg-profile {
+    font-weight: 500;
+    color: var(--status-ro-ink);
   }
 
   .msg-status {

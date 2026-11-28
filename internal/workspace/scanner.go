@@ -130,6 +130,14 @@ func (w *Workspace) Rescan() error {
 	w.mu.Lock()
 	w.gitignore = matcher
 	w.files = entries
+	w.mu.Unlock()
+
+	grounding, rulePrompt, ruleToks, ruleFiles := w.detectGrounding()
+
+	w.mu.Lock()
+	w.rulePrompt = rulePrompt
+	w.ruleTokens = ruleToks
+	w.ruleFiles = ruleFiles
 	w.summary = WorkspaceSummary{
 		RootPath:      w.rootPath,
 		WorkspaceHash: w.workspaceHash,
@@ -139,6 +147,7 @@ func (w *Workspace) Rescan() error {
 		ReadOnly:      true,
 		HandoffDir:    filepath.Join(w.rootPath, HandoffDirName),
 		HandoffCount:  handoffCount,
+		Grounding:     grounding,
 	}
 	w.mu.Unlock()
 	return nil

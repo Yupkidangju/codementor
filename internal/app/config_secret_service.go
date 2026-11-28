@@ -15,9 +15,10 @@ import (
 
 // UserPreferences carries non-secret settings updated from SettingsDrawer.
 type UserPreferences struct {
-	Window    session.WindowPreferences     `json:"window"`
-	Media     session.MediaPreferences      `json:"media"`
-	Endpoints map[session.ProviderID]string `json:"endpoints"`
+	Window                 session.WindowPreferences     `json:"window"`
+	Media                  session.MediaPreferences      `json:"media"`
+	Endpoints              map[session.ProviderID]string `json:"endpoints"`
+	AutoLoadWorkspaceRules bool                          `json:"autoLoadWorkspaceRules"`
 }
 
 // ConfigSecretService manages non-secret config, DPAPI keys (write-only from UI), and dynamic model discovery.
@@ -62,6 +63,7 @@ func (s *ConfigSecretService) SavePreferences(prefs UserPreferences) (session.Ap
 	}
 	cfg.Media.EnableGeminiNativeOffice = prefs.Media.EnableGeminiNativeOffice
 	cfg.Media.AutoDeleteRemoteOnSessionClose = prefs.Media.AutoDeleteRemoteOnSessionClose
+	cfg.AutoLoadWorkspaceRules = prefs.AutoLoadWorkspaceRules
 	cfg.Window.AlwaysOnTop = prefs.Window.AlwaysOnTop
 
 	if err := s.rt.ConfigStore.SaveConfig(cfg); err != nil {
@@ -225,6 +227,49 @@ func (s *ConfigSecretService) SaveActiveModel(
 	cfg.ActiveModelKey = profileKey
 	cfg.ActiveReasoningLevel = defaultReasoning
 	cfg.ModelProfiles[profileKey] = spec
+	if err := s.rt.ConfigStore.SaveConfig(cfg); err != nil {
+		return session.AppConfig{}, err
+	}
+	return cfg, nil
+}
+
+// ListPromptProfiles returns all saved master prompt profiles (seeding starter defaults if missing).
+func (s *ConfigSecretService) ListPromptProfiles() ([]session.PromptProfile, error) {
+	return s.rt.PromptStore.List()
+}
+
+// SavePromptProfile creates or updates a reusable user master prompt profile.
+func (s *ConfigSecretService) SavePromptProfile(profile session.PromptProfile) (session.PromptProfile, error) {
+	return s.rt.PromptStore.Save(profile)
+}
+
+// DeletePromptProfile deletes a custom prompt profile and resets active selection if it was active.
+func (s *ConfigSecretService) DeletePromptProfile(id string) error {
+	if err := s.rt.PromptStore.Delete(id); err != nil {
+		return err
+	}
+	cfg, err := s.rt.ConfigStore.LoadConfig()
+	if err != nil {
+		return nil
+	}
+	if cfg.ActivePromptProfileID == id {
+		cfg.ActivePromptProfileID = session.DefaultPromptProfileID
+		return s.rt.ConfigStore.SaveConfig(cfg)
+	}
+	return nil
+}
+
+// SetActivePromptProfile sets the default master prompt profile applied immediately to new and existing chats.
+func (s *ConfigSecretService) SetActivePromptProfile(id string) (session.AppConfig, error) {
+	prof, err := s.rt.PromptStore.Get(id)
+	if err != nil {
+		return session.AppConfig{}, err
+	}
+	cfg, err := s.rt.ConfigStore.LoadConfig()
+	if err != nil {
+		return session.AppConfig{}, err
+	}
+	cfg.ActivePromptProfileID = prof.ID
 	if err := s.rt.ConfigStore.SaveConfig(cfg); err != nil {
 		return session.AppConfig{}, err
 	}

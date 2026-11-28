@@ -133,6 +133,7 @@ try {
         Push-Location $frontendDir
         try {
             Invoke-Step -Label 'Typechecking frontend (npm run check)' -Action { npm run check }
+            Invoke-Step -Label 'Testing frontend markdown & sanitizer (npm test)' -Action { npm test }
             Invoke-Step -Label 'Building frontend bundle (npm run build)' -Action { npm run build }
         } finally {
             Pop-Location

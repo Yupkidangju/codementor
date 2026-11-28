@@ -1,0 +1,63 @@
+{
+  "chat": {
+    "labels": [
+      "Start",
+      "Finish"
+    ],
+    "edges": 1,
+    "paths": 8
+  },
+  "katex": 1,
+  "msqrt": 1,
+  "chart": 1,
+  "copy": "flowchart LR\n A[Start] --> B[Finish]",
+  "codeVisible": true,
+  "zoom": {
+    "labels": [
+      "Start",
+      "Finish"
+    ],
+    "edges": 1,
+    "paths": 8
+  },
+  "zoomChart": 1,
+  "preview": {
+    "labels": [
+      "Start",
+      "Finish"
+    ],
+    "edges": 1,
+    "paths": 8
+  },
+  "previewSqrt": 1,
+  "residualScratch": 0,
+  "longProfile": {
+    "meter": "4,614 / 2,304",
+    "disabled": true
+  },
+  "shortProfile": {
+    "meter": "1,188 / 2,304",
+    "disabled": false
+  },
+  "saveFailure": {
+    "requests": 1,
+    "retained": 1,
+    "cursor": 0,
+    "copyEnabled": true,
+    "banner": "provider stream ended unexpectedly before completion (부분 답변 저장 실패 — 화면의 응답을 복사해 보존하세요: read session: read <audit-temp>\\local\\CodeMentor\\sessions\\8534dbb9c1a08a9f\\sess_audit03.json: Incorrect function.)\n×"
+  },
+  "attachmentBudgets": {
+    "text": {
+      "meter": "5,078 / 2,304",
+      "disabled": true
+    },
+    "docx": {
+      "meter": "1,286 / 2,304",
+      "disabled": false,
+      "result": "프롬프트 예상 토큰(3767)이 모델 가용 예산(2304)의 95%를 초과했습니다. 첨부를 줄이거나 새 대화를 시작하세요.\n×"
+    }
+  },
+  "host": "Wails WebView2 inspection host, production assets and identical backend, synthetic workspace, localhost only",
+  "clipboard": "intercepted writeText argument in test page",
+  "releaseSha256": "67d409b48dba68300b1ac6f10e75b223407354ef9d302df5f81b70ba3ca22014"
+}

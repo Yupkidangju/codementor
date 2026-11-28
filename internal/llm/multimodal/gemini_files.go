@@ -3,6 +3,8 @@ package multimodal
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +23,12 @@ import (
 
 // MediaStatusFunc receives resumable upload and PROCESSING -> ACTIVE polling status updates.
 type MediaStatusFunc func(relPath, remoteName string, state session.RemoteFileState, progressPct int, message string)
+
+// RemoteRefUpdateFunc persists an issued or transitioned RemoteFileRef before UI status dispatch.
+type RemoteRefUpdateFunc func(ref session.RemoteFileRef) error
+
+// ErrRemoteRefPersist wraps failures persisting RemoteFileRef state so callers surface ERR_SESSION_SAVE_FAILED.
+var ErrRemoteRefPersist = errors.New("persist remote file reference")
 
 // GeminiFilesClient implements the Gemini Files API resumable upload, polling, and deletion lifecycle.
 // Spec: §10.3, §13.3.
@@ -99,6 +107,22 @@ func (c *GeminiFilesClient) UploadAndAwaitActive(
 	data []byte,
 	onStatus MediaStatusFunc,
 ) (session.RemoteFileRef, error) {
+	return c.UploadAndAwaitActiveTracked(ctx, baseURL, vault, relPath, mimeType, data, onStatus, nil)
+}
+
+// UploadAndAwaitActiveTracked uploads data using Gemini Resumable Upload, persists the tracked
+// RemoteFileRef via onRefUpdate as soon as server file.name is issued and on state transitions,
+// and polls until state == ACTIVE.
+func (c *GeminiFilesClient) UploadAndAwaitActiveTracked(
+	ctx context.Context,
+	baseURL string,
+	vault *secret.Vault,
+	relPath string,
+	mimeType string,
+	data []byte,
+	onStatus MediaStatusFunc,
+	onRefUpdate RemoteRefUpdateFunc,
+) (session.RemoteFileRef, error) {
 	normBase, _, err := llm.ValidateEndpointURL(session.ProviderGemini, baseURL)
 	if err != nil {
 		return session.RemoteFileRef{}, err
@@ -108,6 +132,15 @@ func (c *GeminiFilesClient) UploadAndAwaitActive(
 		if onStatus != nil {
 			onStatus(relPath, remoteName, st, pct, msg)
 		}
+	}
+	persistRef := func(ref session.RemoteFileRef) error {
+		if onRefUpdate == nil {
+			return nil
+		}
+		if perr := onRefUpdate(ref); perr != nil {
+			return fmt.Errorf("%w: %w", ErrRemoteRefPersist, perr)
+		}
+		return nil
 	}
 
 	emit("", session.RemoteStateUploading, 0, "Resumable upload initializing")
@@ -126,15 +159,60 @@ func (c *GeminiFilesClient) UploadAndAwaitActive(
 	if respMime != "" {
 		mimeType = respMime
 	}
+	if strings.TrimSpace(name) == "" {
+		err := errors.New("missing file.name from Gemini upload finalize response")
+		emit("", session.RemoteStateFailed, 0, err.Error())
+		return session.RemoteFileRef{}, err
+	}
+
+	// DBG-F003: Persist RemoteFileRef immediately as soon as server issues file.name (including PROCESSING),
+	// BEFORE emitting status notifications, so cancellation/crash mid-batch retains recoverable cleanup refs.
+	now := time.Now()
+	initialState := session.RemoteStateProcessing
+	if strings.EqualFold(state, "ACTIVE") {
+		initialState = session.RemoteStateActive
+	} else if state != "" && !strings.EqualFold(state, "PROCESSING") {
+		initialState = session.RemoteStateFailed
+	}
+	sum := sha256.Sum256(data)
+	contentSHA256 := hex.EncodeToString(sum[:])
+
+	tracked := session.RemoteFileRef{
+		LocalRelPath:  relPath,
+		RemoteName:    name,
+		FileURI:       uri,
+		MimeType:      mimeType,
+		ContentSHA256: contentSHA256,
+		State:         initialState,
+		UploadedAt:    now.Format(time.RFC3339),
+		ExpiresAt:     now.Add(47 * time.Hour).Format(time.RFC3339),
+	}
+	if initialState == session.RemoteStateFailed {
+		tracked.DeleteError = secret.Sanitize(fmt.Sprintf("gemini file %s entered state %s (%s)", tracked.RemoteName, state, errMsg))
+	}
+	if perr := persistRef(tracked); perr != nil {
+		emit(tracked.RemoteName, session.RemoteStateFailed, 100, secret.Sanitize(perr.Error()))
+		return tracked, perr
+	}
+	if initialState == session.RemoteStateFailed {
+		emit(tracked.RemoteName, session.RemoteStateFailed, 100, tracked.DeleteError)
+		return tracked, errors.New(tracked.DeleteError)
+	}
 
 	deadline := time.Now().Add(c.MaxPollWait)
 	attempt := 0
 	for state == "" || strings.EqualFold(state, "PROCESSING") {
 		if time.Now().After(deadline) {
-			emit(name, session.RemoteStateFailed, 100, "Gemini server processing timed out")
-			return session.RemoteFileRef{}, fmt.Errorf("gemini file %s timed out waiting for ACTIVE", name)
+			tracked.State = session.RemoteStateFailed
+			tracked.DeleteError = "Gemini server processing timed out"
+			if perr := persistRef(tracked); perr != nil {
+				emit(tracked.RemoteName, session.RemoteStateFailed, 100, secret.Sanitize(perr.Error()))
+				return tracked, perr
+			}
+			emit(tracked.RemoteName, session.RemoteStateFailed, 100, tracked.DeleteError)
+			return tracked, fmt.Errorf("gemini file %s timed out waiting for ACTIVE", tracked.RemoteName)
 		}
-		emit(name, session.RemoteStateProcessing, 100, "Gemini server indexing (PROCESSING)...")
+		emit(tracked.RemoteName, session.RemoteStateProcessing, 100, "Gemini server indexing (PROCESSING)...")
 
 		wait := 5 * time.Second
 		if len(c.PollSchedule) > 0 {
@@ -150,37 +228,62 @@ func (c *GeminiFilesClient) UploadAndAwaitActive(
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return session.RemoteFileRef{}, ctx.Err()
+			return tracked, ctx.Err()
 		case <-timer.C:
 		}
 
-		name, uri, respMime, state, errMsg, err = c.getFileStatus(ctx, normBase, vault, name)
+		gName, gURI, gMime, gState, gErrMsg, err := c.getFileStatus(ctx, normBase, vault, tracked.RemoteName)
+		if gName != "" {
+			tracked.RemoteName = gName
+		}
+		if gURI != "" {
+			uri = gURI
+			tracked.FileURI = gURI
+		}
+		if gMime != "" {
+			mimeType = gMime
+			tracked.MimeType = gMime
+		}
 		if err != nil {
-			emit(name, session.RemoteStateFailed, 100, secret.Sanitize(err.Error()))
-			return session.RemoteFileRef{}, err
+			if errors.Is(err, context.Canceled) {
+				return tracked, context.Canceled
+			}
+			sanErr := secret.Sanitize(err.Error())
+			tracked.State = session.RemoteStateFailed
+			tracked.DeleteError = sanErr
+			if perr := persistRef(tracked); perr != nil {
+				emit(tracked.RemoteName, session.RemoteStateFailed, 100, secret.Sanitize(perr.Error()))
+				return tracked, perr
+			}
+			emit(tracked.RemoteName, session.RemoteStateFailed, 100, sanErr)
+			return tracked, err
 		}
-		if respMime != "" {
-			mimeType = respMime
-		}
+		state = gState
+		errMsg = gErrMsg
 	}
 
 	if !strings.EqualFold(state, "ACTIVE") {
-		msg := fmt.Sprintf("gemini file %s entered state %s (%s)", name, state, errMsg)
-		emit(name, session.RemoteStateFailed, 100, secret.Sanitize(msg))
-		return session.RemoteFileRef{}, errors.New(secret.Sanitize(msg))
+		msg := secret.Sanitize(fmt.Sprintf("gemini file %s entered state %s (%s)", tracked.RemoteName, state, errMsg))
+		tracked.State = session.RemoteStateFailed
+		tracked.DeleteError = msg
+		if perr := persistRef(tracked); perr != nil {
+			emit(tracked.RemoteName, session.RemoteStateFailed, 100, secret.Sanitize(perr.Error()))
+			return tracked, perr
+		}
+		emit(tracked.RemoteName, session.RemoteStateFailed, 100, msg)
+		return tracked, errors.New(msg)
 	}
 
-	now := time.Now()
-	emit(name, session.RemoteStateActive, 100, "Gemini server ready (ACTIVE)")
-	return session.RemoteFileRef{
-		LocalRelPath: relPath,
-		RemoteName:   name,
-		FileURI:      uri,
-		MimeType:     mimeType,
-		State:        session.RemoteStateActive,
-		UploadedAt:   now.Format(time.RFC3339),
-		ExpiresAt:    now.Add(47 * time.Hour).Format(time.RFC3339),
-	}, nil
+	if tracked.State != session.RemoteStateActive {
+		tracked.State = session.RemoteStateActive
+		tracked.DeleteError = ""
+		if perr := persistRef(tracked); perr != nil {
+			emit(tracked.RemoteName, session.RemoteStateFailed, 100, secret.Sanitize(perr.Error()))
+			return tracked, perr
+		}
+	}
+	emit(tracked.RemoteName, session.RemoteStateActive, 100, "Gemini server ready (ACTIVE)")
+	return tracked, nil
 }
 
 // DeleteFile deletes an uploaded remote file from Gemini Files API (ignores 404).

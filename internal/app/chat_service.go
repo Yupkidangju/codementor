@@ -6,22 +6,25 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
 	"codementor/internal/advisor"
 	"codementor/internal/llm"
+	"codementor/internal/llm/multimodal"
 	"codementor/internal/secret"
 	"codementor/internal/session"
 )
 
-// SendMessageRequest starts one asynchronous advisor turn (supporting per-turn model, reasoning, and handoff write auth).
+// SendMessageRequest starts one asynchronous advisor turn (supporting per-turn model, reasoning, prompt profile, and handoff write auth).
 type SendMessageRequest struct {
 	SessionID         string                 `json:"sessionId"`
 	Mode              session.AdvisorModeID  `json:"mode"`
 	ProviderID        session.ProviderID     `json:"providerId,omitempty"`
 	ModelID           string                 `json:"modelId,omitempty"`
 	ReasoningLevel    session.ReasoningLevel `json:"reasoningLevel,omitempty"`
+	PromptProfileID   string                 `json:"promptProfileId,omitempty"`
 	AllowHandoffWrite bool                   `json:"allowHandoffWrite,omitempty"`
 	Prompt            string                 `json:"prompt"`
 	AttachPaths       []string               `json:"attachPaths"`
@@ -33,9 +36,128 @@ type SendMessageAck struct {
 	RunID     string `json:"runId"`
 }
 
+// EstimateTurnBudgetRequest computes pre-send token and budget status using the exact backend assembly.
+type EstimateTurnBudgetRequest struct {
+	SessionID       string             `json:"sessionId,omitempty"`
+	ProviderID      session.ProviderID `json:"providerId,omitempty"`
+	ModelID         string             `json:"modelId,omitempty"`
+	PromptProfileID string             `json:"promptProfileId,omitempty"`
+	DraftPrompt     string             `json:"draftPrompt,omitempty"`
+	AttachPaths     []string           `json:"attachPaths,omitempty"`
+}
+
 // ChatService orchestrates sessions, streaming advisor turns, cancellation, and remote media cleanup.
 type ChatService struct {
 	rt *Runtime
+}
+
+// EstimateTurnBudget returns backend-computed prompt budget parity with SendMessage (IMP-F005).
+func (s *ChatService) EstimateTurnBudget(req EstimateTurnBudgetRequest) (multimodal.BudgetCheckResult, error) {
+	cfg, err := s.rt.ConfigStore.LoadConfig()
+	if err != nil {
+		return multimodal.BudgetCheckResult{}, err
+	}
+
+	ws := s.rt.currentWorkspace()
+	var sess session.ChatSession
+	if ws != nil && strings.TrimSpace(req.SessionID) != "" {
+		if loaded, lerr := s.rt.SessionStore.Load(ws.WorkspaceHash(), req.SessionID); lerr == nil {
+			sess = loaded
+		}
+	}
+
+	provID, spec, rerr := s.rt.resolveModelTarget(cfg, sess.ProviderID, sess.ModelID, req.ProviderID, req.ModelID)
+	if rerr != nil {
+		if !session.IsValidProvider(provID) {
+			provID = cfg.ActiveProvider
+		}
+		if !session.IsValidProvider(provID) {
+			provID = session.ProviderGemini
+		}
+		spec = session.ModelSpec{Provider: provID, ID: req.ModelID}
+	}
+
+	reqProfID := strings.TrimSpace(req.PromptProfileID)
+	if reqProfID == "" {
+		reqProfID = cfg.ActivePromptProfileID
+	}
+	if reqProfID == "" {
+		reqProfID = session.DefaultPromptProfileID
+	}
+	promptProfile, profErr := s.rt.PromptStore.Get(reqProfID)
+	if profErr != nil {
+		promptProfile, profErr = s.rt.PromptStore.Get(session.DefaultPromptProfileID)
+		if profErr != nil {
+			promptProfile = session.DefaultPromptProfiles()[0]
+		}
+	}
+
+	profileSwitched := false
+	for i := len(sess.Messages) - 1; i >= 0; i-- {
+		if sess.Messages[i].Role == "assistant" {
+			if sess.Messages[i].PromptProfileID != "" && sess.Messages[i].PromptProfileID != promptProfile.ID {
+				profileSwitched = true
+			}
+			break
+		}
+	}
+
+	attachToks := 0
+	attachmentErr := ""
+	recordAttachErr := func(msg string) {
+		if attachmentErr == "" {
+			attachmentErr = secret.Sanitize(msg)
+		}
+	}
+	if ws != nil && len(req.AttachPaths) > 0 {
+		seen := make(map[string]struct{}, len(req.AttachPaths))
+		inlineBinaryCount := 0
+		for _, rp := range req.AttachPaths {
+			entry, found := ws.FindEntry(rp)
+			if !found {
+				recordAttachErr("첨부 대상 파일을 찾을 수 없습니다: " + rp)
+				continue
+			}
+			if _, dup := seen[entry.RelPath]; dup {
+				continue
+			}
+			seen[entry.RelPath] = struct{}{}
+			att, estToks, err := multimodal.EstimateSingleAttachment(ws, provID, spec, cfg.Media, entry, false)
+			if err != nil {
+				recordAttachErr(err.Error())
+				continue
+			}
+			if att.Transport == session.TransportBinaryInline {
+				inlineBinaryCount++
+				if inlineBinaryCount > multimodal.MaxInlineBinaryPerTurn {
+					recordAttachErr(multimodal.ErrTooManyInlineImages.Error())
+					continue
+				}
+			}
+			attachToks += estToks
+		}
+	}
+
+	assembly := advisor.AssembleAndEvaluateBudget(advisor.TurnRequest{
+		Workspace:                    ws,
+		ProviderID:                   provID,
+		Model:                        spec,
+		PromptProfileID:              promptProfile.ID,
+		PromptProfileName:            promptProfile.Name,
+		MasterPrompt:                 promptProfile.Content,
+		ProfileSwitched:              profileSwitched,
+		AutoLoadWorkspaceRules:       cfg.AutoLoadWorkspaceRules,
+		PinnedProjectMap:             sess.PinnedProjectMap,
+		PinnedProjectMapToks:         sess.PinnedProjectMapToks,
+		PinnedWorkspaceRules:         sess.PinnedWorkspaceRules,
+		PinnedWorkspaceRulesToks:     sess.PinnedWorkspaceRulesToks,
+		PinnedWorkspaceRuleFiles:     sess.PinnedWorkspaceRuleFiles,
+		PinnedWorkspaceRulesCaptured: sess.PinnedWorkspaceRulesCaptured,
+		History:                      sess.Messages,
+		UserPrompt:                   req.DraftPrompt,
+	}, attachToks)
+	assembly.Budget.AttachmentError = attachmentErr
+	return assembly.Budget, nil
 }
 
 // ListSessions returns saved sessions for workspaceHash (or current workspace if empty).
@@ -79,17 +201,18 @@ func (s *ChatService) CreateSession(workspaceHash string, mode session.AdvisorMo
 
 	now := time.Now().Format(time.RFC3339)
 	sess := session.ChatSession{
-		SessionID:      newShortID("sess"),
-		WorkspaceHash:  wh,
-		Title:          "새 대화",
-		Mode:           mode,
-		ProviderID:     cfg.ActiveProvider,
-		ModelID:        modelID,
-		ReasoningLevel: reasoning,
-		Messages:       []session.ChatMessage{},
-		RemoteFiles:    []session.RemoteFileRef{},
-		CreatedAt:      now,
-		UpdatedAt:      now,
+		SessionID:       newShortID("sess"),
+		WorkspaceHash:   wh,
+		Title:           "새 대화",
+		Mode:            mode,
+		ProviderID:      cfg.ActiveProvider,
+		ModelID:         modelID,
+		ReasoningLevel:  reasoning,
+		PromptProfileID: cfg.ActivePromptProfileID,
+		Messages:        []session.ChatMessage{},
+		RemoteFiles:     []session.RemoteFileRef{},
+		CreatedAt:       now,
+		UpdatedAt:       now,
 	}
 	if err := s.rt.SessionStore.Save(sess); err != nil {
 		return session.ChatSession{}, err
@@ -119,8 +242,8 @@ func (s *ChatService) RenameSession(workspaceHash, sessionID, title string) (ses
 	return sess, nil
 }
 
-// DeleteSession deletes the local session. When AutoDeleteRemoteOnSessionClose is enabled, it first
-// attempts remote Gemini Files cleanup and preserves the session if any remote DELETE fails (XPF-F002).
+// DeleteSession deletes the local session. Failing closed when preferences or existing session
+// metadata cannot be read preserves remote cleanup references (XPF-F002).
 func (s *ChatService) DeleteSession(workspaceHash, sessionID string) error {
 	wh := s.resolveWorkspaceHash(workspaceHash)
 	if wh == "" {
@@ -128,9 +251,20 @@ func (s *ChatService) DeleteSession(workspaceHash, sessionID string) error {
 	}
 	_ = s.CancelRun(sessionID)
 
-	sess, loadErr := s.rt.SessionStore.Load(wh, sessionID)
 	cfg, cfgErr := s.rt.ConfigStore.LoadConfig()
-	if loadErr == nil && cfgErr == nil && cfg.Media.AutoDeleteRemoteOnSessionClose && len(sess.RemoteFiles) > 0 {
+	if cfgErr != nil {
+		return fmt.Errorf("세션 삭제 정책(config.json)을 읽을 수 없어 세션을 보존했습니다: %w", cfgErr)
+	}
+
+	sess, loadErr := s.rt.SessionStore.Load(wh, sessionID)
+	if loadErr != nil {
+		if errors.Is(loadErr, os.ErrNotExist) {
+			return s.rt.SessionStore.Delete(wh, sessionID)
+		}
+		return fmt.Errorf("세션 메타데이터 및 원격 참조를 읽을 수 없어 세션을 보존했습니다: %w", loadErr)
+	}
+
+	if cfg.Media.AutoDeleteRemoteOnSessionClose && len(sess.RemoteFiles) > 0 {
 		baseURL := cfg.Endpoints[session.ProviderGemini]
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		failedCount := 0
@@ -167,7 +301,9 @@ func (s *ChatService) DeleteSession(workspaceHash, sessionID string) error {
 		}
 		if changed {
 			sess.UpdatedAt = time.Now().Format(time.RFC3339)
-			_ = s.rt.SessionStore.Save(sess)
+			if saveErr := s.rt.SessionStore.Save(sess); saveErr != nil {
+				return fmt.Errorf("원격 정리 상태 저장 실패로 세션을 보존했습니다: %w", saveErr)
+			}
 		}
 	}
 
@@ -285,6 +421,21 @@ func (s *ChatService) SendMessage(req SendMessageRequest) (SendMessageAck, error
 		return SendMessageAck{}, err
 	}
 
+	reqProfID := strings.TrimSpace(req.PromptProfileID)
+	if reqProfID == "" {
+		reqProfID = cfg.ActivePromptProfileID
+	}
+	if reqProfID == "" {
+		reqProfID = session.DefaultPromptProfileID
+	}
+	promptProfile, profErr := s.rt.PromptStore.Get(reqProfID)
+	if profErr != nil {
+		promptProfile, profErr = s.rt.PromptStore.Get(session.DefaultPromptProfileID)
+		if profErr != nil {
+			promptProfile = session.DefaultPromptProfiles()[0]
+		}
+	}
+
 	s.rt.runsMu.Lock()
 	if _, busy := s.rt.activeRuns[sessID]; busy {
 		s.rt.runsMu.Unlock()
@@ -302,6 +453,16 @@ func (s *ChatService) SendMessage(req SendMessageRequest) (SendMessageAck, error
 	priorHistory := make([]session.ChatMessage, len(sess.Messages))
 	copy(priorHistory, sess.Messages)
 
+	profileSwitched := false
+	for i := len(priorHistory) - 1; i >= 0; i-- {
+		if priorHistory[i].Role == "assistant" {
+			if priorHistory[i].PromptProfileID != "" && priorHistory[i].PromptProfileID != promptProfile.ID {
+				profileSwitched = true
+			}
+			break
+		}
+	}
+
 	if (len(sess.Messages) == 0 || sess.Title == "새 대화") && strings.TrimSpace(req.Prompt) != "" {
 		title := strings.TrimSpace(req.Prompt)
 		if len([]rune(title)) > 36 {
@@ -313,25 +474,92 @@ func (s *ChatService) SendMessage(req SendMessageRequest) (SendMessageAck, error
 	sess.ProviderID = provID
 	sess.ModelID = spec.ID
 	sess.ReasoningLevel = reasoning
+	sess.PromptProfileID = promptProfile.ID
 	sess.Messages = append(sess.Messages, session.ChatMessage{
-		MessageID:      userMsgID,
-		Role:           "user",
-		Mode:           mode,
-		ModelID:        spec.ID,
-		ReasoningLevel: reasoning,
-		Content:        req.Prompt,
-		CreatedAt:      now,
+		MessageID:         userMsgID,
+		Role:              "user",
+		Mode:              mode,
+		ModelID:           spec.ID,
+		ReasoningLevel:    reasoning,
+		PromptProfileID:   promptProfile.ID,
+		PromptProfileName: promptProfile.Name,
+		Content:           req.Prompt,
+		CreatedAt:         now,
 	})
 	sess.UpdatedAt = now
-	if err := s.rt.SessionStore.Save(sess); err != nil {
-		cancel()
-		s.clearRun(sessID)
-		return SendMessageAck{}, err
-	}
 
 	go func() {
 		defer s.clearRun(sessID)
 		defer cancel()
+
+		// IMP-F005: Run local attachment validation and budget check before persisting the
+		// user message so blocked or unsupported turns do not leave lone orphaned user turns.
+		estAttachToks := 0
+		if len(req.AttachPaths) > 0 {
+			estPrep, estErr := multimodal.EstimateAttachments(multimodal.PrepareRequest{
+				Workspace:         ws,
+				Provider:          provID,
+				Model:             spec,
+				MediaPrefs:        cfg.Media,
+				RelPaths:          req.AttachPaths,
+				ForcePureGoOffice: false,
+			})
+			if estErr != nil {
+				s.rt.emit(EventChatError, ChatErrorEvent{
+					SessionID: sessID,
+					RunID:     runID,
+					Code:      "ERR_CHAT_RUN",
+					Message:   secret.Sanitize(estErr.Error()),
+					Retryable: true,
+				})
+				s.rt.emit(EventChatState, ChatStateEvent{SessionID: sessID, RunID: runID, State: session.RunStateError})
+				return
+			}
+			estAttachToks = estPrep.EstimatedTokens
+		}
+		preAssembly := advisor.AssembleAndEvaluateBudget(advisor.TurnRequest{
+			Workspace:                    ws,
+			ProviderID:                   provID,
+			Model:                        spec,
+			PromptProfileID:              promptProfile.ID,
+			PromptProfileName:            promptProfile.Name,
+			MasterPrompt:                 promptProfile.Content,
+			ProfileSwitched:              profileSwitched,
+			AutoLoadWorkspaceRules:       cfg.AutoLoadWorkspaceRules,
+			PinnedProjectMap:             sess.PinnedProjectMap,
+			PinnedProjectMapToks:         sess.PinnedProjectMapToks,
+			PinnedWorkspaceRules:         sess.PinnedWorkspaceRules,
+			PinnedWorkspaceRulesToks:     sess.PinnedWorkspaceRulesToks,
+			PinnedWorkspaceRuleFiles:     sess.PinnedWorkspaceRuleFiles,
+			PinnedWorkspaceRulesCaptured: sess.PinnedWorkspaceRulesCaptured,
+			History:                      priorHistory,
+			UserPrompt:                   req.Prompt,
+		}, estAttachToks)
+		if preAssembly.Budget.IsBudgetBlocked {
+			msg := fmt.Sprintf("프롬프트 예상 토큰(%d)이 모델 가용 예산(%d)의 95%%를 초과했습니다. 첨부를 줄이거나 새 대화를 시작하세요.",
+				preAssembly.Budget.EstimatedPromptTokens, preAssembly.Budget.UsableInputBudget)
+			s.rt.emit(EventChatError, ChatErrorEvent{
+				SessionID: sessID,
+				RunID:     runID,
+				Code:      "ERR_CHAT_RUN",
+				Message:   msg,
+				Retryable: true,
+			})
+			s.rt.emit(EventChatState, ChatStateEvent{SessionID: sessID, RunID: runID, State: session.RunStateError})
+			return
+		}
+
+		if err := s.rt.SessionStore.Save(sess); err != nil {
+			s.rt.emit(EventChatError, ChatErrorEvent{
+				SessionID: sessID,
+				RunID:     runID,
+				Code:      "ERR_SESSION_SAVE_FAILED",
+				Message:   secret.Sanitize(fmt.Sprintf("세션 저장 실패: %v", err)),
+				Retryable: false,
+			})
+			s.rt.emit(EventChatState, ChatStateEvent{SessionID: sessID, RunID: runID, State: session.RunStateError})
+			return
+		}
 
 		var collectedReads []session.ToolReadRecord
 		var collectedHandoffs []session.HandoffActionRecord
@@ -347,12 +575,21 @@ func (s *ChatService) SendMessage(req SendMessageRequest) (SendMessageAck, error
 			MediaPrefs:           cfg.Media,
 			Vault:                s.rt.Vault,
 			FilesClient:          s.rt.FilesClient,
-			Mode:                 mode,
-			ReasoningLevel:       reasoning,
-			IncludeThoughts:      true,
-			PinnedProjectMap:     sess.PinnedProjectMap,
-			PinnedProjectMapToks: sess.PinnedProjectMapToks,
-			History:              priorHistory,
+			Mode:                     mode,
+			ReasoningLevel:           reasoning,
+			IncludeThoughts:          true,
+			PromptProfileID:          promptProfile.ID,
+			PromptProfileName:        promptProfile.Name,
+			MasterPrompt:             promptProfile.Content,
+			ProfileSwitched:          profileSwitched,
+			AutoLoadWorkspaceRules:   cfg.AutoLoadWorkspaceRules,
+			PinnedProjectMap:             sess.PinnedProjectMap,
+			PinnedProjectMapToks:         sess.PinnedProjectMapToks,
+			PinnedWorkspaceRules:         sess.PinnedWorkspaceRules,
+			PinnedWorkspaceRulesToks:     sess.PinnedWorkspaceRulesToks,
+			PinnedWorkspaceRuleFiles:     sess.PinnedWorkspaceRuleFiles,
+			PinnedWorkspaceRulesCaptured: sess.PinnedWorkspaceRulesCaptured,
+			History:                      priorHistory,
 			ExistingRefs:         sess.RemoteFiles,
 			UserPrompt:           req.Prompt,
 			AttachPaths:          req.AttachPaths,
@@ -407,8 +644,12 @@ func (s *ChatService) SendMessage(req SendMessageRequest) (SendMessageAck, error
 				}
 				s.rt.emit(EventWorkspaceUpdated, WorkspaceUpdatedEvent{Summary: ws.Summary()})
 			},
+			OnRemoteRefUpdate: func(ref session.RemoteFileRef) error {
+				// DBG-F003: Persist issued/transitioned remote refs per file before notifying UI.
+				return s.persistRemoteRefs(ws.WorkspaceHash(), sessID, []session.RemoteFileRef{ref})
+			},
 			OnRemoteRefsCreated: func(refs []session.RemoteFileRef) {
-				// DBG-F003: Persist completed uploads immediately so turn failure cannot orphan them.
+				// Fallback reconciliation at batch completion.
 				_ = s.persistRemoteRefs(ws.WorkspaceHash(), sessID, refs)
 			},
 			OnMediaStatus: func(relPath, remoteName string, st session.RemoteFileState, pct int, msg string) {
@@ -440,6 +681,7 @@ func (s *ChatService) SendMessage(req SendMessageRequest) (SendMessageAck, error
 					}
 					if saveErr := s.appendAssistantAndSave(
 						ws.WorkspaceHash(), sessID, assistantMsgID, mode, spec.ID, reasoning,
+						promptProfile.ID, promptProfile.Name,
 						"cancelled", "", partialBody, turnRes.ThoughtText,
 						collectedReads, collectedHandoffs, turnRes,
 					); saveErr != nil {
@@ -478,6 +720,7 @@ func (s *ChatService) SendMessage(req SendMessageRequest) (SendMessageAck, error
 			}
 
 			sanErr := secret.Sanitize(turnErr.Error())
+			saveFailed := errors.Is(turnErr, multimodal.ErrRemoteRefPersist)
 			if hasPartial {
 				partialBody := strings.TrimRight(turnRes.AssistantText, "\n")
 				if partialBody != "" {
@@ -486,21 +729,32 @@ func (s *ChatService) SendMessage(req SendMessageRequest) (SendMessageAck, error
 				partialBody += fmt.Sprintf("_[오류로 중단됨: %s]_", sanErr)
 				if saveErr := s.appendAssistantAndSave(
 					ws.WorkspaceHash(), sessID, assistantMsgID, mode, spec.ID, reasoning,
+					promptProfile.ID, promptProfile.Name,
 					"error", sanErr, partialBody, turnRes.ThoughtText,
 					collectedReads, collectedHandoffs, turnRes,
 				); saveErr != nil {
-					sanErr = secret.Sanitize(fmt.Sprintf("%s (세션 저장도 실패: %v)", sanErr, saveErr))
+					saveFailed = true
+					sanErr = secret.Sanitize(fmt.Sprintf("%s (부분 답변 저장 실패 — 화면의 응답을 복사해 보존하세요: %v)", sanErr, saveErr))
 				}
-			} else if metaErr := s.persistTurnMetadata(ws.WorkspaceHash(), sessID, turnRes); metaErr != nil {
-				sanErr = secret.Sanitize(fmt.Sprintf("%s (원격 파일 참조 저장 실패: %v)", sanErr, metaErr))
+			} else if !saveFailed {
+				if metaErr := s.persistTurnMetadata(ws.WorkspaceHash(), sessID, turnRes); metaErr != nil {
+					saveFailed = true
+					sanErr = secret.Sanitize(fmt.Sprintf("%s (원격 파일 참조 저장 실패: %v)", sanErr, metaErr))
+				}
 			}
 
+			errCode := "ERR_CHAT_RUN"
+			retryable := true
+			if saveFailed {
+				errCode = "ERR_SESSION_SAVE_FAILED"
+				retryable = false
+			}
 			s.rt.emit(EventChatError, ChatErrorEvent{
 				SessionID: sessID,
 				RunID:     runID,
-				Code:      "ERR_CHAT_RUN",
+				Code:      errCode,
 				Message:   sanErr,
-				Retryable: true,
+				Retryable: retryable,
 			})
 			s.rt.emit(EventChatState, ChatStateEvent{SessionID: sessID, RunID: runID, State: session.RunStateError})
 			return
@@ -513,6 +767,7 @@ func (s *ChatService) SendMessage(req SendMessageRequest) (SendMessageAck, error
 
 		if saveErr := s.appendAssistantAndSave(
 			ws.WorkspaceHash(), sessID, assistantMsgID, mode, spec.ID, reasoning,
+			promptProfile.ID, promptProfile.Name,
 			"complete", "", turnRes.AssistantText, turnRes.ThoughtText,
 			turnRes.ToolReads, turnRes.HandoffActions, turnRes,
 		); saveErr != nil {
@@ -625,7 +880,7 @@ func (s *ChatService) persistRemoteRefs(wsHash, sessID string, refs []session.Re
 }
 
 func (s *ChatService) persistTurnMetadata(wsHash, sessID string, res advisor.TurnResult) error {
-	if res.PinnedProjectMap == "" && len(res.Attachments) == 0 && len(res.NewRemoteRefs) == 0 {
+	if res.PinnedProjectMap == "" && !res.PinnedWorkspaceRulesCaptured && res.PinnedWorkspaceRules == "" && len(res.Attachments) == 0 && len(res.NewRemoteRefs) == 0 {
 		return nil
 	}
 	sess, err := s.rt.SessionStore.Load(wsHash, sessID)
@@ -635,6 +890,12 @@ func (s *ChatService) persistTurnMetadata(wsHash, sessID string, res advisor.Tur
 	if sess.PinnedProjectMap == "" && res.PinnedProjectMap != "" {
 		sess.PinnedProjectMap = res.PinnedProjectMap
 		sess.PinnedProjectMapToks = res.PinnedProjectMapToks
+	}
+	if !sess.PinnedWorkspaceRulesCaptured && res.PinnedWorkspaceRulesCaptured {
+		sess.PinnedWorkspaceRulesCaptured = true
+		sess.PinnedWorkspaceRules = res.PinnedWorkspaceRules
+		sess.PinnedWorkspaceRulesToks = res.PinnedWorkspaceRulesToks
+		sess.PinnedWorkspaceRuleFiles = append([]string(nil), res.PinnedWorkspaceRuleFiles...)
 	}
 	if len(res.Attachments) > 0 && len(sess.Messages) > 0 {
 		for i := len(sess.Messages) - 1; i >= 0; i-- {
@@ -656,6 +917,8 @@ func (s *ChatService) appendAssistantAndSave(
 	mode session.AdvisorModeID,
 	modelID string,
 	reasoning session.ReasoningLevel,
+	promptProfileID string,
+	promptProfileName string,
 	status string,
 	errMsg string,
 	text string,
@@ -671,6 +934,12 @@ func (s *ChatService) appendAssistantAndSave(
 	if sess.PinnedProjectMap == "" && res.PinnedProjectMap != "" {
 		sess.PinnedProjectMap = res.PinnedProjectMap
 		sess.PinnedProjectMapToks = res.PinnedProjectMapToks
+	}
+	if !sess.PinnedWorkspaceRulesCaptured && res.PinnedWorkspaceRulesCaptured {
+		sess.PinnedWorkspaceRulesCaptured = true
+		sess.PinnedWorkspaceRules = res.PinnedWorkspaceRules
+		sess.PinnedWorkspaceRulesToks = res.PinnedWorkspaceRulesToks
+		sess.PinnedWorkspaceRuleFiles = append([]string(nil), res.PinnedWorkspaceRuleFiles...)
 	}
 	if len(res.Attachments) > 0 && len(sess.Messages) > 0 {
 		for i := len(sess.Messages) - 1; i >= 0; i-- {
@@ -695,19 +964,21 @@ func (s *ChatService) appendAssistantAndSave(
 	}
 
 	sess.Messages = append(sess.Messages, session.ChatMessage{
-		MessageID:      msgID,
-		Role:           "assistant",
-		Mode:           mode,
-		ModelID:        modelID,
-		ReasoningLevel: reasoning,
-		Status:         status,
-		ErrorMessage:   errMsg,
-		Content:        text,
-		ThoughtContent: thoughtText,
-		ToolReads:      reads,
-		HandoffActions: handoffs,
-		Usage:          &usage,
-		CreatedAt:      now,
+		MessageID:         msgID,
+		Role:              "assistant",
+		Mode:              mode,
+		ModelID:           modelID,
+		ReasoningLevel:    reasoning,
+		PromptProfileID:   promptProfileID,
+		PromptProfileName: promptProfileName,
+		Status:            status,
+		ErrorMessage:      errMsg,
+		Content:           text,
+		ThoughtContent:    thoughtText,
+		ToolReads:         reads,
+		HandoffActions:    handoffs,
+		Usage:             &usage,
+		CreatedAt:         now,
 	})
 	sess.UpdatedAt = now
 	return s.rt.SessionStore.Save(sess)

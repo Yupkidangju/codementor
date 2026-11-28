@@ -6,7 +6,7 @@
 
 작업창(IDE·문서 편집기) 옆에 작은 세로 창(`420 × 680 px`, 항상 위 고정 지원)으로 띄워두고, 로컬 프로젝트 폴더를 **Read-Only**로 읽어 코드 리뷰·설계 검토·산출물 평가·Hand-off 문서 정리를 받는 **Windows용 Go + Wails v3 단일 실행 파일 AI 조언자 앱**입니다.
 
-> 현재 버전: **v0.2.0** (Windows 10 / 11 `amd64` · `arm64` 타깃)
+> 현재 버전: **v0.3.0** (Windows 10 / 11 `amd64` · `arm64` 타깃)
 
 ---
 
@@ -27,6 +27,12 @@
 5. **4-Tier 멀티모달 첨부 & 대화 세션 관리**
    - 코드/텍스트, 이미지(`<= 15 MiB`), PDF(인라인 및 대용량 Gemini Files API), `.docx`/`.xlsx`(Pure-Go XML 추출 및 zip-bomb 방어), 오디오/비디오(Gemini Files API Resumable Upload + TTL 정리)를 `@파일` 검색이나 `Files` 드로어로 첨부할 수 있습니다.
    - `Sessions` 드로어에서 대화 목록 검색, 제목 변경, 삭제(원격 Gemini 파일 자동 정리 옵션 선택 가능), 전체 대화 Markdown 복사를 지원합니다.
+6. **오프라인 리치 Markdown·구문 강조·수식·Mermaid·차트 엔진 (`v0.3.0`)**
+   - 인터넷 연결 없이도 코드 구문 강조(`highlight.js` + Swiss Light 테마), 수학 수식(`KaTeX` `$...$`/`$$...$$`), `Mermaid` 다이어그램(`securityLevel: 'strict'`), `Chart.js` JSON 차트(```` ```chart ````)를 즉시 렌더링하며, 각 블록의 코드 보기·복사·전체 확대 모달(`VisualZoomModal`)을 지원합니다.
+   - Layer 1 내장 시스템 하네스에 사용 가능한 Read-Only/Hand-off 도구와 오프라인 렌더러 규격이 명시되어 있어 별도 지시 없이도 모델이 정확히 활용합니다.
+7. **그라운딩 경로 스트립, 로컬 규칙(`AGENTS.md`/`CLAUDE.md`) 자동 인식 & 마스터 프롬프트 프로파일 (`v0.3.0`)**
+   - 상단 바에서 현재 그라운딩 중인 로컬 경로(`LOCAL`, 클릭 복사), `.git/HEAD` 읽기 전용 브랜치 힌트(`.git/` AI 접근 차단은 유지), 감지된 프로젝트 규칙(`AGENTS.md`, `CLAUDE.md`, `.claude/CLAUDE.md`, 최대 `24 KiB`)을 바로 확인할 수 있습니다.
+   - `Settings`에서 사용자 마스터 프롬프트·페르소나 프로파일을 생성·저장·삭제하고, 상단 `PROMPT` 드롭다운에서 **새 세션을 열지 않고도 현재 열린 대화의 다음 턴부터 즉시 전환**할 수 있습니다. (우선순위: **Core 보안 > 마스터 프롬프트 > 로컬 `AGENTS.md`/`CLAUDE.md`**)
 
 ---
 
@@ -55,7 +61,7 @@
 git clone https://github.com/Yupkidangju/codementor.git
 cd codementor
 
-# 전체 검증(svelte-check, vite build, go vet, go test) 후 bin\CodeMentor.exe 생성
+# 전체 검증(svelte-check, npm test, vite build, go vet, go test) 후 bin\CodeMentor.exe 생성
 .\build.ps1
 
 # 빌드 완료 후 바로 앱 실행
@@ -84,13 +90,13 @@ wails3 dev
 2. **로컬 폴더 열기**: 상단 폴더 선택 버튼을 눌러 리뷰하거나 검토할 프로젝트 폴더를 엽니다(기존 파일은 절대 수정되지 않습니다).
 3. **대화 및 Hand-off 정리**:
    - 일반 질문·설계 검토를 진행하고, 특정 파일을 집중 점검하려면 입력창에 `@`를 입력하거나 `Files` 드로어에서 파일(코드·문서·이미지·미디어)을 첨부하세요.
-   - 대화 내용을 정리해 남기고 싶을 때는 *"이 내용을 handoff 문서로 저장해줘"*라고 요청하거나, 답변 하단 `Hand-off 초안 ↗` 버튼으로 `<폴더>\_codementor_handoff\`에 저장하세요.
+   - 대화 내용을 정리해 남기고 싶을 때는 *"이 내용을 handoff 문서로 저장해줘"*라고 요청하거나, 입력창의 `Hand-off 쓰기` 토글(해당 1턴 전용 명시 승인, 전송 후 자동 해제) 또는 답변 하단 `Hand-off 초안 ↗` 버튼을 이용해 `<폴더>\_codementor_handoff\`에 저장하세요.
 
 ---
 
 ## 로컬 데이터 저장 경로
 
-- **앱 설정·암호화 키·세션·로그**: `%LOCALAPPDATA%\CodeMentor\` (`vault.bin`, `config.json`, `model_cache.json`, `handoff_registry.json`, `sessions/`, `logs/`)
+- **앱 설정·암호화 키·프롬프트 프로파일·세션·로그**: `%LOCALAPPDATA%\CodeMentor\` (`vault.bin`, `config.json`, `prompt_profiles.json`, `model_cache.json`, `handoff_registry.json`, `sessions/`, `logs/`)
 - **Hand-off 문서 출력**: `<선택한 폴더>\_codementor_handoff\YYYY-MM-DD_<slug>.md` (문서를 처음 생성할 때만 폴더 생성)
 
 ---
@@ -102,9 +108,12 @@ wails3 dev
 | [BUILD_GUIDE.md](BUILD_GUIDE.md) | Windows 개발 환경 구성, `build.ps1` 옵션, 패키징 절차 상세 |
 | [spec.md](spec.md) | 마스터 시스템 명세 (보안 경계, Wails 바인딩 계약, 토큰/예산 수식) |
 | [designs.md](designs.md) | 컴팩트 스위스 UI 디자인 토큰 및 드로어 UX 규격 |
-| [DESIGN_DECISIONS.md](DESIGN_DECISIONS.md) | 아키텍처 및 보안 결정 기록 (`ADR-001` ~ `ADR-010`) |
+| [DESIGN_DECISIONS.md](DESIGN_DECISIONS.md) | 아키텍처 및 보안 결정 기록 (`ADR-001` ~ `ADR-012`) |
 | [IMPLEMENTATION_SUMMARY.md](IMPLEMENTATION_SUMMARY.md) | 모듈 구조, 알고리즘 요약, 검증 증빙 |
 | [docs/audit/remediation_1.md](docs/audit/remediation_1.md) | 제1차 독립 감사 시정 및 재감사 보고서 |
+| [docs/audit/remediation_2.md](docs/audit/remediation_2.md) | 제2차 독립 감사(`0.3.0`) 시정 및 WebView2 재감사 보고서 |
+| [docs/audit/remediation_3.md](docs/audit/remediation_3.md) | 제3차 독립 감사(`0.3.0`) 시정 및 14개 반례·WebView2 재감사 보고서 |
+| [docs/audit/remediation_4.md](docs/audit/remediation_4.md) | 제4차 독립 감사(`0.3.0`) 시정(Option A 포함) 및 17개 반례·WebView2 재감사 보고서 |
 | [CHANGELOG.md](CHANGELOG.md) | 버전별 변경 이력 |
 | [LICENSE](LICENSE) | Apache License 2.0 전문 |
 

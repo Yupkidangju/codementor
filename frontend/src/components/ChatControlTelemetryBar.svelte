@@ -5,6 +5,7 @@
     type AppConfig,
     type ModelCache,
     type ModelSpec,
+    type PromptProfile,
     type TokenUsage,
   } from '../../bindings/codementor/internal/session/models.js';
   import type { SecretStatus } from '../../bindings/codementor/internal/secret/models.js';
@@ -26,9 +27,13 @@
     effectiveInputLimit: number;
     sessionUsage: TokenUsage | null;
     pinnedProjectMapToks: number;
+    pinnedWorkspaceRulesToks?: number;
+    promptProfiles?: PromptProfile[];
+    selectedPromptProfileId?: string;
     disabled: boolean;
     onSelectModel: (provider: ProviderID, modelId: string) => void;
     onSelectReasoning: (level: ReasoningLevel) => void;
+    onSelectPromptProfile?: (profileId: string) => void;
     onOpenSettings: () => void;
   }
 
@@ -43,9 +48,13 @@
     effectiveInputLimit,
     sessionUsage,
     pinnedProjectMapToks,
+    pinnedWorkspaceRulesToks = 0,
+    promptProfiles = [],
+    selectedPromptProfileId = 'builtin_default',
     disabled,
     onSelectModel,
     onSelectReasoning,
+    onSelectPromptProfile,
     onOpenSettings,
   }: Props = $props();
 
@@ -170,6 +179,26 @@
       {/if}
     </div>
 
+    <div class="ctrl-field prompt-field">
+      <span class="ctrl-prefix mono">PROMPT</span>
+      <select
+        class="ctrl-select prompt-select mono"
+        aria-label="마스터 프롬프트 프로파일 선택"
+        {disabled}
+        value={selectedPromptProfileId}
+        title="마스터 프롬프트 프로파일 선택 (전환 시 새 세션을 열지 않고 다음 턴부터 즉시 반영됨)"
+        onchange={(ev) => onSelectPromptProfile?.((ev.currentTarget as HTMLSelectElement).value)}
+      >
+        {#if promptProfiles.length === 0}
+          <option value="builtin_default">기본 조언자</option>
+        {:else}
+          {#each promptProfiles as prof (prof.id)}
+            <option value={prof.id}>{prof.name}</option>
+          {/each}
+        {/if}
+      </select>
+    </div>
+
     <div class="ctrl-field reasoning-field">
       <span class="ctrl-prefix mono">THINK</span>
       <select
@@ -247,6 +276,8 @@
 
         <span class="pk">고정 Prefix 맵</span>
         <span class="pv">{pinnedProjectMapToks.toLocaleString('en-US')} tok</span>
+        <span class="pk">로컬 규칙 맵</span>
+        <span class="pv">{pinnedWorkspaceRulesToks.toLocaleString('en-US')} tok</span>
       </div>
     </div>
   {/if}
@@ -280,6 +311,7 @@
     flex: 1;
   }
 
+  .prompt-field,
   .reasoning-field {
     flex-shrink: 0;
   }
@@ -313,8 +345,13 @@
     text-overflow: ellipsis;
   }
 
+  .prompt-select {
+    width: 86px;
+    text-overflow: ellipsis;
+  }
+
   .reasoning-select {
-    width: 82px;
+    width: 70px;
   }
 
   .unconfigured-btn {

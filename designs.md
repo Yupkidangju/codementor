@@ -1,6 +1,6 @@
 # CodeMentor UI/UX Design Specification (`designs.md`)
 
-**문서 버전:** `0.2.0`  
+**문서 버전:** `0.3.0`  
 **디자인 철학:** Calm Enterprise Swiss (국제 타이포그래피 양식 기반의 실무 중심 컴팩트 채팅 UI)
 
 ---
@@ -45,34 +45,34 @@ flowchart TD
 ### 3.2 Z-Index 레이어 구조
 | 레이어 | Z-Index | 구성 요소 | 동작 |
 | --- | --- | --- | --- |
-| Base Shell | `1` | Header(`44px`) + Workspace Strip(`32px`) + Control & Telemetry Bar(`56px`) + Message Feed(`flex: 1`) + Composer | 기본 채팅 공간 |
-| Inline Autocomplete | `20` | `@파일` 자동완성 팝오버 / 텔레메트리 상세 팝오버 | 필요 시 부유 표시 |
+| Base Shell | `1` | Header(`44px`) + Workspace Strip(`32px`) + Control & Telemetry Bar + Message Feed(`flex: 1`) + Composer | 기본 채팅 공간 |
+| Inline Autocomplete | `20` | `@파일` / `RULES` / 텔레메트리 팝오버 | 필요 시 부유 표시 |
 | Drawer Backdrop | `40` | 반투명 스크림 (`rgba(17, 19, 21, 0.24)`) | 클릭 시 열린 드로어 닫기 |
 | Slide-Over Drawer | `50` | `FilesDrawer` / `HandoffDrawer` / `SessionsDrawer` / `SettingsDrawer` | 우측 고정, 폭 `min(370px, 88vw)`, 높이 `100vh` |
-| Modal Confirm | `70` | Hand-off 외부 충돌·삭제 확인 / 세션 삭제 확인 | 최소 침습적 `1px` 테두리 다이얼로그 |
+| Modal Confirm | `70` | `VisualZoomModal` (Mermaid/Chart 확대) / Hand-off 충돌·삭제 확인 / 세션 삭제 확인 | 최소 침습적 `1px` 테두리 다이얼로그 |
 
 ### 3.3 메인 창 영역 배치 (420px 기준)
 ```text
 ┌───────────────────────────────────────────────────┐
 │ ■ CodeMentor   [Pin] [Files] [Doc] [Sessions] [⚙] │ 44px · HeaderBar
 ├───────────────────────────────────────────────────┤
-│ SampleWebApi          [READ-ONLY]  142 files [변경]│ 32px · WorkspaceStrip
+│ [LOCAL] D:\go\CodeMentor (main) [RULES(2)][RO] 142│ 32px · WorkspaceStrip
 ├───────────────────────────────────────────────────┤
-│ [모델: gemini-2.5 ▾]  [추론: Default ▾]           │ 56px · ChatControlTelemetryBar
-│ CTX 18.4k/1.0M (1.8%) │ IN 42k OUT 3.2k │ CACHE82%│        (+2px 컨텍스트 게이지)
+│ [MODEL: gemini ▾][THINK: Default ▾][PROMPT: 기본▾]│ · ChatControlTelemetryBar
+│ CTX 18.4k/1.0M (1.8%) │ IN 42k OUT 3.2k │ CACHE82%│   (+2px 컨텍스트 게이지)
 ├───────────────────────────────────────────────────┤
 │                                                   │
 │ YOU                                         21:14 │
 │ @auth_middleware.go 에러 처리 검토 후 handoff 저장 │
 │                                                   │
 │ ───────────────────────────────────────────────── │
-│ MENTOR · gemini-2.5 · high                  21:14 │
+│ MENTOR · gemini-2.5 · high · 보안리뷰어     21:14 │
 │ ▸ THINKING (320 tok)                              │ ← 접힘식 추론 요약
 │ ▸ READ · 1 tool call                              │ ← 접힘식 읽기 근거
 │ ▸ HAND-OFF SAVED · 2026-11-28_auth-review.md [열기]│ ← 즉시 생성/수정 카드
 │                                                   │
 │ 1. 관찰된 사실 (auth_middleware.go:42)            │
-│ ...                                               │
+│    [Mermaid / Chart / KaTeX / Code Block]         │
 │ [Hand-off 초안 ↗] [복사]  IN 12k(82%)·OUT 640(320)│
 │                                                   │
 ├───────────────────────────────────────────────────┤
@@ -154,14 +154,14 @@ flowchart TD
 | 컴포넌트 | 표시 요소 | 구독/연결 데이터 및 이벤트 |
 | --- | --- | --- |
 | `HeaderBar` | 앱 타이틀(`CodeMentor`), `Pin` 토글, `Files` 버튼, `Doc` 버튼(소유 문서 수 배지), `Sessions` 버튼, `Settings` 아이콘 | `WindowService.GetWindowState`, `handoffDocs.length`, `activeDrawer` |
-| `WorkspaceStrip` | 폴더명(말줄임 처리 + 툴팁 전체 경로), `READ-ONLY` 상시 배지, 인덱싱 파일 수(`truncated` 시 `+` 표기), 변경 아이콘 | `codementor:workspace:updated` → `WorkspaceSummary` |
-| `ChatControlTelemetryBar` | 활성 제공자의 캐시된 모델 드롭다운, 추론 수준(`default~xhigh`) 드롭다운, 실시간 컨텍스트·입출력·추론토큰·캐시히트율 바 + 상세 팝오버 | `modelCache`, `activeModelKey`, `activeReasoningLevel`, `SessionUsage` |
-| `MessageFeed` | 사용자/조언자 블록 리스트, 접힘식 `THINKING`·`READ`·`HAND-OFF SAVED` 카드, 진행 중 상태 배지, 원클릭 액션, 에러 인라인 배너 | `codementor:chat:*`, `codementor:media:status` |
-| `Composer` | 첨부 칩 목록(삭제 X 버튼, 크기/전송타입 아이콘), `@ 파일` 버튼, `📎 미디어` 버튼, 예상 토큰/예산 비율(`tabular-nums`), `새 대화`, 입력창, `전송`/`중지` 버튼 | `WorkspaceService.PreviewFileMeta`, `BudgetCheckResult`, `ChatRunState` |
-| `FilesDrawer` | 검색 입력, Read-Only 트리(체크박스로 다음 메시지 첨부 추가), `보안 제외 목록` 접힘 정보 | `WorkspaceService.GetWorkspaceTree` |
-| `HandoffDrawer` | `_codementor_handoff/` 소유 문서 목록, `새 문서` 폼, Markdown 편집기/미리보기 토글, `저장`, 소유 문서 `삭제`(충돌 시 강제 삭제 확인 모달 포함), 외부 변조 경고 배너 | `HandoffService.ListHandoffDocs`, `ReadHandoffDoc`, `DeleteHandoffDoc`, `ForceDeleteHandoffDoc`, `codementor:handoff:updated` |
+| `WorkspaceStrip` | `[LOCAL]` 그라운딩 배지, 전체 경로(중간 말줄임 + 클릭 시 복사), `.git/HEAD` 브랜치 칩, `RULES(N)` 팝오버(`AGENTS.md`/`CLAUDE.md` 미리보기), `RO` 배지, 파일 수, 변경 버튼 | `codementor:workspace:updated` → `WorkspaceSummary.Grounding` |
+| `ChatControlTelemetryBar` | 활성 제공자의 캐시된 모델 드롭다운, 추론 수준(`default~xhigh`) 드롭다운, 마스터 프롬프트 프로파일(`PROMPT`) 드롭다운, 실시간 컨텍스트·입출력·추론·캐시히트율 바 + 상세 팝오버(고정 규칙 토큰 포함) | `modelCache`, `activeModelKey`, `activeReasoningLevel`, `promptProfiles`, `SessionUsage` |
+| `MessageFeed` | 사용자/조언자 블록 리스트, 접힘식 `THINKING`·`READ`·`HAND-OFF SAVED` 카드, 오프라인 Markdown/KaTeX/Mermaid/Chart.js 렌더 및 확대 모달(`VisualZoomModal`), 진행 중 상태 배지, 원클릭 액션 | `codementor:chat:*`, `codementor:media:status` |
+| `Composer` | 첨부 칩 목록(삭제 X 버튼, 크기/전송타입 아이콘), 첨부 유효성/예산 차단 알림(`role="alert"`), `@ 파일` 버튼, `📎 미디어` 버튼, 턴별 `Hand-off 쓰기` 토글(기본 OFF, 전송 후 자동 리셋), 예상 토큰/예산 비율(`tabular-nums`), `새 대화`, 입력창, `전송`/`중지` 버튼 | `WorkspaceService.PreviewFileMetaForModel`, `BudgetCheckResult`, `ChatRunState`, `AllowHandoffWrite` |
+| `FilesDrawer` | 검색 입력, Read-Only 트리(체크박스로 다음 메시지 첨부 추가), `보안 제외 목록` 접힘 정보 | `WorkspaceService.GetWorkspaceTree`, `RescanWorkspace` |
+| `HandoffDrawer` | `_codementor_handoff/` 소유 문서 목록, `새 문서` 폼, 리치 Markdown 편집기/미리보기 토글(+확대 모달), `저장`, 소유 문서 `삭제`(충돌 시 강제 삭제 확인 모달 포함), 외부 변조 경고 배너 | `HandoffService.ListHandoffDocs`, `ReadHandoffDoc`, `DeleteHandoffDoc`, `ForceDeleteHandoffDoc`, `codementor:handoff:updated` |
 | `SessionsDrawer` | 현재 워크스페이스 대화 세션 검색, 새 대화, 제목 변경(`RenameSession`), 삭제(`DeleteSession`), 세션별 누적 토큰·캐시 히트율 요약, 전체 Markdown 복사 | `ChatService.ListSessions`, `LoadSession`, `RenameSession`, `DeleteSession` |
-| `SettingsDrawer` | 제공자 탭, Base URL 입력(`LOCAL` 배지), 쓰기 전용 API 키 입력, `모델 불러오기`, 동적 모델 선택 + 기본 추론 수준 저장 + `ModelUserOverride`, 미디어 상한 설정 | `ConfigSecretService.GetConfig`, `GetSecretStatuses`, `FetchModels`, `SaveActiveModel` |
+| `SettingsDrawer` | 제공자 탭, Base URL 입력(`LOCAL` 배지), 쓰기 전용 API 키 입력, `모델 불러오기`, 동적 모델 선택 + 기본 추론 수준 저장 + `ModelUserOverride`, **마스터 프롬프트 프로파일 CRUD**, `AGENTS.md`/`CLAUDE.md` 자동 인식 토글, 미디어 상한 설정 | `ConfigSecretService.*`, `ListPromptProfiles`, `SavePromptProfile`, `DeletePromptProfile`, `SetActivePromptProfile` |
 
 ---
 
@@ -177,12 +177,13 @@ flowchart TD
 | `HeaderBar` | `Sessions` | `workspace !== null` | `activeDrawer = "sessions"` + `ChatService.ListSessions` | `SessionsDrawer` 열기 및 세션 목록 최신화 |
 | `HeaderBar` | `⚙` (Settings) | 항상 활성 | `activeDrawer = "settings"` + `GetSecretStatuses()` | `SettingsDrawer` 열기 (키 평문 없음) |
 | `WorkspaceStrip` | `폴더 선택 / 변경` | `chatRunState === "idle" \|\| "error"` | `WorkspaceService.SelectWorkspace()` | 새 `WorkspaceSummary` 반영, 기존 첨부 칩 초기화 |
-| `ChatControlTelemetryBar` | `모델 / 추론 수준 드롭다운` | `chatRunState === "idle" \|\| "error"` | 현재 세션/전송 오버라이드 상태 변경 | 다음 `SendMessage`에 선택 모델·추론 수준 전달 |
+| `ChatControlTelemetryBar` | `모델 / 추론 수준 / 프롬프트 프로파일 드롭다운` | `chatRunState === "idle" \|\| "error"` | 현재 세션/턴 오버라이드 상태 변경 (`PROMPT` 변경 시 활성 기본값도 옵션 동기화) | 다음 `SendMessage`부터 새 세션을 열지 않고도 선택 모델·추론·마스터 프롬프트 즉시 반영 |
 | `MessageItem` | `Hand-off 초안 ↗` | `workspace !== null && !isStreaming` | `HandoffService.DraftHandoffFromSession(sessionId, messageId)` | `HandoffDrawer`를 `"new"` 모드로 열고 초안 프리필 |
 | `MessageItem` | `복사` | 메시지 텍스트 비어있지 않음 | `navigator.clipboard.writeText(content)` | `800ms` 동안 라벨 `"복사됨"` 표시 |
 | `Composer` | `@ 파일` / `📎 미디어` | `workspace !== null && chatRunState === "idle"` | `@`: 인라인 파일 검색 팝오버 / `📎`: `FilesDrawer` 열기 | 선택 파일 `PreviewFileMeta` 검증 후 첨부 칩 추가 |
+| `Composer` | `Hand-off 쓰기` | `workspace !== null && chatRunState === "idle" \|\| "error"` | 턴별 `allowHandoffWrite` 토글(기본 `false`) | ON(`aria-pressed="true"`, `--accent-tint`) 시 다음 `SendMessage` 1회에 한해 쓰기 도구 명시 승인 후 자동 `false` 복귀 |
 | `Composer` | `새 대화` | `chatRunState === "idle" \|\| "error"` | `ChatService.CreateSession(workspaceHash, activeMode)` | 메시지 피드 및 첨부 칩 초기화 |
-| `Composer` | `전송` | `chatRunState === "idle" && hasActiveModel && !isBudgetBlocked && (input.trim() !== "" \|\| attachments.length > 0)` | `ChatService.SendMessage(...)` | 입력창 비우고 `preparing_attachments`/`streaming` 전환 |
+| `Composer` | `전송` | `(chatRunState === "idle" \|\| "error") && hasWorkspace && hasActiveModel && !attachmentError && !isBudgetBlocked && (input.trim() !== "" \|\| attachments.length > 0)` | `ChatService.SendMessage(...)` | 입력창·토글 리셋 후 `preparing_attachments`/`streaming` 전환 |
 | `Composer` | `중지` | `chatRunState !== "idle" && chatRunState !== "error" && chatRunState !== "cancelling"` | `ChatService.CancelRun(sessionId)` | `chatRunState = "cancelling"` 표시 후 `done` 수신 시 `idle` 복귀 |
 | `HandoffDrawer` | `새 문서 생성` | `slugRegexPass && content.trim() !== ""` | `HandoffService.CreateHandoffDoc(...)` | `_codementor_handoff/YYYY-MM-DD_slug.md` 생성, 편집 모드 전환 |
 | `HandoffDrawer` | `저장` | `selectedDoc !== null && isDirty` | `HandoffService.UpdateHandoffDoc(...)` | 성공 시 `sha256` 갱신; `ERR_HANDOFF_CONFLICT` 시 확인 모달 표시 |
@@ -192,6 +193,7 @@ flowchart TD
 | `SettingsDrawer` | `키 삭제` | `secretStatus.configured === true` | `ConfigSecretService.DeleteProviderAPIKey(provider)` | `SecretStatus.configured = false` 갱신 |
 | `SettingsDrawer` | `모델 불러오기` | `secretStatus.configured === true \|\| isLocalOpenAICompat` | `ConfigSecretService.FetchModels(provider)` | `model_cache.json` 갱신 결과를 드롭다운에 즉시 반영 |
 | `SettingsDrawer` | `프로필 저장` | `selectedModelID !== ""` | `ConfigSecretService.SaveActiveModel(...)` | `activeModel`, `activeReasoningLevel`, `ModelUserOverride` 확정 저장 |
+| `SettingsDrawer` | `프롬프트 저장 / 삭제 / 활성 적용` | 이름·본문(`<= 32 KiB`) 유효 시 | `SavePromptProfile` / `DeletePromptProfile` / `SetActivePromptProfile` | `prompt_profiles.json` 갱신 및 열려 있는 대화창 턴 프로파일과 동기화 |
 
 ---
 

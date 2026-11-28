@@ -3,6 +3,7 @@
   import type { HandoffDraft } from '../../bindings/codementor/internal/app/index.js';
   import { bridge, extractErrorMessage } from '../lib/bridge.js';
   import { renderMarkdown } from '../lib/markdown.js';
+  import { enhanceRichMarkdown, type VisualZoomPayload } from '../lib/richRender.js';
 
   interface Props {
     open: boolean;
@@ -12,6 +13,7 @@
     onDocsChanged: () => void;
     onClearDraft: () => void;
     onClearOpenDocId?: () => void;
+    onZoomVisual?: (payload: VisualZoomPayload) => void;
     onClose: () => void;
   }
 
@@ -23,6 +25,7 @@
     onDocsChanged,
     onClearDraft,
     onClearOpenDocId,
+    onZoomVisual,
     onClose,
   }: Props = $props();
 
@@ -351,7 +354,10 @@
         </div>
 
         {#if previewMode}
-          <div class="preview-pane md-body">
+          <div
+            class="preview-pane md-body"
+            use:enhanceRichMarkdown={{ contentKey: content, isStreaming: false, onZoom: onZoomVisual }}
+          >
             <!-- eslint-disable-next-line svelte/no-at-html-tags -->
             {@html renderMarkdown(content)}
           </div>

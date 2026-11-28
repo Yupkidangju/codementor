@@ -24,6 +24,7 @@ type Runtime struct {
 	Paths        session.Paths
 	ConfigStore  *session.ConfigStore
 	SessionStore *session.SessionStore
+	PromptStore  *session.PromptProfileStore
 	Vault        *secret.Vault
 	HandoffStore *handoff.Store
 	HTTPClient   *http.Client
@@ -72,6 +73,7 @@ func NewRuntime(paths session.Paths, protector secret.Protector) (*Runtime, erro
 		Paths:        paths,
 		ConfigStore:  session.NewConfigStore(paths),
 		SessionStore: session.NewSessionStore(paths),
+		PromptStore:  session.NewPromptProfileStore(paths),
 		Vault:        secret.NewVault(paths.VaultFile, protector),
 		HandoffStore: handoff.NewStore(paths.HandoffRegistryFile),
 		HTTPClient:   httpClient,

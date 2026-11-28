@@ -39,6 +39,7 @@ jobs:
         run: |
           npm ci
           npm run check
+          npm test
           npm run build
 
       - name: Run Go vet and race tests

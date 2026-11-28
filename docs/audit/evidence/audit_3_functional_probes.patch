@@ -1,0 +1,274 @@
+diff --git a/internal/advisor/audit3_intent_test.go b/internal/advisor/audit3_intent_test.go
+new file mode 100644
+--- /dev/null
++++ b/internal/advisor/audit3_intent_test.go
+@@ -0,0 +1,24 @@
++package advisor
++
++import "testing"
++
++// This pure classifier check does not run any tools or perform document writes.
++func TestAudit3HandoffIntent(t *testing.T) {
++	for _, tc := range []struct {
++		kind, q string
++		want    bool
++	}{
++		{"direct_request", "인계 문서를 작성해 주세요.", true},
++		{"explanation_only", "인계 문서의 작성 규칙을 설명해 주세요.", false},
++		{"chat_summary", "기존 인계 문서를 읽고, 그 내용을 채팅에 세 줄로 정리해 주세요.", false},
++		{"formal_request", "인계 문서를 작성하세요.", true},
++	} {
++		t.Run(tc.kind, func(t *testing.T) {
++			got := PromptRequestsHandoffWrite(tc.q)
++			t.Logf("got=%t expected=%t", got, tc.want)
++			if got != tc.want {
++				t.Error("requested output and classification differ")
++			}
++		})
++	}
++}
+diff --git a/internal/app/audit3_budget_test.go b/internal/app/audit3_budget_test.go
+new file mode 100644
+--- /dev/null
++++ b/internal/app/audit3_budget_test.go
+@@ -0,0 +1,121 @@
++package app
++
++import (
++	"archive/zip"
++	"bytes"
++	"fmt"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"path/filepath"
++	"strings"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"codementor/internal/session"
++)
++
++func audit3Office(t *testing.T) []byte {
++	t.Helper()
++	var buf bytes.Buffer
++	w := zip.NewWriter(&buf)
++	doc, err := w.Create("word/document.xml")
++	if err != nil {
++		t.Fatal(err)
++	}
++	body := strings.Repeat("The team reviewed the schedule and approved the update. ", 160)
++	if _, err = fmt.Fprintf(doc, `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>%s</w:t></w:r></w:p></w:body></w:document>`, body); err != nil {
++		t.Fatal(err)
++	}
++	if err = w.Close(); err != nil {
++		t.Fatal(err)
++	}
++	return buf.Bytes()
++}
++
++// Compare the public preview decision to the actual terminal state and local provider call count.
++func TestAudit3AttachmentBudget(t *testing.T) {
++	for _, f := range []struct {
++		name string
++		data []byte
++	}{
++		{"short.txt", []byte("Hello\n")},
++		{"notes.txt", []byte(strings.Repeat("value=1\n", 1700))},
++		{"minutes.docx", audit3Office(t)},
++	} {
++		t.Run(f.name, func(t *testing.T) {
++			var calls atomic.Int32
++			mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++				calls.Add(1)
++				w.Header().Set("Content-Type", "text/event-stream")
++				fmt.Fprint(w, "data: {\"choices\":[{\"finish_reason\":\"stop\",\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n")
++			}))
++			defer mock.Close()
++			rt, err := NewRuntime(session.NewPaths(t.TempDir()), testProtector{})
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer rt.Shutdown()
++			cfg, err := rt.ConfigStore.LoadConfig()
++			if err != nil {
++				t.Fatal(err)
++			}
++			cfg.Endpoints[session.ProviderOpenAICompat] = mock.URL
++			if err = rt.ConfigStore.SaveConfig(cfg); err != nil {
++				t.Fatal(err)
++			}
++			lim := 8000
++			_, err = rt.ConfigSecretService.SaveActiveModel(session.ProviderOpenAICompat, "fixture", session.ReasoningDefault, &session.ModelUserOverride{InputTokenLimit: &lim})
++			if err != nil {
++				t.Fatal(err)
++			}
++			root := t.TempDir()
++			if err = os.WriteFile(filepath.Join(root, f.name), f.data, 0600); err != nil {
++				t.Fatal(err)
++			}
++			ws, err := rt.WorkspaceService.OpenWorkspace(root)
++			if err != nil {
++				t.Fatal(err)
++			}
++			s, err := rt.ChatService.CreateSession(ws.WorkspaceHash, session.ModeReview)
++			if err != nil {
++				t.Fatal(err)
++			}
++			preview, err := rt.ChatService.EstimateTurnBudget(EstimateTurnBudgetRequest{SessionID: s.SessionID, DraftPrompt: "Review", AttachPaths: []string{f.name}})
++			if err != nil {
++				t.Fatal(err)
++			}
++			terminal := make(chan string, 1)
++			rt.appMu.Lock()
++			rt.onEmit = func(_ string, p any) {
++				switch e := p.(type) {
++				case ChatDoneEvent:
++					terminal <- "done"
++				case ChatErrorEvent:
++					terminal <- e.Message
++				}
++			}
++			rt.appMu.Unlock()
++			if _, err = rt.ChatService.SendMessage(SendMessageRequest{SessionID: s.SessionID, Prompt: "Review", AttachPaths: []string{f.name}}); err != nil {
++				t.Fatal(err)
++			}
++			var event string
++			select {
++			case event = <-terminal:
++			case <-time.After(5 * time.Second):
++				t.Fatal("missing terminal event")
++			}
++			t.Logf("bytes=%d preview=%d usable=%d blocked=%v network=%d terminal=%s", len(f.data), preview.EstimatedPromptTokens, preview.UsableInputBudget, preview.IsBudgetBlocked, calls.Load(), event)
++			if event != "done" && !strings.Contains(event, "95%") {
++				t.Fatalf("unexpected failure: %s", event)
++			}
++			if (event == "done") != (calls.Load() == 1) {
++				t.Fatal("provider observation differs from terminal event")
++			}
++			if preview.IsBudgetBlocked != (event != "done") {
++				t.Error("preview and send disagree")
++			}
++		})
++	}
++}
+diff --git a/internal/app/audit3_media_test.go b/internal/app/audit3_media_test.go
+new file mode 100644
+--- /dev/null
++++ b/internal/app/audit3_media_test.go
+@@ -0,0 +1,114 @@
++package app
++
++import (
++	"fmt"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"path/filepath"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"codementor/internal/session"
++)
++
++func TestAudit3ReferencesDuringPreparation(t *testing.T) {
++	var issued atomic.Int32
++	var chats atomic.Int32
++	mock := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		switch r.URL.Path {
++		case "/upload/v1beta/files":
++			w.Header().Set("X-Goog-Upload-URL", "https://"+r.Host+"/finish")
++			w.WriteHeader(200)
++		case "/finish":
++			id := issued.Add(1)
++			state := "ACTIVE"
++			if id == 2 {
++				state = "PROCESSING"
++			}
++			fmt.Fprintf(w, `{"file":{"name":"files/a%d","uri":"https://example.invalid/a%d","state":"%s","mimeType":"video/mp4"}}`, id, id, state)
++		default:
++			chats.Add(1)
++			http.NotFound(w, r)
++		}
++	}))
++	defer mock.Close()
++	rt, err := NewRuntime(session.NewPaths(t.TempDir()), testProtector{})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer rt.Shutdown()
++	rt.FilesClient.HTTPClient = mock.Client()
++	rt.StreamClient = mock.Client()
++	rt.FilesClient.PollSchedule = []time.Duration{30 * time.Second}
++	if _, err = rt.ConfigSecretService.SetProviderAPIKey(session.ProviderGemini, "fixture-only", mock.URL); err != nil {
++		t.Fatal(err)
++	}
++	on := true
++	if _, err = rt.ConfigSecretService.SaveActiveModel(session.ProviderGemini, "media", session.ReasoningDefault, &session.ModelUserOverride{SupportsVideo: &on}); err != nil {
++		t.Fatal(err)
++	}
++	root := t.TempDir()
++	files := []string{"first.mp4", "second.mp4"}
++	for _, name := range files {
++		if err = os.WriteFile(filepath.Join(root, name), append([]byte{0, 0, 0, 24}, []byte("ftypmp42test")...), 0600); err != nil {
++			t.Fatal(err)
++		}
++	}
++	w, err := rt.WorkspaceService.OpenWorkspace(root)
++	if err != nil {
++		t.Fatal(err)
++	}
++	s, err := rt.ChatService.CreateSession(w.WorkspaceHash, session.ModeReview)
++	if err != nil {
++		t.Fatal(err)
++	}
++	pending := make(chan struct{})
++	terminal := make(chan struct{})
++	var pendingOnce, terminalOnce sync.Once
++	rt.appMu.Lock()
++	rt.onEmit = func(_ string, p any) {
++		switch e := p.(type) {
++		case MediaStatusEvent:
++			if e.RemoteName == "files/a2" && e.State == session.RemoteStateProcessing {
++				pendingOnce.Do(func() { close(pending) })
++			}
++		case ChatDoneEvent, ChatErrorEvent:
++			terminalOnce.Do(func() { close(terminal) })
++		}
++	}
++	rt.appMu.Unlock()
++	if _, err = rt.ChatService.SendMessage(SendMessageRequest{SessionID: s.SessionID, Prompt: "Review both", AttachPaths: files}); err != nil {
++		t.Fatal(err)
++	}
++	select {
++	case <-pending:
++	case <-time.After(4 * time.Second):
++		t.Fatal("second remote name unavailable")
++	}
++	before, err := rt.ChatService.LoadSession(w.WorkspaceHash, s.SessionID)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if err = rt.ChatService.CancelRun(s.SessionID); err != nil {
++		t.Fatal(err)
++	}
++	select {
++	case <-terminal:
++	case <-time.After(4 * time.Second):
++		t.Fatal("no terminal event")
++	}
++	after, err := rt.ChatService.LoadSession(w.WorkspaceHash, s.SessionID)
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Logf("issued=%d persisted_while_processing=%d persisted_after_cancel=%d provider_chat_or_poll=%d", issued.Load(), len(before.RemoteFiles), len(after.RemoteFiles), chats.Load())
++	if issued.Load() != 2 || len(after.RemoteFiles) != 2 || chats.Load() != 0 {
++		t.Fatal("control did not complete correctly")
++	}
++	if len(before.RemoteFiles) != 2 {
++		t.Error("issued files are not recoverable from the session while the batch is running")
++	}
++}

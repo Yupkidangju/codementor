@@ -17,13 +17,14 @@
     attachedPaths: string[];
     plannedAttachments: AttachmentInput[];
     budget: BudgetCheckResult;
+    attachmentError: string;
     activeRemoteCount: number;
     onAddAttachment: (relPath: string) => void;
     onRemoveAttachment: (relPath: string) => void;
     onOpenFilesDrawer: () => void;
     onNewSession: () => void;
     onCleanupRemoteFiles: () => void;
-    onSend: (prompt: string) => void;
+    onSend: (prompt: string, allowHandoffWrite: boolean) => void;
     onCancel: () => void;
   }
 
@@ -34,6 +35,7 @@
     attachedPaths,
     plannedAttachments,
     budget,
+    attachmentError,
     activeRemoteCount,
     onAddAttachment,
     onRemoveAttachment,
@@ -45,6 +47,7 @@
   }: Props = $props();
 
   let prompt = $state('');
+  let allowHandoffWrite = $state(false);
   let textareaEl: HTMLTextAreaElement | undefined = $state();
 
   // '@file' inline autocomplete state
@@ -60,6 +63,12 @@
   let isCancelling = $derived(runState === ChatRunState.RunStateCancelling);
   let isRunning = $derived(!isIdle);
 
+  $effect(() => {
+    if (!hasWorkspace) {
+      allowHandoffWrite = false;
+    }
+  });
+
   let draftPromptTokens = $derived(estimateTextTokens(prompt));
   let totalProjectedTokens = $derived(budget.estimatedPromptTokens + draftPromptTokens);
   let projectedRatio = $derived(
@@ -67,11 +76,13 @@
   );
   let isWarn = $derived(projectedRatio >= 0.75 || budget.isBudgetWarn);
   let isBlocked = $derived(projectedRatio > 0.95 || budget.isBudgetBlocked);
+  let hasAttachmentError = $derived(attachmentError.trim() !== '');
 
   let canSend = $derived(
     isIdle &&
       hasWorkspace &&
       hasActiveModel &&
+      !hasAttachmentError &&
       !isBlocked &&
       (prompt.trim() !== '' || attachedPaths.length > 0)
   );
@@ -158,10 +169,12 @@
   function submitCurrent() {
     if (!canSend) return;
     const text = prompt;
+    const handoffWrite = allowHandoffWrite;
     prompt = '';
+    allowHandoffWrite = false;
     mentionOpen = false;
     requestAnimationFrame(resizeTextarea);
-    onSend(text);
+    onSend(text, handoffWrite);
   }
 
   function handleKeyDown(ev: KeyboardEvent) {
@@ -240,7 +253,11 @@
     </div>
   {/if}
 
-  {#if isBlocked}
+  {#if hasAttachmentError}
+    <div class="budget-block-msg" data-attachment-error="true" role="alert">
+      {attachmentError}
+    </div>
+  {:else if isBlocked}
     <div class="budget-block-msg" role="alert">
       예상 프롬프트 토큰이 모델 가용 예산의 95%를 초과했습니다. 첨부 파일을 줄이거나 새 대화를 시작하세요.
     </div>
@@ -263,6 +280,18 @@
         onclick={onOpenFilesDrawer}
       >
         📎 미디어
+      </button>
+      <button
+        type="button"
+        class="meta-btn"
+        class:active={allowHandoffWrite}
+        data-handoff-write-toggle="true"
+        aria-pressed={allowHandoffWrite}
+        disabled={!hasWorkspace || isRunning}
+        onclick={() => (allowHandoffWrite = !allowHandoffWrite)}
+        title="이번 턴에 한해 _codementor_handoff/ 문서 작성·수정 도구를 명시적으로 허용 (전송 후 자동 해제)"
+      >
+        Hand-off 쓰기
       </button>
       {#if activeRemoteCount > 0}
         <button
@@ -445,10 +474,12 @@
   }
 
   .meta-bar {
-    height: 26px;
+    min-height: 26px;
     display: flex;
     align-items: center;
     justify-content: space-between;
+    flex-wrap: wrap;
+    row-gap: 4px;
     gap: 6px;
   }
 
@@ -456,6 +487,7 @@
   .meta-right {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 5px;
   }
 
@@ -463,9 +495,17 @@
     height: 22px;
     padding: 0 7px;
     font-size: 11px;
+    white-space: nowrap;
     background: var(--bg-canvas);
     border: 1px solid var(--border-hairline);
     color: var(--ink-secondary);
+  }
+
+  .meta-btn.active {
+    background: var(--accent-tint);
+    border-color: var(--accent-primary);
+    color: var(--accent-primary);
+    font-weight: 600;
   }
 
   .meta-btn:hover:not(:disabled) {

@@ -21,6 +21,39 @@ export interface FileEntry {
 }
 
 /**
+ * GroundingContext describes the active read-only grounding target for UI display and diagnostics.
+ */
+export interface GroundingContext {
+    "kind": GroundingKind;
+    "displayLabel": string;
+    "targetPath": string;
+    "gitBranch"?: string;
+    "ruleFiles"?: WorkspaceRuleFile[] | null;
+}
+
+/**
+ * GroundingKind identifies the active grounding source (extensible for future Git/remote sources).
+ */
+export enum GroundingKind {
+    /**
+     * The Go zero value for the underlying type of the enum.
+     */
+    $zero = "",
+
+    GroundingLocalFS = "local_fs",
+};
+
+/**
+ * WorkspaceRuleFile describes a detected workspace instruction file (AGENTS.md / CLAUDE.md).
+ */
+export interface WorkspaceRuleFile {
+    "relPath": string;
+    "sizeBytes": number;
+    "truncated": boolean;
+    "snippet": string;
+}
+
+/**
  * WorkspaceSummary describes an opened read-only workspace folder.
  * Spec: §11.2.
  */
@@ -33,4 +66,5 @@ export interface WorkspaceSummary {
     "readOnly": boolean;
     "handoffDir": string;
     "handoffCount": number;
+    "grounding": GroundingContext;
 }

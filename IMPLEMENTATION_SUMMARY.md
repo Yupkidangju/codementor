@@ -1,6 +1,6 @@
 # CodeMentor Implementation Summary (`IMPLEMENTATION_SUMMARY.md`)
 
-**문서 버전:** `0.2.0`  
+**문서 버전:** `0.3.0`  
 **기준 명세:** [spec.md](spec.md), [designs.md](designs.md), [DESIGN_DECISIONS.md](DESIGN_DECISIONS.md)
 
 ---
@@ -35,15 +35,15 @@
 | 모듈 경로 | 핵심 책임 | 의존 대상 | 비의존(금지) 대상 |
 | --- | --- | --- | --- |
 | `internal/secret` | Windows DPAPI 암복호화, `HKCU` 솔트, JIT 복호화, `ZeroBytes`(`clear`+`runtime.KeepAlive`), `SecretRedactor` | `golang.org/x/sys/windows` | WebView, `workspace`, `handoff` |
-| `internal/workspace` | `os.OpenRoot` Read-Only 탐색, 리파스·ADS 차단, 정식 경로 재검증, `.gitignore`+Denylist, ProjectMap, `read_file`/`search_text` | 표준 `os`, `io/fs` | 쓰기/삭제 syscall, LLM API |
+| `internal/workspace` | `os.OpenRoot` Read-Only 탐색, 리파스·ADS 차단, 정식 경로 재검증, `.gitignore`+Denylist, ProjectMap, `GroundingContext`(`.git/HEAD` 읽기전용 힌트·`AGENTS.md`/`CLAUDE.md` `24 KiB` 수집), `read_file`/`search_text` | 표준 `os`, `io/fs` | 쓰기/삭제 syscall, LLM API |
 | `internal/handoff` | `os.OpenRoot` 격리, `_codementor_handoff/` 지연 생성, `O_EXCL` 신규 작성, `handoff_registry.json`, 수정·삭제 SHA-256 충돌 검출 | `crypto/sha256`, `os` | 일반 프로젝트 파일 경로 |
 | `internal/llm/catalog` | 3종 제공자 `/models` 동적 조회 및 `ModelSpec`(`supportsReasoning` 포함) 정규화 (Zero-Hardcoding) | `internal/secret`, `internal/llm` | 정적 모델 목록 상수 |
 | `internal/llm/multimodal` | 4-Tier 분류, 매직바이트 검증, Pure-Go OOXML 추출, HTTPS/오리진 검증 기반 Gemini Files API 업로드/폴링/삭제 | `archive/zip`, `encoding/xml`, `internal/secret` | 외부 CLI 프로세스, 무허가 파일 읽기 |
 | `internal/llm/providers` | Gemini / Anthropic / OpenAI-compat SSE 스트리밍(오류·비정상 EOF 처리), 추론 파라미터/시그니처, 프롬프트 캐싱·Tool Call 직렬화 | `internal/llm`, `internal/secret` | 파일시스템 직접 접근 |
-| `internal/advisor` | 통합 제3자 조언자 프롬프트, Prefix Pinning, 턴별 Hand-off 쓰기 이중 승인, 부분 응답/원격 참조 보존 루프(최대 8회), 적응형 추론 폴백 | `internal/workspace`, `internal/handoff`, `internal/llm/*` | 워크스페이스 일반 파일 쓰기 |
-| `internal/session` | `%LOCALAPPDATA%\CodeMentor\` 내 설정·모델캐시·세션·텔레메트리·원격파일 ref·메시지 상태 영속화 | `encoding/json`, `os` | 사용자 프로젝트 폴더 쓰기 |
-| `internal/app` | Wails v3 5개 서비스(`33` 메서드) 파사드, 통합 모델 해석(`resolveModelTarget`), `10`개 이벤트 송출(저장 실패 `ERR_SESSION_SAVE_FAILED` 분리) | 위 모든 `internal/*` | 비즈니스 로직 중복 구현 |
-| `frontend/src` | 스위스 컴팩트 UI, `ChatControlTelemetryBar`, 4종 드로어(`Files`, `Handoff`, `Sessions`, `Settings`), 접힘식 `THINKING`·`READ` | `@wailsio/runtime`, Wails 생성 바인딩 | 평문 API 키 보관, 파일 IO |
+| `internal/advisor` | 4계층 시스템 프롬프트(Layer 1 도구/렌더러 하네스 → PinnedMap → PinnedRules → MasterPrompt), 턴별 Hand-off 이중 승인, 마스터 프롬프트 라이브 전환, 8회 도구 루프 | `internal/workspace`, `internal/handoff`, `internal/llm/*` | 워크스페이스 일반 파일 쓰기 |
+| `internal/session` | `%LOCALAPPDATA%\CodeMentor\` 내 설정·모델캐시·`prompt_profiles.json` 프로파일 CRUD·세션·텔레메트리·원격파일 ref 영속화 | `encoding/json`, `os` | 사용자 프로젝트 폴더 쓰기 |
+| `internal/app` | Wails v3 5개 서비스(`38` 메서드) 파사드, 통합 모델 해석(`resolveModelTarget`), 백엔드 단일 예산(`EstimateTurnBudget`), `10`개 이벤트 송출(저장 실패 `ERR_SESSION_SAVE_FAILED` 분리) | 위 모든 `internal/*` | 비즈니스 로직 중복 구현 |
+| `frontend/src` | 스위스 컴팩트 UI, `WorkspaceStrip`(`LOCAL`+브랜치+`RULES`), `ChatControlTelemetryBar`(`PROMPT` 빠른 전환), 오프라인 Markdown/highlight.js/KaTeX/Mermaid/Chart.js+`VisualZoomModal`, 4종 드로어 | `@wailsio/runtime`, Wails 생성 바인딩 | 평문 API 키 보관, 파일 IO |
 
 ---
 
@@ -51,8 +51,8 @@
 
 ### 3.1 Wails v3 Service Bindings (`internal/app`)
 - **`WorkspaceService`**: `SelectWorkspace`, `OpenWorkspace`, `RescanWorkspace`, `GetWorkspaceTree`, `SearchFiles`, `PreviewFileMeta`, `PreviewFileMetaForModel`
-- **`ConfigSecretService`**: `GetConfig`, `SavePreferences`, `SetProviderAPIKey`, `DeleteProviderAPIKey`, `GetSecretStatuses`, `FetchModels`, `SaveActiveModel` (`defaultReasoning` 포함), `GetModelCache`, `ResetCorruptVault`
-- **`ChatService`**: `ListSessions`, `LoadSession`, `CreateSession`, `RenameSession`, `DeleteSession`, `SendMessage`, `CancelRun`, `CleanupRemoteFiles`
+- **`ConfigSecretService`**: `GetConfig`, `SavePreferences`, `SetProviderAPIKey`, `DeleteProviderAPIKey`, `GetSecretStatuses`, `FetchModels`, `SaveActiveModel` (`defaultReasoning` 포함), `GetModelCache`, `ResetCorruptVault`, `ListPromptProfiles`, `SavePromptProfile`, `DeletePromptProfile`, `SetActivePromptProfile`
+- **`ChatService`**: `EstimateTurnBudget`, `ListSessions`, `LoadSession`, `CreateSession`, `RenameSession`, `DeleteSession`, `SendMessage`, `CancelRun`, `CleanupRemoteFiles`
 - **`HandoffService`**: `ListHandoffDocs`, `ReadHandoffDoc`, `CreateHandoffDoc`, `UpdateHandoffDoc`, `DeleteHandoffDoc`, `ForceDeleteHandoffDoc`, `DraftHandoffFromSession`
 - **`WindowService`**: `SetAlwaysOnTop`, `GetWindowState`
 
@@ -90,8 +90,8 @@
 | `internal/llm/multimodal/gemini_files.go` | `POST /upload/v1beta/files` Resumable Upload, `ACTIVE` 폴링, `DELETE` 정리 |
 | `internal/advisor/loop.go` | `SendMessage` 비동기 파이프라인, Prefix Pinning, Read-Only + 샌드박스 Hand-off Tool 8회 상한 루프, 적응형 추론 폴백, 취소 컨텍스트 관리 |
 | `frontend/src/styles/tokens.css` | `designs.md` §4의 모든 CSS 변수 단일 정의 |
-| `frontend/src/lib/{bridge,tokens,markdown}.ts` | Wails 서비스·이벤트(`10`개) 래퍼, 토큰·캐시·컨텍스트 점유율 계산, XSS 정화 Markdown 렌더러 |
-| `frontend/src/components/` | `HeaderBar`, `WorkspaceStrip`, `ChatControlTelemetryBar`, `MessageFeed`, `MessageItem`, `Composer`, `FilesDrawer`, `HandoffDrawer`, `SessionsDrawer`, `SettingsDrawer` |
+| `frontend/src/lib/{bridge,tokens,markdown,richRender}.ts` | Wails 서비스·이벤트(`10`개) 래퍼, 토큰·캐시·컨텍스트 점유율 계산, `markdown-it`+`DOMPurify`+`highlight.js`+`KaTeX`+`Mermaid`+`Chart.js` 오프라인 렌더러 |
+| `frontend/src/components/` | `HeaderBar`, `WorkspaceStrip`, `ChatControlTelemetryBar`, `MessageFeed`, `MessageItem`, `Composer`, `VisualZoomModal`, `FilesDrawer`, `HandoffDrawer`, `SessionsDrawer`, `SettingsDrawer` |
 
 ---
 
@@ -157,27 +157,27 @@
 
 ---
 
-## 10. 구현 및 검증 증빙 (`v0.2.0` 감사 시정 반영)
+## 10. 구현 및 검증 증빙 (`v0.3.0`)
 
-> 상세 발견별 대조 및 재감사 결과는 [docs/audit/remediation_1.md](docs/audit/remediation_1.md) 참조.
+> 감사 v0.2.0 상세 대조는 [docs/audit/remediation_1.md](docs/audit/remediation_1.md), v0.3.0 2·3·4차 재감사 및 WebView2 DOM 시정 내역은 [docs/audit/remediation_2.md](docs/audit/remediation_2.md) · [docs/audit/remediation_3.md](docs/audit/remediation_3.md) · [docs/audit/remediation_4.md](docs/audit/remediation_4.md) 참조.
 
 ### 10.1 구현 산출물 요약
-- **Go 백엔드**: `main.go`, `internal/session/{paths,config_store,session_store}.go`, `internal/secret/{dpapi_windows,store,zero,redactor}.go`, `internal/workspace/{root_fs,reparse_windows,reparse_other,filter,scanner,reader}.go`, `internal/handoff/{validator,reparse_windows,reparse_other,registry,store}.go`, `internal/llm/{types,http_client}.go`, `internal/llm/catalog/*.go`, `internal/llm/multimodal/*.go`, `internal/llm/providers/*.go`, `internal/advisor/{modes,loop}.go`, `internal/app/{events,bootstrap,workspace_service,config_secret_service,chat_service,handoff_service,window_service}.go`
-- **Svelte 5 프론트엔드**: `frontend/index.html`, `frontend/src/main.ts`, `frontend/src/styles/tokens.css`, `frontend/src/lib/{bridge,tokens,markdown}.ts`, `frontend/src/App.svelte`, `frontend/src/components/{HeaderBar,WorkspaceStrip,ChatControlTelemetryBar,MessageFeed,MessageItem,Composer,FilesDrawer,HandoffDrawer,SessionsDrawer,SettingsDrawer}.svelte` (`ModeSegmentedBar.svelte` 제거)
-- **실행 바이너리**: `bin/CodeMentor.exe` (`13,545,984` bytes, `ProductVersion = 0.2.0`, `FileVersion = 0.2.0`)
+- **Go 백엔드**: `main.go`, `internal/session/{paths,config_store,prompt_store,session_store}.go`, `internal/secret/{dpapi_windows,store,zero,redactor}.go`, `internal/workspace/{root_fs,reparse_windows,reparse_other,filter,scanner,grounding,reader}.go`, `internal/handoff/{validator,reparse_windows,reparse_other,registry,store}.go`, `internal/llm/{types,http_client}.go`, `internal/llm/catalog/*.go`, `internal/llm/multimodal/*.go`, `internal/llm/providers/*.go`, `internal/advisor/{modes,loop}.go`, `internal/app/{events,bootstrap,workspace_service,config_secret_service,chat_service,handoff_service,window_service}.go`
+- **Svelte 5 프론트엔드**: `frontend/index.html`, `frontend/src/main.ts`, `frontend/src/styles/tokens.css`, `frontend/src/lib/{bridge,tokens,markdown,richRender}.ts`, `frontend/src/App.svelte`, `frontend/src/components/{HeaderBar,WorkspaceStrip,ChatControlTelemetryBar,MessageFeed,MessageItem,Composer,VisualZoomModal,FilesDrawer,HandoffDrawer,SessionsDrawer,SettingsDrawer}.svelte`
+- **실행 바이너리**: `bin/CodeMentor.exe` (`20,866,048` bytes / `19.9 MiB`, SHA-256 `402824D9A29A8C877B88CAA55027A61800266CFB65FB15C90662E2A95922C56A`, `ProductVersion = 0.3.0`, `FileVersion = 0.3.0`)
 
 ### 10.2 실행된 검증 명령 및 결과
 1. `cd frontend && npm run check`: 통과 (`0 errors`, `0 warnings`)
-2. `cd frontend && npm run build`: 통과 (`vite v8.4.0`, `180 modules transformed`, `dist/index.html`, `dist/assets/index-Nyx26pSz.css`, `dist/assets/index-CKPTiduw.js` 생성)
-3. `node --experimental-strip-types test_markdown.mjs`: 통과 (`0.27ms for tricky fences`, 미종료 펜스, `<script>` XSS 이스케이프 검증)
+2. `cd frontend && npm test` (`frontend/scripts/test-markdown.mjs`): 통과 (`47.21ms for tricky fences`, `jsdom` 전역 + 활성 `DOMPurify` SVG/MathML/HTML 정화, `highlight.js` 코드 복사(`-->`), 미종료 펜스, XSS/위험 URL 차단, GFM 표·체크리스트, KaTeX `\sqrt{x}`·`\sqrt[3]{x^2+1}`·`\widehat{abc}` SVG+MathML 보존, Mermaid `A[Start] --> B[Finish]` 토글·복사·확대 검증)
+3. `cd frontend && npm run build`: 통과 (`vite v8.4.0`, `1,792 modules transformed`, KaTeX 폰트·Mermaid 청크·Chart.js 오프라인 번들 `frontend/dist/` 생성)
 4. `go vet ./...`: 통과 (경고 `0`건)
-5. `go test -count=1 ./internal/...` 및 `.\build.ps1 -Race` (`WinLibs GCC 15.3.0 UCRT` + `CGO_ENABLED=1 go test -race -count=1 ./internal/...`): `10`개 테스트 패키지 전체 통과 (`advisor`, `app`, `handoff`, `llm`, `llm/catalog`, `llm/multimodal`, `llm/providers`, `secret`, `session`, `workspace` — 데이터 경합 `0`건, 비특권 Windows NTFS Junction `mklink /J` 차단 테스트 실행·통과 포함)
-6. 격리 복사본 감사 패치([audit_1_functional_probes.patch](docs/audit/evidence/audit_1_functional_probes.patch), SHA-256 `FE17C179DEAE9750E1709216E26CBC4371222283EECEABDD5A48A57585A919D6`): 5종 `TestAudit*` 프로브(`TestAuditInterruptedAfterFirstDelta`, `TestAuditProjectMapCount`, `TestAuditRemoteRefOnTurnError`, `TestAuditRefreshAfterNewFile`, `TestAuditServiceStreamOutcomes`) 및 패치 적용 후 10개 패키지 전체 통과
-7. `wails3 build` (`.\build.ps1`): 통과 (`Processed: 264 Packages, 5 Services, 33 Methods, 7 Enums, 39 Models, 10 Events`, `bin/CodeMentor.exe` 생성 및 Windows `VersionInfo` `0.2.0` 확인)
-8. 정적 보안/규칙 점검: 프로덕션 Go/TS 소스 내 `?key=` 쿼리 인증 `0`건(`internal/secret/secret_test.go:170` 테스트 문자열만 1건), 정적 모델 ID 하드코딩 `0`건, `ModeSegmentedBar` 잔존 `0`건
+5. `.\build.ps1 -Race` (`WinLibs GCC UCRT` + `CGO_ENABLED=1 go test -race -count=1 ./internal/...`): `10/10` 테스트 패키지 전체 통과 (`advisor 3.320s`, `app 5.851s`, `handoff 1.812s`, `llm 2.103s`, `llm/catalog 2.255s`, `llm/multimodal 4.340s`, `llm/providers 2.378s`, `secret 1.838s`, `session 1.871s`, `workspace 2.070s` — 데이터 경합 `0`건; `SEC-F001` Option A Fail-Closed 긍정 allow-list + 턴별 `AllowHandoffWrite`, `IMP-F005` `InspectAttachment` live PDF 교체·모델 전환 `AttachmentError`·단독 사용자 메시지 방지, `DBG-F009` `ContentSHA256` 해시 재사용, `DBG-F003` 파일 단위 원격 참조 즉시 영속화, `PromptProfileStore` CRUD/잠금, `AGENTS.md`/`CLAUDE.md`/`.claude/CLAUDE.md` `24 KiB`·정션 차단, `.git/HEAD` 읽기전용 힌트·`.git/` 도구 차단 유지, 열린 세션 내 라이브 프로파일 전환 검증 포함)
+6. 1~4차 격리 반례 프로브 (`go test -race -count=1 -v -run '^TestAudit'`): **17/17 PASS** (`Audit 1`: 5, `Audit 2`: 6, `Audit 3`: 3, `Audit 4`: 3) 및 실 WebView2 DOM 재감사 통과(교체 2MB PDF 차단, 이미지 첨부 모델 왕복/제거 복구, `Hand-off 쓰기` 토글 및 전송 후 리셋, `360×540` 넘침 `0`)
+7. `wails3 build` (`.\build.ps1`): 통과 (`Processed: 264 Packages, 5 Services, 38 Methods, 8 Enums, 43 Models, 10 Events`, `bin/CodeMentor.exe` 생성 및 Windows `VersionInfo` `0.3.0` 확인)
+8. 정적 보안/규칙 점검: 프로덕션 Go/TS 소스 내 `?key=` 쿼리 인증 `0`건, 정적 모델 ID 하드코딩 `0`건, `ModeSegmentedBar` 잔존 `0`건
 
 ### 10.3 미실행 검증 및 잔존 리스크
 - **미실행 항목 (잔여 게이트):**
-  - `TestSymlinkEscapeBlockedByOsRoot`: Windows 비관리자 계정 권한 제약으로 테스트 내 파일 단위 OS 심볼릭 링크 생성 단계가 건너뛰어짐(단, 비특권 Windows NTFS 디렉터리 Junction `mklink /J` 차단 테스트는 `internal/handoff` 및 `internal/workspace`에서 실제 실행·통과함).
-  - GUI 실창 인터랙션(`360×540` 리사이즈, Pin 재기동 복원, 실제 DPAPI 왕복) 및 실제 외부 LLM API 키(Gemini/OpenAI/Anthropic) 라이브 통신 E2E 테스트는 로컬 모의 `httptest` 서버로 대체 검증되었으며, 실서버 연동과 가시 창 검증은 사용자 환경에서 확인이 필요함.
+  - `TestSymlinkEscapeBlockedByOsRoot`: Windows 비관리자 계정 권한 제약으로 테스트 내 파일 단위 OS 심볼릭 링크 생성 단계가 건너뛰어짐(단, 비특권 Windows NTFS 디렉터리 Junction `mklink /J` 차단 테스트는 `internal/handoff` 및 `internal/workspace`에서 `.claude/` 정션 포함 실제 실행·통과함).
+  - GUI 실창 인터랙션(`VisualZoomModal` 확대, Mermaid SVG/Chart.js Canvas 실렌더링, `RULES` 팝오버, Pin 재기동 복원, 실제 DPAPI 왕복) 및 실제 외부 LLM API 키(Gemini/OpenAI/Anthropic) 라이브 통신 E2E 테스트는 로컬 모의 `httptest` 서버·Node/Vite 번들 검증으로 대체되었으며, 실서버 연동과 가시 창 검증은 사용자 환경에서 확인이 필요함.
 - **수용된 잔존 리스크**: [spec.md §18](spec.md) (`RISK-01` ~ `RISK-04`) 기준 유지.

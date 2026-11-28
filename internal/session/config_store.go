@@ -187,15 +187,17 @@ type MediaPreferences struct {
 
 // AppConfig holds all non-secret application settings persisted to config.json.
 type AppConfig struct {
-	SchemaVersion        int                   `json:"schemaVersion"`
-	ActiveProvider       ProviderID            `json:"activeProvider"`
-	ActiveModelKey       string                `json:"activeModelKey"`
-	ActiveReasoningLevel ReasoningLevel        `json:"activeReasoningLevel"`
-	Endpoints            map[ProviderID]string `json:"endpoints"`
-	ModelProfiles        map[string]ModelSpec  `json:"modelProfiles"`
-	Window               WindowPreferences     `json:"window"`
-	Media                MediaPreferences      `json:"media"`
-	RecentWorkspaces     []string              `json:"recentWorkspaces"`
+	SchemaVersion          int                   `json:"schemaVersion"`
+	ActiveProvider         ProviderID            `json:"activeProvider"`
+	ActiveModelKey         string                `json:"activeModelKey"`
+	ActiveReasoningLevel   ReasoningLevel        `json:"activeReasoningLevel"`
+	ActivePromptProfileID  string                `json:"activePromptProfileId"`
+	AutoLoadWorkspaceRules bool                  `json:"autoLoadWorkspaceRules"`
+	Endpoints              map[ProviderID]string `json:"endpoints"`
+	ModelProfiles          map[string]ModelSpec  `json:"modelProfiles"`
+	Window                 WindowPreferences     `json:"window"`
+	Media                  MediaPreferences      `json:"media"`
+	RecentWorkspaces       []string              `json:"recentWorkspaces"`
 }
 
 // ProviderModelCache stores the latest dynamically fetched models for one provider.
@@ -213,10 +215,12 @@ const maxRecentWorkspaces = 5
 // Spec: §12.2, ADR-004 (Zero-Hardcoding).
 func DefaultConfig() AppConfig {
 	return AppConfig{
-		SchemaVersion:        1,
-		ActiveProvider:       "",
-		ActiveModelKey:       "",
-		ActiveReasoningLevel: ReasoningDefault,
+		SchemaVersion:          1,
+		ActiveProvider:         "",
+		ActiveModelKey:         "",
+		ActiveReasoningLevel:   ReasoningDefault,
+		ActivePromptProfileID:  DefaultPromptProfileID,
+		AutoLoadWorkspaceRules: true,
 		Endpoints: map[ProviderID]string{
 			ProviderGemini:       "https://generativelanguage.googleapis.com",
 			ProviderAnthropic:    "https://api.anthropic.com",
@@ -351,6 +355,9 @@ func normalizeConfig(cfg *AppConfig) {
 	}
 	if !IsValidReasoningLevel(cfg.ActiveReasoningLevel) {
 		cfg.ActiveReasoningLevel = ReasoningDefault
+	}
+	if strings.TrimSpace(cfg.ActivePromptProfileID) == "" {
+		cfg.ActivePromptProfileID = DefaultPromptProfileID
 	}
 	if cfg.Endpoints == nil {
 		cfg.Endpoints = map[ProviderID]string{}

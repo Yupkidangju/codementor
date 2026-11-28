@@ -26,7 +26,7 @@ type EffectiveCapabilities struct {
 	IsAPISpecMissing  bool `json:"isApiSpecMissing"`
 }
 
-// BudgetCheckResult mirrors spec.md §13.2 context budget calculation.
+// BudgetCheckResult mirrors spec.md §13.2 context budget calculation and attachment validation state.
 type BudgetCheckResult struct {
 	EstimatedPromptTokens int     `json:"estimatedPromptTokens"`
 	UsableInputBudget     int     `json:"usableInputBudget"`
@@ -35,6 +35,7 @@ type BudgetCheckResult struct {
 	IsBudgetWarn          bool    `json:"isBudgetWarn"`
 	IsBudgetBlocked       bool    `json:"isBudgetBlocked"`
 	IsAPISpecMissing      bool    `json:"isApiSpecMissing"`
+	AttachmentError       string  `json:"attachmentError,omitempty"`
 }
 
 // ResolveCapabilities merges ModelSpec with any user-saved ModelUserOverride.

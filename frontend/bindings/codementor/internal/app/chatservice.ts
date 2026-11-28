@@ -12,6 +12,9 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as multimodal$0 from "../llm/multimodal/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as session$0 from "../session/models.js";
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
@@ -40,11 +43,18 @@ export function CreateSession(workspaceHash: string, mode: session$0.AdvisorMode
 }
 
 /**
- * DeleteSession deletes the local session. When AutoDeleteRemoteOnSessionClose is enabled, it first
- * attempts remote Gemini Files cleanup and preserves the session if any remote DELETE fails (XPF-F002).
+ * DeleteSession deletes the local session. Failing closed when preferences or existing session
+ * metadata cannot be read preserves remote cleanup references (XPF-F002).
  */
 export function DeleteSession(workspaceHash: string, sessionID: string): $CancellablePromise<void> {
     return $Call.ByID(3080485083, workspaceHash, sessionID);
+}
+
+/**
+ * EstimateTurnBudget returns backend-computed prompt budget parity with SendMessage (IMP-F005).
+ */
+export function EstimateTurnBudget(req: $models.EstimateTurnBudgetRequest): $CancellablePromise<multimodal$0.BudgetCheckResult> {
+    return $Call.ByID(917517090, req);
 }
 
 /**

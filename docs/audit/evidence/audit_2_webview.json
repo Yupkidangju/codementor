@@ -1,0 +1,109 @@
+{
+  "version": "0.3.0",
+  "sourceHead": "1a9c97f8c47f6d39b02bc8a32237fad8408e18be",
+  "releaseSha256": "6B4BB376270743426A8C954628A94D779392D5D1A6546732323050C090EDFFE2",
+  "observedSurface": "Test host with local Wails WebView2 inspection enabled, identical product frontend assets, isolated app state, synthetic session",
+  "nativePinBeforeRestart": true,
+  "nativePinAfterRestart": true,
+  "ui": {
+    "snapshotZoom": "MERMAID\n확대 보기\n코드 보기\n복사\n닫기\nMermaid 구문 오류: No diagram type detected matching given configuration for text:",
+    "current": {
+      "viewport": [
+        404,
+        641
+      ],
+      "documentWidth": 404,
+      "visuals": [
+        {
+          "kind": "mermaid",
+          "attribute": null,
+          "copy": null,
+          "source": "flowchart LR\n  A[Start] --> B[Finish]",
+          "svg": false,
+          "canvas": false,
+          "error": "Mermaid 구문 오류: No diagram type detected matching given configuration for text: "
+        },
+        {
+          "kind": "chart",
+          "attribute": "{\"type\":\"bar\",\"data\":{\"labels\":[\"One\",\"Two\"],\"datasets\":[{\"label\":\"Audit\",\"data\":[2,4]}]}}",
+          "copy": "{\"type\":\"bar\",\"data\":{\"labels\":[\"One\",\"Two\"],\"datasets\":[{\"label\":\"Audit\",\"data\":[2,4]}]}}",
+          "source": "{\"type\":\"bar\",\"data\":{\"labels\":[\"One\",\"Two\"],\"datasets\":[{\"label\":\"Audit\",\"data\":[2,4]}]}}",
+          "svg": false,
+          "canvas": true,
+          "error": null
+        }
+      ],
+      "math": 1,
+      "highlight": 1,
+      "orphanSvg": 2
+    },
+    "zoomChart": 1,
+    "rulesVisible": 1
+  },
+  "preview": {
+    "blocks": [
+      {
+        "attribute": true,
+        "svg": 1,
+        "source": "flowchart LR\n A[Start]",
+        "error": null,
+        "svgLabelCount": 0
+      },
+      {
+        "attribute": false,
+        "svg": 0,
+        "source": "flowchart LR\n A[Start] --> B[Finish]",
+        "error": "Mermaid 구문 오류: No diagram type detected matching given configuration for text: ",
+        "svgLabelCount": 0
+      }
+    ],
+    "sqrtSvg": [
+      0
+    ]
+  },
+  "glyphs": {
+    "mermaidNode": "<g class=\"node default\" id=\"cm-mermaid-3-mx0llrax-flowchart-A-0\" data-look=\"neo\" transform=\"translate(88, 36)\"><rect class=\"basic label-container\" style=\"\" x=\"-76\" y=\"-24\" width=\"152\" height=\"48\"></rect><g class=\"label\" style=\"\" transform=\"translate(-60, -12)\"><rect></rect></g></g>",
+    "label": "",
+    "sqrtFinalSvg": 0,
+    "svgMathml": 1,
+    "sqrtPreSanitizeSvg": true
+  },
+  "minimum": {
+    "screen": [
+      344,
+      501
+    ],
+    "viewport": [
+      344,
+      501
+    ],
+    "docWidth": 344,
+    "windowOverflow": false,
+    "settings": {
+      "x": 305.03125,
+      "right": 332
+    },
+    "visualStatus": [
+      {
+        "kind": "mermaid",
+        "canvas": false,
+        "svg": false
+      },
+      {
+        "kind": "chart",
+        "canvas": true,
+        "svg": false
+      }
+    ],
+    "overflowControls": []
+  },
+  "budget": {
+    "uiBudgetLabels": [
+      "0/8,000",
+      "484 / 2,304"
+    ],
+    "sendEnabled": true,
+    "errorText": "프롬프트 예상 토큰(4551)이 모델 가용 예산(2304)의 95%를 초과했습니다. 첨부를 줄이거나 새 대화를 시작하세요.",
+    "providerRequests": 0
+  }
+}

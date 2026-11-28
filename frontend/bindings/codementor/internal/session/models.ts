@@ -24,6 +24,8 @@ export interface AppConfig {
     "activeProvider": ProviderID;
     "activeModelKey": string;
     "activeReasoningLevel": ReasoningLevel;
+    "activePromptProfileId": string;
+    "autoLoadWorkspaceRules": boolean;
     "endpoints": { [_ in ProviderID]?: string } | null;
     "modelProfiles": { [_ in string]?: ModelSpec } | null;
     "window": WindowPreferences;
@@ -73,6 +75,8 @@ export interface ChatMessage {
     "mode": AdvisorModeID;
     "modelId"?: string;
     "reasoningLevel"?: ReasoningLevel;
+    "promptProfileId"?: string;
+    "promptProfileName"?: string;
 
     /**
      * "" | "complete" | "cancelled" | "error"
@@ -108,7 +112,7 @@ export enum ChatRunState {
 };
 
 /**
- * ChatSession persists a conversation, pinned prefix map, cumulative telemetry, and remote file refs.
+ * ChatSession persists a conversation, pinned prefix map & workspace rules, cumulative telemetry, and remote file refs.
  */
 export interface ChatSession {
     "sessionId": string;
@@ -118,8 +122,13 @@ export interface ChatSession {
     "providerId"?: ProviderID;
     "modelId"?: string;
     "reasoningLevel"?: ReasoningLevel;
+    "promptProfileId"?: string;
     "pinnedProjectMap"?: string;
     "pinnedProjectMapToks"?: number;
+    "pinnedWorkspaceRules"?: string;
+    "pinnedWorkspaceRulesToks"?: number;
+    "pinnedWorkspaceRuleFiles"?: string[] | null;
+    "pinnedWorkspaceRulesCaptured"?: boolean;
     "sessionUsage": TokenUsage;
     "messages": ChatMessage[] | null;
     "remoteFiles"?: RemoteFileRef[] | null;
@@ -213,6 +222,19 @@ export interface ModelUserOverride {
 }
 
 /**
+ * PromptProfile defines a reusable user master prompt / persona / analysis ruleset.
+ * Stored in %LOCALAPPDATA%\CodeMentor\prompt_profiles.json.
+ */
+export interface PromptProfile {
+    "id": string;
+    "name": string;
+    "description": string;
+    "content": string;
+    "isBuiltin": boolean;
+    "updatedAt": string;
+}
+
+/**
  * ProviderID identifies a supported LLM API adapter.
  */
 export enum ProviderID {
@@ -253,13 +275,14 @@ export enum ReasoningLevel {
 };
 
 /**
- * RemoteFileRef tracks a file uploaded via Gemini Files API along with its local TTL guard.
+ * RemoteFileRef tracks a file uploaded via Gemini Files API along with its content digest and local TTL guard.
  */
 export interface RemoteFileRef {
     "localRelPath": string;
     "remoteName": string;
     "fileUri": string;
     "mimeType": string;
+    "contentSha256"?: string;
     "state": RemoteFileState;
     "uploadedAt": string;
     "expiresAt": string;

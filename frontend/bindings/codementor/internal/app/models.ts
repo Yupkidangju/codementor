@@ -61,6 +61,18 @@ export interface CreateHandoffRequest {
     "content": string;
 }
 
+/**
+ * EstimateTurnBudgetRequest computes pre-send token and budget status using the exact backend assembly.
+ */
+export interface EstimateTurnBudgetRequest {
+    "sessionId"?: string;
+    "providerId"?: session$0.ProviderID;
+    "modelId"?: string;
+    "promptProfileId"?: string;
+    "draftPrompt"?: string;
+    "attachPaths"?: string[] | null;
+}
+
 export interface HandoffActionEvent {
     "sessionId": string;
     "runId": string;
@@ -110,7 +122,7 @@ export interface SendMessageAck {
 }
 
 /**
- * SendMessageRequest starts one asynchronous advisor turn (supporting per-turn model, reasoning, and handoff write auth).
+ * SendMessageRequest starts one asynchronous advisor turn (supporting per-turn model, reasoning, prompt profile, and handoff write auth).
  */
 export interface SendMessageRequest {
     "sessionId": string;
@@ -118,6 +130,7 @@ export interface SendMessageRequest {
     "providerId"?: session$0.ProviderID;
     "modelId"?: string;
     "reasoningLevel"?: session$0.ReasoningLevel;
+    "promptProfileId"?: string;
     "allowHandoffWrite"?: boolean;
     "prompt": string;
     "attachPaths": string[] | null;
@@ -148,6 +161,7 @@ export interface UserPreferences {
     "window": session$0.WindowPreferences;
     "media": session$0.MediaPreferences;
     "endpoints": { [_ in session$0.ProviderID]?: string } | null;
+    "autoLoadWorkspaceRules": boolean;
 }
 
 /**

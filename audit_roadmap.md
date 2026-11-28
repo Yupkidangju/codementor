@@ -1,6 +1,6 @@
 # CodeMentor Audit & Phase Gate Roadmap (`audit_roadmap.md`)
 
-**문서 버전:** `0.2.0`  
+**문서 버전:** `0.3.0`  
 **기준 표준:** [AI_AUDIT_DOC_STANDARD.md](AI_AUDIT_DOC_STANDARD.md), [AI_IMPLEMENTATION_DOC_STANDARD.md](AI_IMPLEMENTATION_DOC_STANDARD.md)
 
 ---
@@ -9,7 +9,7 @@
 
 ### 1.1 일관성 감사 (Consistency Audit)
 모든 Phase 게이트 통과 시 아래 4항목을 교차 검증한다.
-1. `spec.md` §11의 5개 Wails 서비스·`10`개 이벤트명(`33`개 공개 서비스 메서드 포함)이 `internal/app/` 및 `frontend/src/lib/bridge.ts`와 1:1 일치하는가?
+1. `spec.md` §11의 5개 Wails 서비스·`10`개 이벤트명(`38`개 공개 서비스 메서드 포함)이 `internal/app/` 및 `frontend/src/lib/bridge.ts`와 1:1 일치하는가?
 2. `designs.md` §4의 CSS 토큰 hex 값과 창 크기(`420×680`, 최소 `360×540`)가 `frontend/src/styles/tokens.css` 및 `main.go`와 일치하는가?
 3. `spec.md` §13의 토큰 추정 및 컨텍스트 예산 수식이 Go(`token_estimator.go`)와 TS(`tokens.ts`)에서 동일한 결과를 산출하는가?
 4. 코드에 하드코딩된 모델 목록이나 모델명 기반 스펙 추측 테이블이 0건인가?

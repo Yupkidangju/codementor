@@ -3,6 +3,54 @@
 All notable changes to **CodeMentor** will be documented in this file.  
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-11-29
+
+### Added
+- **100% 오프라인 리치 Markdown·구문 강조·수식·Mermaid·차트 렌더링 엔진 (`1-B`)**:
+  - `markdown-it`(`html: false`, `linkify`, GFM 표/체크리스트) + `DOMPurify` 정화 파이프라인에 `highlight.js/lib/core`(Go, TS/TSX, JS/JSX, Python, Rust, Java, Kotlin, Swift, C/C++, C#, Ruby, PHP, JSON, YAML, Bash/Shell/PowerShell/CMD, SQL, GraphQL, Protobuf, CSS/SCSS, HTML/XML/Svelte/Vue, Markdown, Diff, Dockerfile, Makefile, INI/TOML, Lua, Dart, HTTP 및 Swiss Light `.hljs-*` 색상 토큰), `KaTeX`(`$...$`, `$$...$$`, `\(...\)`, `\[...\]`, 화폐 `\$`·코드 스팬 제외), `Mermaid`(`securityLevel: 'strict'`), `Chart.js v4`(```` ```chart ```` / ```` ```chartjs ```` 순수 JSON 객체 파싱) 오프라인 번들 임베드
+  - 스트리밍 중 미완성 `mermaid`/`chart` 블록은 `"다이어그램/차트 생성 중..."` raw placeholder로 깜빡임을 방지하고, 턴 완료 후 정식 SVG/Canvas 및 `코드`/`렌더` 전환·전체 확대 모달(`VisualZoomModal`) 제공 (`MessageItem`, `HandoffDrawer` 미리보기 공통 지원)
+- **확장 가능한 로컬 그라운딩 표시 스트립 (`2-A`)**:
+  - `GroundingContext`(`kind: "local_fs"`, 향후 Git 워크트리·원격 그라운딩 확장 대비) 도입 및 `WorkspaceStrip`에 `LOCAL` 배지, 전체 경로 가운데 생략 표시(클릭 복사 + 풀패스 툴팁), `.git/HEAD` 읽기 전용 브랜치 힌트(`⎇ branch`), 감지된 규칙 파일 수(`RULES N`) 팝오버 표시
+- **워크스페이스 로컬 규칙(`AGENTS.md` / `CLAUDE.md`) 자동 인식 (`4-A`)**:
+  - 워크스페이스 스캔 시 `AGENTS.md`, `CLAUDE.md`, `.claude/CLAUDE.md`를 `os.OpenRoot`·리파스 포인트 차단·Hard Denylist 경계 내에서 합산 `24 KiB` 상한으로 감지·주입(`.claude/CLAUDE.md`만 개인 로컬 룰 활용을 위해 `.gitignore` 예외 허용)
+  - 세션 첫 턴 `PinnedWorkspaceRules` 고정으로 KV 캐시 히트율 유지 및 `SettingsDrawer` `로컬 AGENTS.md / CLAUDE.md 자동 인식` 토글(기본 `true`) 추가
+- **마스터 프롬프트 프로파일 CRUD 및 열린 대화 즉시 전환 (`3/5-A`)**:
+  - `%LOCALAPPDATA%\CodeMentor\prompt_profiles.json`(`PromptProfileStore`) 및 기본 스타터 3종(`기본 제3자 조언자`, `보안·방어적 코드 리뷰어`, `아키텍트·구조 단순화 검토자`) 제공(`builtin_default` 삭제 보호, 본문 최대 `32 KiB`)
+  - `SettingsDrawer` 내 프로파일 생성·수정·삭제·활성화 UI + `ChatControlTelemetryBar` 상단 `PROMPT` 빠른 전환 드롭다운 추가
+  - 전환 시 새 세션을 열지 않고 현재 열린 대화의 다음 턴부터 즉시 새 페르소나/분석 규칙이 반영되며(`ProfileSwitched` 전환 안내 1줄 자동 삽입), 메시지 헤더에 적용된 프로파일 칩 표시
+- **Composer 턴별 `Hand-off 쓰기` 토글 (`SEC-F001` Option A)**:
+  - 입력창 메타 바에 턴 단위 `Hand-off 쓰기` 토글(`AllowHandoffWrite`, 기본 `false`, 전송 후 자동 리셋)을 추가해 모호한 자연어를 쓰기로 승인해야 할 때 사용자가 UI에서 명시적으로 1턴 쓰기 권한을 부여 가능
+- **Layer 1 내장 하네스 도구·렌더러 인지 프롬프트**:
+  - `BuildLayeredSystemPrompt` 불변 1계층에 `[사용 가능 도구 및 경계]`(`list_dir`, `read_file`, `search_text` 상한 및 첨부/Hand-off 격리)와 `[지원 출력 포맷 및 내장 오프라인 렌더러]`(`KaTeX`, `Mermaid strict`, `Chart.js 순수 JSON` 규격)를 명시해 모든 모델이 UI 기능과 문법 제약을 정확히 인지하도록 개선
+
+### Changed
+- **시스템 프롬프트 4계층 구조(`BuildLayeredSystemPrompt`) 및 우선순위 고정**:
+  - `① Core Safety/Tool/Renderer Harness` → `② PinnedProjectMap` → `③ PinnedWorkspaceRules` → `④ Active Master Prompt Profile` 순서로 조립해 **Core 보안 > 사용자 마스터 프롬프트 > 로컬 `AGENTS.md`/`CLAUDE.md`** 신뢰 우선순위를 보장하면서 프로파일 전환 시 앞단 KV 캐시 프리픽스를 보존
+- Wails v3 바인딩 확장 (`5`개 서비스, `38`개 메서드, `8`개 Enum, `43`개 모델, `10`개 이벤트) 및 패키지/Windows `VersionInfo`를 `0.3.0`으로 업데이트
+- 구버전 `config.json` 마이그레이션 시 `AutoLoadWorkspaceRules: true`, `ActivePromptProfileID: "builtin_default"` 안전 기본값 자동 보정
+
+### Security
+- `.git/HEAD` 읽기 전용 브랜치 힌트는 `os.Root.Lstat` + 리파스/심볼릭 포인트 차단 + `256B` 상한으로만 추출하며, `.git/` 디렉터리 전체는 여전히 인덱싱·`read_file`·`search_text`·첨부 경로에서 영구 차단
+- `AGENTS.md` / `CLAUDE.md` 내 악의적 Hand-off 유도 문구가 있어도 `SEC-F001`(`AllowHandoffWrite || PromptRequestsHandoffWrite`) 쓰기 권한 승인에 절대 영향을 주지 않음을 테스트로 검증
+
+### Fixed
+- **제2차 감사 시정 (`docs/audit/remediation_2.md`)**:
+  - `SEC-F001`: `PromptRequestsHandoffWrite`에서 코드/인용 제거, 부정문 및 한국어·영어 메타 설명 표현 차단으로 설명 요청 오승인 제거
+  - `DBG-F003` · `DBG-F005` · `XPF-F002`: Gemini Files `PROCESSING` 취소 시 `RemoteFileRef` 보존(`ACTIVE`만 모델 전달), 부분 스트림 오류+저장 실패 복합 시 `ERR_SESSION_SAVE_FAILED` 분리 및 화면 부분 응답·복사 보존, `DeleteSession` 설정/세션 읽기 오류 시 Fail-Closed 보존
+  - `DBG-F006` · `DBG-F007` · `DBG-F008`: `<pre class="md-visual-source">` 원문 복원으로 DOMPurify `-->` 손실 차단, Mermaid `htmlLabels: false`·`finally` 스크래치 SVG 정리, DOMPurify `svg` 프로필+명시적 차단 목록으로 KaTeX 근호/악센트 `<svg><path>` 보존, `npm test`(`jsdom`+`DOMPurify`) 로컬·CI 게이트 추가
+  - `IMP-F005` · `IMP-F006` · `IMP-F007` · `IMP-F004`: `ChatService.EstimateTurnBudget` 단일 예산 일치(`480` 고정 상수 제거), `ChatSession.PinnedWorkspaceRulesCaptured`로 빈 초기 규칙 세션 고정, UTF-8 불완전 말단/24 KiB 문자 경계 절단(`TrimTrailingPartialUTF8`·`truncateUTF8Bytes`), `audit_roadmap.md` 및 `spec.md` 계약 정렬
+
+- **제3차 감사 시정 (`docs/audit/remediation_3.md`)**:
+  - `SEC-F001`: `PromptRequestsHandoffWrite`를 절 단위 대상-행위 결합 판별로 개편해 읽기+채팅 요약(`채팅에 세 줄로 정리`) 오승인을 차단하고 격식 작성 명령(`작성하세요` 등)을 정확히 허용
+  - `IMP-F005`: `EstimateAttachments`/`EstimateSingleAttachment` 공용 로컬 파이프라인으로 `EstimateTurnBudget`, `PreviewFileMetaForModel`, `SendMessage` 간 `300`줄 텍스트 절단·Pure-Go OOXML 추출·미디어 토큰 일치(원격 업로드 `0`회)
+  - `DBG-F003`: `UploadAndAwaitActiveTracked`/`OnRemoteRefUpdate` 도입으로 `file.name` 발급(`PROCESSING` 포함) 직후 상태 이벤트 송출 전 파일 단위 세션 저장 및 `ErrRemoteRefPersist` → `ERR_SESSION_SAVE_FAILED`(`Retryable: false`) 전파
+
+- **제4차 감사 시정 (`docs/audit/remediation_4.md`)**:
+  - `SEC-F001` (Option A): `PromptRequestsHandoffWrite`를 절 시작 앵커 기반 Fail-Closed 긍정 Allow-List로 개편해 과거 사실 조회(`"Did we create a handoff document yesterday?"`, `"어제 인계 문서를 작성했나요?"`)와 파일명 내 `.` 분할 오탐을 차단하고 `Composer` 턴별 `Hand-off 쓰기` 토글 추가
+  - `IMP-F005`: `Workspace.InspectAttachment`로 미리보기·예산·전송 모두 `os.Root` 기반 live 크기·매직 바이트 검사(`2MB` 교체 PDF 즉시 반영), `BudgetCheckResult.AttachmentError`로 미지원 모델 전환 시 전송 버튼 차단 및 첨부 제거/지원 모델 재선택 시 복구, `SendMessage` 사전 검증으로 실패 턴 단독 사용자 메시지 저장 방지
+  - `DBG-F009`: `RemoteFileRef.ContentSHA256` 도입으로 Gemini Files API 재사용 시 동일 경로·동일 크기라도 수정된 미디어 또는 레거시 무해시 참조를 안전하게 재업로드하고 이전 원격 파일 정리 가능성 유지
+  - 릴리스 워크플로(`.github/workflows/release.yml`)에도 `npm test`(`jsdom`+`DOMPurify`) 게이트 동기화
+
 ## [0.2.0] - 2026-11-28
 
 ### Added

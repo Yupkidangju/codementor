@@ -92,5 +92,6 @@ export function resolveClientBudget(spec: ModelSpec | null, estimatedPromptToken
     isBudgetWarn: ratio >= 0.75,
     isBudgetBlocked: ratio > 0.95,
     isApiSpecMissing: rawIn <= 0 && !hasUserIn,
+    attachmentError: '',
   };
 }

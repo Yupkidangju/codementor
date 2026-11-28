@@ -30,6 +30,7 @@ type TurnCallbacks struct {
 	OnThoughtDelta      func(thoughtDelta string)
 	OnToolRead          func(rec session.ToolReadRecord)
 	OnHandoffAction     func(act session.HandoffActionRecord)
+	OnRemoteRefUpdate   func(ref session.RemoteFileRef) error
 	OnRemoteRefsCreated func(refs []session.RemoteFileRef)
 	OnMediaStatus       multimodal.MediaStatusFunc
 }
@@ -47,30 +48,132 @@ type TurnRequest struct {
 	Vault                *secret.Vault
 	FilesClient          *multimodal.GeminiFilesClient
 	Mode                 session.AdvisorModeID
-	ReasoningLevel       session.ReasoningLevel
-	IncludeThoughts      bool
-	PinnedProjectMap     string
-	PinnedProjectMapToks int
-	History              []session.ChatMessage
-	ExistingRefs         []session.RemoteFileRef
-	UserPrompt           string
-	AttachPaths          []string
+	ReasoningLevel           session.ReasoningLevel
+	IncludeThoughts          bool
+	PromptProfileID          string
+	PromptProfileName        string
+	MasterPrompt             string
+	ProfileSwitched          bool
+	AutoLoadWorkspaceRules   bool
+	PinnedProjectMap             string
+	PinnedProjectMapToks         int
+	PinnedWorkspaceRules         string
+	PinnedWorkspaceRulesToks     int
+	PinnedWorkspaceRuleFiles     []string
+	PinnedWorkspaceRulesCaptured bool
+	History                      []session.ChatMessage
+	ExistingRefs                 []session.RemoteFileRef
+	UserPrompt                   string
+	AttachPaths                  []string
 }
 
 // TurnResult returns the completed assistant reply, thinking summary, tool records, handoff actions,
-// pinned prefix map (if newly generated), learned reasoning param mode, and token telemetry.
+// pinned prefix map & workspace rules (if newly generated), learned reasoning param mode, and token telemetry.
 type TurnResult struct {
-	AssistantText             string
-	ThoughtText               string
-	Attachments               []session.AttachmentInput
-	NewRemoteRefs             []session.RemoteFileRef
-	ToolReads                 []session.ToolReadRecord
-	HandoffActions            []session.HandoffActionRecord
-	PinnedProjectMap          string
-	PinnedProjectMapToks      int
-	LearnedReasoningParamMode string
-	FinishReason              string
-	Usage                     session.TokenUsage
+	AssistantText                string
+	ThoughtText                  string
+	Attachments                  []session.AttachmentInput
+	NewRemoteRefs                []session.RemoteFileRef
+	ToolReads                    []session.ToolReadRecord
+	HandoffActions               []session.HandoffActionRecord
+	PinnedProjectMap             string
+	PinnedProjectMapToks         int
+	PinnedWorkspaceRules         string
+	PinnedWorkspaceRulesToks     int
+	PinnedWorkspaceRuleFiles     []string
+	PinnedWorkspaceRulesCaptured bool
+	LearnedReasoningParamMode    string
+	FinishReason                 string
+	Usage                        session.TokenUsage
+}
+
+// PromptAssembly holds the assembled layered system prompt, pinned snapshots, and backend budget evaluation
+// shared by ExecuteTurn and pre-send UI budget estimation (IMP-F005, IMP-F006).
+type PromptAssembly struct {
+	SystemPrompt                 string
+	ProjectMap                   string
+	ProjectMapToks               int
+	PinnedWorkspaceRules         string
+	PinnedWorkspaceRulesToks     int
+	PinnedWorkspaceRuleFiles     []string
+	PinnedWorkspaceRulesCaptured bool
+	InjectedWorkspaceRules       string
+	InjectedWorkspaceRulesToks   int
+	HistoryTokens                int
+	TotalEstTokens               int
+	Budget                       multimodal.BudgetCheckResult
+}
+
+// AssembleAndEvaluateBudget constructs the exact prompt and evaluates model context budget once,
+// ensuring prefix/empty-rule pinning (IMP-F006) and UI/backend parity (IMP-F005).
+func AssembleAndEvaluateBudget(req TurnRequest, attachmentEstTokens int) PromptAssembly {
+	projectMap := req.PinnedProjectMap
+	projectMapToks := req.PinnedProjectMapToks
+	if projectMap == "" {
+		if req.Workspace != nil {
+			pm, toks, err := req.Workspace.BuildProjectMap(workspace.DefaultProjectMapDepth, workspace.DefaultProjectMapTokens)
+			if err == nil {
+				projectMap = pm
+				projectMapToks = toks
+			}
+		} else {
+			projectMap = "(열린 로컬 폴더 없음)"
+		}
+	}
+
+	rulesCaptured := req.PinnedWorkspaceRulesCaptured || req.PinnedWorkspaceRules != "" || req.PinnedProjectMap != ""
+	pinnedRules := req.PinnedWorkspaceRules
+	pinnedRulesToks := req.PinnedWorkspaceRulesToks
+	pinnedRuleFiles := append([]string(nil), req.PinnedWorkspaceRuleFiles...)
+
+	if !rulesCaptured {
+		if req.Workspace != nil {
+			rulesText, rToks, rFiles := req.Workspace.BuildWorkspaceRulesPrompt()
+			pinnedRules = rulesText
+			pinnedRulesToks = rToks
+			pinnedRuleFiles = make([]string, 0, len(rFiles))
+			for _, rf := range rFiles {
+				pinnedRuleFiles = append(pinnedRuleFiles, rf.RelPath)
+			}
+		}
+		rulesCaptured = true
+	}
+
+	injectedRules := ""
+	injectedRulesToks := 0
+	if req.AutoLoadWorkspaceRules {
+		injectedRules = pinnedRules
+		injectedRulesToks = pinnedRulesToks
+	}
+
+	sysPrompt := BuildLayeredSystemPrompt(projectMap, injectedRules, req.MasterPrompt, req.PromptProfileName, req.ProfileSwitched)
+
+	historyTokens := 0
+	for _, h := range req.History {
+		historyTokens += workspace.EstimateTokens(session.KindText, int64(len(h.Content)), 0)
+	}
+
+	// sysPrompt already includes projectMap and injectedRules (IMP-F001: count once).
+	totalEstTokens := workspace.EstimateTokens(session.KindText, int64(len(sysPrompt)), 0) +
+		historyTokens +
+		attachmentEstTokens +
+		workspace.EstimateTokens(session.KindText, int64(len(req.UserPrompt)), 0)
+
+	budget := multimodal.EvaluateBudget(req.Model, totalEstTokens)
+	return PromptAssembly{
+		SystemPrompt:                 sysPrompt,
+		ProjectMap:                   projectMap,
+		ProjectMapToks:               projectMapToks,
+		PinnedWorkspaceRules:         pinnedRules,
+		PinnedWorkspaceRulesToks:     pinnedRulesToks,
+		PinnedWorkspaceRuleFiles:     pinnedRuleFiles,
+		PinnedWorkspaceRulesCaptured: rulesCaptured,
+		InjectedWorkspaceRules:       injectedRules,
+		InjectedWorkspaceRulesToks:   injectedRulesToks,
+		HistoryTokens:                historyTokens,
+		TotalEstTokens:               totalEstTokens,
+		Budget:                       budget,
+	}
 }
 
 // ExecuteTurn prepares explicit attachments, enforces context budget, preserves prompt prefix for caching,
@@ -91,7 +194,7 @@ func ExecuteTurn(ctx context.Context, req TurnRequest, cb TurnCallbacks) (TurnRe
 	var err error
 	if len(req.AttachPaths) > 0 {
 		emitState(session.RunStatePreparingAttachments, "첨부 파일 검증 및 준비 중")
-		prep, err = prepareWithStateUpdates(ctx, req, false, emitState, cb.OnMediaStatus)
+		prep, err = prepareWithStateUpdates(ctx, req, false, emitState, cb.OnMediaStatus, cb.OnRemoteRefUpdate)
 		if len(prep.NewRemoteRefs) > 0 {
 			allRefs = append(allRefs, prep.NewRemoteRefs...)
 			if cb.OnRemoteRefsCreated != nil {
@@ -110,7 +213,7 @@ func ExecuteTurn(ctx context.Context, req TurnRequest, cb TurnCallbacks) (TurnRe
 	if err != nil && errors.Is(err, llm.ErrUnsupportedMIME) &&
 		req.ProviderID == session.ProviderGemini && req.MediaPrefs.EnableGeminiNativeOffice && len(req.AttachPaths) > 0 {
 		emitState(session.RunStatePreparingAttachments, "Office 문서 텍스트 추출 폴백으로 재시도 중")
-		prepFallback, prepErr := prepareWithStateUpdates(ctx, req, true, emitState, cb.OnMediaStatus)
+		prepFallback, prepErr := prepareWithStateUpdates(ctx, req, true, emitState, cb.OnMediaStatus, cb.OnRemoteRefUpdate)
 		if len(prepFallback.NewRemoteRefs) > 0 {
 			allRefs = append(allRefs, prepFallback.NewRemoteRefs...)
 			if cb.OnRemoteRefsCreated != nil {
@@ -139,6 +242,7 @@ func prepareWithStateUpdates(
 	forcePureGoOffice bool,
 	emitState func(session.ChatRunState, string),
 	onMedia multimodal.MediaStatusFunc,
+	onRefUpdate multimodal.RemoteRefUpdateFunc,
 ) (multimodal.PrepareResult, error) {
 	wrappedMedia := func(relPath, remoteName string, st session.RemoteFileState, pct int, msg string) {
 		switch st {
@@ -164,6 +268,7 @@ func prepareWithStateUpdates(
 		ExistingRemoteRefs: req.ExistingRefs,
 		ForcePureGoOffice:  forcePureGoOffice,
 		OnMediaStatus:      wrappedMedia,
+		OnRemoteRefUpdate:  onRefUpdate,
 	})
 }
 
@@ -174,27 +279,12 @@ func runChatAndToolLoop(
 	emitState func(session.ChatRunState, string),
 	cb TurnCallbacks,
 ) (result TurnResult, _ error) {
-	// Prefix Pinning (ADR-009): reuse pinned ProjectMap so subsequent turns match KV cache prefix byte-for-byte.
-	projectMap := req.PinnedProjectMap
-	projectMapToks := req.PinnedProjectMapToks
-	if projectMap == "" {
-		if req.Workspace != nil {
-			pm, toks, err := req.Workspace.BuildProjectMap(workspace.DefaultProjectMapDepth, workspace.DefaultProjectMapTokens)
-			if err == nil {
-				projectMap = pm
-				projectMapToks = toks
-			}
-		} else {
-			projectMap = "(열린 로컬 폴더 없음)"
-		}
-	}
-
-	sysPrompt := BuildUnifiedSystemPrompt(projectMap)
+	// Prefix Pinning & Single Budget Source (ADR-009, ADR-012, IMP-F005, IMP-F006).
+	assembly := AssembleAndEvaluateBudget(req, prep.EstimatedTokens)
+	sysPrompt := assembly.SystemPrompt
 
 	msgs := make([]llm.Message, 0, len(req.History)+1)
-	historyTokens := 0
 	for _, h := range req.History {
-		historyTokens += workspace.EstimateTokens(session.KindText, int64(len(h.Content)), 0)
 		msgs = append(msgs, llm.Message{
 			Role:  h.Role,
 			Parts: []llm.ContentPart{{Kind: llm.PartText, Text: h.Content}},
@@ -211,16 +301,9 @@ func runChatAndToolLoop(
 		Parts: userParts,
 	})
 
-	// sysPrompt already includes projectMap via BuildUnifiedSystemPrompt (IMP-F001: count once).
-	totalEstTokens := workspace.EstimateTokens(session.KindText, int64(len(sysPrompt)), 0) +
-		historyTokens +
-		prep.EstimatedTokens +
-		workspace.EstimateTokens(session.KindText, int64(len(req.UserPrompt)), 0)
-
-	budget := multimodal.EvaluateBudget(req.Model, totalEstTokens)
-	if budget.IsBudgetBlocked {
+	if assembly.Budget.IsBudgetBlocked {
 		return TurnResult{}, fmt.Errorf("프롬프트 예상 토큰(%d)이 모델 가용 예산(%d)의 95%%를 초과했습니다. 첨부를 줄이거나 새 대화를 시작하세요.",
-			budget.EstimatedPromptTokens, budget.UsableInputBudget)
+			assembly.Budget.EstimatedPromptTokens, assembly.Budget.UsableInputBudget)
 	}
 
 	caps := multimodal.ResolveCapabilities(req.Model)
@@ -239,8 +322,12 @@ func runChatAndToolLoop(
 	learnedParamMode := ""
 
 	result = TurnResult{
-		PinnedProjectMap:     projectMap,
-		PinnedProjectMapToks: projectMapToks,
+		PinnedProjectMap:             assembly.ProjectMap,
+		PinnedProjectMapToks:         assembly.ProjectMapToks,
+		PinnedWorkspaceRules:         assembly.PinnedWorkspaceRules,
+		PinnedWorkspaceRulesToks:     assembly.PinnedWorkspaceRulesToks,
+		PinnedWorkspaceRuleFiles:     assembly.PinnedWorkspaceRuleFiles,
+		PinnedWorkspaceRulesCaptured: assembly.PinnedWorkspaceRulesCaptured,
 	}
 	var fullText strings.Builder
 	var fullThought strings.Builder

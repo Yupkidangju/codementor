@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"path"
 	"strings"
+	"time"
 
 	"codementor/internal/session"
 )
@@ -233,6 +234,46 @@ func (w *Workspace) searchOneFile(ctx context.Context, relPath string, qLower st
 		}
 	}
 	return out, scanner.Err()
+}
+
+// InspectAttachment safely opens relPath via os.Root regular-file checks, reads the live
+// size and up to 512 header bytes, and re-classifies its media/document identity (IMP-F005).
+func (w *Workspace) InspectAttachment(relPath string) (FileEntry, error) {
+	f, norm, err := w.openSafeRegularFile(relPath)
+	if err != nil {
+		return FileEntry{}, err
+	}
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil {
+		return FileEntry{}, fmt.Errorf("stat %s: %w", norm, err)
+	}
+	if info.IsDir() || !info.Mode().IsRegular() {
+		return FileEntry{}, fmt.Errorf("%w: not a regular file %s", ErrPathEscape, norm)
+	}
+
+	var headBuf [512]byte
+	headN, headErr := io.ReadFull(f, headBuf[:])
+	if headErr != nil && !errors.Is(headErr, io.EOF) && !errors.Is(headErr, io.ErrUnexpectedEOF) {
+		return FileEntry{}, fmt.Errorf("read header %s: %w", norm, headErr)
+	}
+	head := headBuf[:headN]
+	kind, mime, ok := ClassifyFile(norm, head)
+	if !ok {
+		return FileEntry{}, fmt.Errorf("%w: unsupported or spoofed file type %s", ErrBinaryFile, norm)
+	}
+
+	return FileEntry{
+		RelPath:       norm,
+		Name:          path.Base(norm),
+		IsDir:         false,
+		SizeBytes:     info.Size(),
+		Kind:          kind,
+		MimeType:      mime,
+		EstimatedToks: EstimateTokens(kind, info.Size(), 0),
+		ModifiedAt:    info.ModTime().Format(time.RFC3339),
+	}, nil
 }
 
 // ReadBoundedMedia reads a user-attached file strictly through verified os.Root regular-file checks.

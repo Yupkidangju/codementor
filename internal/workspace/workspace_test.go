@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"codementor/internal/session"
 )
@@ -335,6 +337,151 @@ func TestWindowsJunctionExternalAndInternalSecretDefense(t *testing.T) {
 		}
 		if len(matches) != 0 {
 			t.Fatalf("SearchText(%s) leaked through junction: %+v", needle, matches)
+		}
+	}
+}
+
+func TestWorkspaceGroundingRulesAndGitBranchHint(t *testing.T) {
+	dir := t.TempDir()
+	mustWrite := func(rel, content string) {
+		t.Helper()
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	mustWrite(".gitignore", ".claude/\n")
+	mustWrite(".git/HEAD", "ref: refs/heads/feat/v030-grounding\n")
+	mustWrite("AGENTS.md", "# Repo Agents Rule\nAlways cite exact file:line.\n")
+	mustWrite("CLAUDE.md", "# Claude Rule\nPrefer small diffs.\n")
+	mustWrite(".claude/CLAUDE.md", "# Personal Local Rule\n"+strings.Repeat("R", MaxWorkspaceRulesBytes+1024))
+	mustWrite("main.go", "package main\nfunc main() {}\n")
+
+	ws, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer ws.Close()
+
+	sum := ws.Summary()
+	if sum.Grounding.Kind != GroundingLocalFS || sum.Grounding.DisplayLabel != "LOCAL" || sum.Grounding.TargetPath != ws.RootPath() {
+		t.Fatalf("unexpected Grounding summary: %+v", sum.Grounding)
+	}
+	if sum.Grounding.GitBranch != "feat/v030-grounding" {
+		t.Fatalf("expected GitBranch 'feat/v030-grounding', got %q", sum.Grounding.GitBranch)
+	}
+	if len(sum.Grounding.RuleFiles) != 3 {
+		t.Fatalf("expected 3 detected rule files (including gitignored .claude/CLAUDE.md), got %+v", sum.Grounding.RuleFiles)
+	}
+
+	// .git/HEAD branch hint MUST NEVER relax .git/ read/search blocking.
+	if _, err := ws.ReadFileLines(".git/HEAD", 1, 5); !errors.Is(err, ErrDeniedPath) {
+		t.Fatalf("expected ErrDeniedPath for .git/HEAD, got %v", err)
+	}
+
+	prompt, toks, files := ws.BuildWorkspaceRulesPrompt()
+	if len(files) != 3 || toks <= 0 {
+		t.Fatalf("expected 3 rule files and >0 toks, got files=%+v toks=%d", files, toks)
+	}
+	if !strings.Contains(prompt, "AGENTS.md") || !strings.Contains(prompt, "CLAUDE.md") || !strings.Contains(prompt, ".claude/CLAUDE.md") {
+		t.Fatalf("expected all 3 rule headers in prompt, got: %q", prompt)
+	}
+	if !strings.Contains(prompt, "24 KiB workspace rules cap") {
+		t.Fatalf("expected truncation notice when exceeding 24 KiB cap, got %q", prompt)
+	}
+
+	if runtime.GOOS == "windows" {
+		parent := t.TempDir()
+		outside := filepath.Join(parent, "outside_rules")
+		if err := os.MkdirAll(outside, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.WriteFile(filepath.Join(outside, "CLAUDE.md"), []byte("ESCAPED_RULE_SECRET"), 0o644)
+
+		repo := filepath.Join(parent, "repo_junction")
+		_ = os.MkdirAll(repo, 0o755)
+		_ = os.WriteFile(filepath.Join(repo, "app.go"), []byte("package app\n"), 0o644)
+		out, err := exec.Command("cmd", "/c", "mklink", "/J", filepath.Join(repo, ".claude"), outside).CombinedOutput()
+		if err != nil {
+			t.Fatalf("mklink /J failed: %v (%s)", err, string(out))
+		}
+
+		wsJ, err := Open(repo)
+		if err != nil {
+			t.Fatalf("Open repo_junction: %v", err)
+		}
+		defer wsJ.Close()
+		jPrompt, _, _ := wsJ.BuildWorkspaceRulesPrompt()
+		if strings.Contains(jPrompt, "ESCAPED_RULE_SECRET") || len(wsJ.Summary().Grounding.RuleFiles) != 0 {
+			t.Fatalf("junction .claude/CLAUDE.md must not be loaded, got files=%+v prompt=%q", wsJ.Summary().Grounding.RuleFiles, jPrompt)
+		}
+	}
+}
+
+func TestWorkspaceRulesLargeUTF8AndInvalidBinaryControls(t *testing.T) {
+	// Test boundary rune cuts across ASCII, 3-byte Korean, and 4-byte emoji (IMP-F007).
+	cases := []struct {
+		name string
+		body string
+	}{
+		{"korean_27001", strings.Repeat("가", 9000) + "a"},
+		{"korean_pad_1", strings.Repeat("a", 1) + strings.Repeat("가", 9000)},
+		{"korean_pad_8192", strings.Repeat("a", 8192) + strings.Repeat("가", 9000)},
+		{"emoji_4byte", strings.Repeat("a", 3) + strings.Repeat("🚀", 7000)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "AGENTS.md"), []byte(tc.body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			ws, err := Open(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ws.Close()
+
+			text, _, files := ws.BuildWorkspaceRulesPrompt()
+			if len(files) != 1 || !files[0].Truncated {
+				t.Fatalf("%s: expected 1 truncated rule file, got %+v", tc.name, files)
+			}
+			if !utf8.ValidString(text) || !utf8.ValidString(files[0].Snippet) {
+				t.Fatalf("%s: output prompt or snippet contains invalid UTF-8", tc.name)
+			}
+			// Indexed entry must also stay readable via IsLikelyText (>8192 byte UTF-8 check).
+			if _, ok := ws.FindEntry("AGENTS.md"); !ok {
+				t.Fatalf("%s: valid large UTF-8 AGENTS.md must be indexed", tc.name)
+			}
+		})
+	}
+
+	// Genuine invalid UTF-8 and NUL binary content must still fail IsLikelyText and be excluded from rules.
+	badCases := []struct {
+		name    string
+		content []byte
+	}{
+		{"nul_byte", []byte("valid header\x00binary")},
+		{"invalid_utf8_trailing", append(bytes.Repeat([]byte("a"), 100), 0xFF, 0xFE)},
+		{"invalid_overlong", append([]byte("hello "), 0xE0, 0x80)},
+	}
+	for _, bc := range badCases {
+		if IsLikelyText(bc.content) {
+			t.Fatalf("%s: IsLikelyText should reject corrupt/binary data", bc.name)
+		}
+		dir := t.TempDir()
+		_ = os.WriteFile(filepath.Join(dir, "AGENTS.md"), bc.content, 0o644)
+		ws, err := Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text, _, files := ws.BuildWorkspaceRulesPrompt()
+		_ = ws.Close()
+		if len(files) != 0 || text != "" {
+			t.Fatalf("%s: corrupt rule file must not load, got files=%+v", bc.name, files)
 		}
 	}
 }

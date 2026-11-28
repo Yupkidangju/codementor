@@ -1,6 +1,6 @@
 # CodeMentor Architecture & Security Decision Records (`DESIGN_DECISIONS.md`)
 
-**문서 버전:** `0.2.0`  
+**문서 버전:** `0.3.0`  
 **기준일:** 2026-11-28
 
 ---
@@ -118,3 +118,22 @@
   3. **서버 측 Hand-off 쓰기 승인 게이트(`SEC-F001`)**: `create_handoff_doc`/`update_handoff_doc`는 신뢰된 사용자 입력(`AllowHandoffWrite` 또는 `PromptRequestsHandoffWrite(userPrompt)`)에서 작성/갱신 의사가 확인된 턴에만 도구 정의를 발행하고 실행 시에도 재검증한다.
   4. **부분 응답·원격 참조·영속화 무결성(`DBG-F001~005`, `XPF-F002`)**: Provider SSE 오류 이벤트 및 비정상 EOF를 오류로 전파하되 이미 스트리밍된 본문·업로드 완료 `RemoteFileRef`는 세션에 즉시 보존(`status="error"`/`"cancelled"`)하고, 세션 저장 실패 시 `chat:done`을 발행하지 않는다. 세션 삭제 시 `AutoDeleteRemoteOnSessionClose` 설정을 준수하며 원격 삭제 실패 시 로컬 세션을 보존한다.
 - **Consequences (영향)**: 모든 보안 경계가 프롬프트 지시가 아닌 Go 서버/OS 핸들 수준에서 검증되며, 네트워크/취소 장애 시에도 대화 본문과 원격 파일 정리 경로가 유실되지 않는다.
+
+---
+
+## ADR-011: 오프라인 리치 Markdown(KaTeX·Mermaid·Chart.js) 및 확장 가능한 그라운딩 바
+- **Context (배경)**: 코드/아키텍처 조언 중 수식, 시퀀스/플로우차트(`mermaid`), 수치 차트(`chart`), 코드 구문 강조를 외부 CDN 없이 단일 Windows EXE 안에서 즉시 렌더링하고, 사용자가 현재 어떤 로컬 경로·브랜치·규칙을 그라운딩 중인지 명확히 인지할 필요가 있다.
+- **Decision (결정)**:
+  1. `markdown-it`(`html: false`) + `DOMPurify` + `KaTeX` + `highlight.js` + `Mermaid`(`securityLevel: 'strict'`) + `Chart.js`(`chart` JSON 블록)를 프론트엔드 번들에 내장하고, `Mermaid`/`Chart.js`는 동적 `import()`로 지연 로드하며 확대 모달·코드 토글을 제공한다.
+  2. `WorkspaceSummary.Grounding` (`kind: "local_fs"`, `targetPath`, `.git/HEAD` 읽기 전용 브랜치 힌트, `AGENTS.md`/`CLAUDE.md` 규칙 목록)을 정의해 향후 Git 워크트리/커밋 그라운딩으로 확장 가능한 UI·도메인 계약을 둔다.
+- **Consequences (영향)**: 완전 오프라인 단일 EXE 환경에서도 다이어그램·차트·수식이 렌더링되며, `html: false` + `DOMPurify` + `securityLevel: 'strict'`로 스크립트 인젝션을 차단한다.
+
+---
+
+## ADR-012: 마스터 프롬프트 프로파일 실시간 전환 및 `AGENTS.md`/`CLAUDE.md` 신뢰 계층
+- **Context (배경)**: 사용자가 페르소나나 코드 분석 규칙을 여러 프로파일로 저장해 대화 도중 갈아끼워 기존 컨텍스트에 즉시 반영하고 싶으며, 동시에 프로젝트 내 `AGENTS.md`/`CLAUDE.md` 자동 인식이 앱의 Read-Only·Hand-off 보안 경계를 침해하지 않아야 한다.
+- **Decision (결정)**:
+  1. 마스터 프롬프트 프로파일을 `%LOCALAPPDATA%\CodeMentor\prompt_profiles.json`에 저장하고, 시스템 프롬프트를 ① Core Safety → ② `PinnedProjectMap` → ③ `PinnedWorkspaceRules` → ④ `[Active Master Prompt]` 순서로 조립한다.
+  2. 프로파일이 가장 마지막 계층에 위치하고 매 턴 서버가 시스템 프롬프트를 조립하므로 세션을 새로 열지 않고도 다음 턴에 즉시 새 페르소나/룰이 반영되며, 앞단(`Core`+`ProjectMap`+`Rules`)의 KV 캐시 프리픽스를 재활용할 수 있다.
+  3. 로컬 `AGENTS.md`, `CLAUDE.md`, `.claude/CLAUDE.md`는 `os.Root` + Reparse 차단 + `24 KiB` 상한으로 읽되 참고용 규칙으로만 취급하며, `SEC-F001` Hand-off 쓰기 권한에는 절대 영향을 미치지 않는다.
+- **Consequences (영향)**: 기존 대화 맥락을 버리지 않고도 조언 관점을 전환할 수 있고, 외부 저장소의 `CLAUDE.md`가 보안 정책이나 마스터 프롬프트를 덮어쓸 수 없다.

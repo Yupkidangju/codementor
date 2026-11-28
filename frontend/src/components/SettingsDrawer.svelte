@@ -7,6 +7,7 @@
     type ModelCache,
     type ModelSpec,
     type ModelUserOverride,
+    type PromptProfile,
   } from '../../bindings/codementor/internal/session/models.js';
   import type { SecretStatus } from '../../bindings/codementor/internal/secret/models.js';
   import { bridge, extractErrorMessage } from '../lib/bridge.js';
@@ -17,8 +18,10 @@
     config: AppConfig;
     modelCache: ModelCache;
     secretStatuses: SecretStatus[];
+    promptProfiles: PromptProfile[];
     vaultCorruptError: string;
     onConfigUpdated: (cfg: AppConfig) => void;
+    onPromptProfilesUpdated: (profiles: PromptProfile[]) => void;
     onCacheUpdated: (cache: ModelCache) => void;
     onStatusesUpdated: (statuses: SecretStatus[]) => void;
     onVaultCleared: () => void;
@@ -30,8 +33,10 @@
     config,
     modelCache,
     secretStatuses,
+    promptProfiles,
     vaultCorruptError,
     onConfigUpdated,
+    onPromptProfilesUpdated,
     onCacheUpdated,
     onStatusesUpdated,
     onVaultCleared,
@@ -61,15 +66,45 @@
   let ovTools = $state(true);
   let ovReasoning = $state(false);
 
-  // Media settings
+  // Media & rules settings
   let maxUploadMiB = $state(200);
   let inlineThresholdMiB = $state(15);
   let enableNativeOffice = $state(false);
   let autoDeleteRemote = $state(false);
+  let autoLoadWorkspaceRules = $state(true);
+
+  // Master prompt profile editor state
+  let editingProfileId = $state('builtin_default');
+  let profileNameInput = $state('');
+  let profileDescInput = $state('');
+  let profileContentInput = $state('');
 
   let busy = $state(false);
   let infoMsg = $state('');
   let errMsg = $state('');
+
+  let editingProfile = $derived(
+    promptProfiles.find((p) => p.id === editingProfileId) ?? null
+  );
+  let isEditingBuiltin = $derived(
+    editingProfile?.isBuiltin ?? editingProfileId === 'builtin_default'
+  );
+  let profileBytes = $derived(new TextEncoder().encode(profileContentInput).length);
+
+  function syncProfileEditor(targetId: string, list: PromptProfile[] = promptProfiles) {
+    const found = list.find((p) => p.id === targetId) ?? list[0] ?? null;
+    if (!found) {
+      editingProfileId = '';
+      profileNameInput = '';
+      profileDescInput = '';
+      profileContentInput = '';
+      return;
+    }
+    editingProfileId = found.id;
+    profileNameInput = found.name;
+    profileDescInput = found.description;
+    profileContentInput = found.content;
+  }
 
   // Sync local form fields ONLY when drawer transitions from closed -> open.
   // Keeping selectedModelID/selectedSpec/modelCache untracked prevents user dropdown selections
@@ -87,6 +122,8 @@
         inlineThresholdMiB = config.media.inlineThresholdMiB;
         enableNativeOffice = config.media.enableGeminiNativeOffice;
         autoDeleteRemote = config.media.autoDeleteRemoteOnSessionClose;
+        autoLoadWorkspaceRules = config.autoLoadWorkspaceRules ?? true;
+        syncProfileEditor(config.activePromptProfileId || 'builtin_default');
         errMsg = '';
         infoMsg = '';
       });
@@ -204,6 +241,7 @@
           ...config.endpoints,
           [selectedProvider]: baseURLInput,
         },
+        autoLoadWorkspaceRules,
       });
       await fetchModelsInternal();
     } catch (err) {
@@ -285,9 +323,75 @@
           ...config.endpoints,
           [selectedProvider]: baseURLInput,
         },
+        autoLoadWorkspaceRules,
       });
       onConfigUpdated(updatedCfg);
       infoMsg = '환경설정을 저장했습니다.';
+    } catch (err) {
+      errMsg = extractErrorMessage(err);
+    } finally {
+      busy = false;
+    }
+  }
+
+  function startNewProfile() {
+    editingProfileId = '';
+    profileNameInput = '';
+    profileDescInput = '';
+    profileContentInput = '';
+    errMsg = '';
+    infoMsg = '새 마스터 프롬프트 프로파일을 작성한 뒤 저장하세요.';
+  }
+
+  async function savePromptProfile(activateAfter: boolean) {
+    if (busy) return;
+    busy = true;
+    errMsg = '';
+    infoMsg = '';
+    try {
+      const saved = await bridge.config.SavePromptProfile({
+        id: editingProfileId,
+        name: profileNameInput,
+        description: profileDescInput,
+        content: profileContentInput,
+        isBuiltin: isEditingBuiltin,
+        updatedAt: '',
+      });
+      const list = (await bridge.config.ListPromptProfiles()) ?? [];
+      onPromptProfilesUpdated(list);
+      syncProfileEditor(saved.id, list);
+
+      if (activateAfter || saved.id === config.activePromptProfileId) {
+        const updatedCfg = await bridge.config.SetActivePromptProfile(saved.id);
+        onConfigUpdated(updatedCfg);
+        infoMsg = `프로파일 '${saved.name}' 저장 및 즉시 활성화 완료 (열린 대화 다음 턴에 바로 반영됨).`;
+      } else {
+        infoMsg = `프로파일 '${saved.name}' 저장 완료.`;
+      }
+    } catch (err) {
+      errMsg = extractErrorMessage(err);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function deleteEditingProfile() {
+    if (busy || !editingProfileId || isEditingBuiltin) return;
+    const deletedName = editingProfile?.name || editingProfileId;
+    busy = true;
+    errMsg = '';
+    infoMsg = '';
+    try {
+      await bridge.config.DeletePromptProfile(editingProfileId);
+      const [list, updatedCfg] = await Promise.all([
+        bridge.config.ListPromptProfiles(),
+        bridge.config.GetConfig(),
+      ]);
+      const nextList = list ?? [];
+      onPromptProfilesUpdated(nextList);
+      onConfigUpdated(updatedCfg);
+      syncProfileEditor(updatedCfg.activePromptProfileId || 'builtin_default', nextList);
+      infoMsg = `프로파일 '${deletedName}'을(를) 삭제했습니다.`;
     } catch (err) {
       errMsg = extractErrorMessage(err);
     } finally {
@@ -523,7 +627,7 @@
 
       <section class="sec-card">
         <div class="card-head">
-          <span>멀티모달 & 미디어 정책</span>
+          <span>멀티모달 · 미디어 · 로컬 규칙 정책</span>
         </div>
         <div class="two-col">
           <label class="field">
@@ -536,6 +640,10 @@
           </label>
         </div>
         <label class="chk-row">
+          <input type="checkbox" bind:checked={autoLoadWorkspaceRules} />
+          <span>로컬 AGENTS.md / CLAUDE.md 자동 인식 (참고용 룰 컨텍스트)</span>
+        </label>
+        <label class="chk-row">
           <input type="checkbox" bind:checked={enableNativeOffice} />
           <span>Gemini Native OOXML 전송 시도 (실패 시 자동 Pure-Go 추출 폴백)</span>
         </label>
@@ -546,6 +654,97 @@
         <button type="button" class="sm-btn full-w" disabled={busy} onclick={saveMediaPrefs}>
           환경설정 저장
         </button>
+      </section>
+
+      <section class="sec-card">
+        <div class="card-head">
+          <span>마스터 프롬프트 프로파일</span>
+          <button type="button" class="sm-btn" disabled={busy} onclick={startNewProfile}>
+            + 새 프로파일
+          </button>
+        </div>
+
+        <label class="field">
+          <span class="field-lbl">편집할 프로파일 선택</span>
+          <select
+            value={editingProfileId}
+            onchange={(ev) => syncProfileEditor((ev.currentTarget as HTMLSelectElement).value)}
+          >
+            {#if !editingProfileId}
+              <option value="">(새 프로파일 작성 중)</option>
+            {/if}
+            {#each promptProfiles as prof (prof.id)}
+              <option value={prof.id}>
+                {prof.name}{prof.id === config.activePromptProfileId ? ' [활성]' : ''}
+              </option>
+            {/each}
+          </select>
+        </label>
+
+        <label class="field">
+          <span class="field-lbl">이름</span>
+          <input
+            type="text"
+            maxlength="80"
+            placeholder="예: 엄격한 보안 리뷰어"
+            bind:value={profileNameInput}
+          />
+        </label>
+
+        <label class="field">
+          <span class="field-lbl">설명 (선택)</span>
+          <input
+            type="text"
+            maxlength="160"
+            placeholder="예: 인증·입력검증·레이스 컨디션 중심 검토"
+            bind:value={profileDescInput}
+          />
+        </label>
+
+        <label class="field">
+          <div class="prof-meta">
+            <span class="field-lbl">마스터 프롬프트 본문</span>
+            <span class="mono">{profileBytes.toLocaleString('en-US')} / 32,768 B</span>
+          </div>
+          <textarea
+            class="prompt-editor mono"
+            rows="6"
+            placeholder="페르소나, 리뷰 기준, 출력 포맷 규칙을 입력하세요..."
+            bind:value={profileContentInput}
+          ></textarea>
+        </label>
+
+        <p class="small-note">
+          우선순위: Core 보안 &gt; 마스터 프롬프트 &gt; 로컬 AGENTS/CLAUDE.md. 활성 프로파일 변경 시 새 세션을 열지 않아도 기존 대화의 다음 턴부터 즉시 반영됩니다.
+        </p>
+
+        <div class="prof-actions">
+          <button
+            type="button"
+            class="sm-btn"
+            disabled={busy || !profileNameInput.trim() || !profileContentInput.trim()}
+            onclick={() => savePromptProfile(false)}
+          >
+            저장
+          </button>
+          <button
+            type="button"
+            class="sm-btn primary"
+            disabled={busy || !profileNameInput.trim() || !profileContentInput.trim()}
+            onclick={() => savePromptProfile(true)}
+          >
+            저장 후 활성화
+          </button>
+          <button
+            type="button"
+            class="sm-btn danger"
+            disabled={busy || !editingProfileId || isEditingBuiltin}
+            title={isEditingBuiltin ? '기본 내장 프로파일은 삭제할 수 없습니다' : '선택한 프로파일 삭제'}
+            onclick={deleteEditingProfile}
+          >
+            삭제
+          </button>
+        </div>
       </section>
     </div>
   </aside>
@@ -678,6 +877,7 @@
   input[type='url'],
   input[type='password'],
   input[type='number'],
+  input[type='text'],
   select {
     height: 28px;
     padding: 0 8px;
@@ -685,6 +885,34 @@
     background: var(--bg-surface);
     font-size: 11.5px;
     min-width: 0;
+  }
+
+  .prof-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 10.5px;
+    color: var(--ink-muted);
+  }
+
+  .prompt-editor {
+    width: 100%;
+    padding: 6px 8px;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-surface);
+    font-size: 11px;
+    line-height: 1.45;
+    resize: vertical;
+    min-height: 92px;
+  }
+
+  .prof-actions {
+    display: flex;
+    gap: 6px;
+  }
+
+  .prof-actions .sm-btn.primary {
+    flex: 1;
   }
 
   .inline-row {

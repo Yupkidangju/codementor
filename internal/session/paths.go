@@ -16,6 +16,7 @@ type Paths struct {
 	VaultFile           string
 	ConfigFile          string
 	ModelCacheFile      string
+	PromptProfilesFile  string
 	HandoffRegistryFile string
 	SessionsDir         string
 	LogsDir             string
@@ -45,6 +46,7 @@ func NewPaths(baseDir string) Paths {
 		VaultFile:           filepath.Join(clean, "vault.bin"),
 		ConfigFile:          filepath.Join(clean, "config.json"),
 		ModelCacheFile:      filepath.Join(clean, "model_cache.json"),
+		PromptProfilesFile:  filepath.Join(clean, "prompt_profiles.json"),
 		HandoffRegistryFile: filepath.Join(clean, "handoff_registry.json"),
 		SessionsDir:         filepath.Join(clean, "sessions"),
 		LogsDir:             filepath.Join(clean, "logs"),

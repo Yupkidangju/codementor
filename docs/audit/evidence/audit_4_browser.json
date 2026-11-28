@@ -1,0 +1,47 @@
+{
+  "host": "Wails server,production build and headless Microsoft Edge, loopback HTTP, temporary app data. Not WebView2.",
+  "releaseSha256": "3a0a97dc39c1ebf9039d767b6a01ec1740c530c5a93eb29559a1661228dbe363",
+  "ui": {
+    "short.txt": {
+      "meter": "1,290 / 2,304",
+      "enabled": true,
+      "beforeError": [],
+      "providerRequests": 1,
+      "afterError": []
+    },
+    "notes.txt": {
+      "meter": "1,994 / 2,304",
+      "enabled": true,
+      "beforeError": [],
+      "providerRequests": 1,
+      "afterError": []
+    },
+    "minutes.docx": {
+      "meter": "3,851 / 2,304",
+      "enabled": false,
+      "beforeError": [],
+      "providerRequests": 0,
+      "afterError": []
+    },
+    "imageBeforeSwitch": {
+      "enabled": true,
+      "meter": "2,044 / 2,304"
+    },
+    "photo.png": {
+      "meter": "1,276 / 2,304",
+      "enabled": true,
+      "beforeError": [
+        "ERR_PROVIDER_UNSUPPORTED_MEDIA: selected provider or model does not support this media type: vision is disabled on this model profile\n×"
+      ],
+      "providerRequests": 0,
+      "afterError": [
+        "ERR_PROVIDER_UNSUPPORTED_MEDIA: selected provider or model does not support this media type: vision is disabled on this model profile\n×"
+      ]
+    }
+  },
+  "textOnlyModelSessionRoles": [
+    [
+      "user"
+    ]
+  ]
+}

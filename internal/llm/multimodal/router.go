@@ -2,6 +2,8 @@ package multimodal
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -122,6 +124,7 @@ type PrepareRequest struct {
 	ExistingRemoteRefs []session.RemoteFileRef
 	ForcePureGoOffice  bool
 	OnMediaStatus      MediaStatusFunc
+	OnRemoteRefUpdate  RemoteRefUpdateFunc
 }
 
 // PrepareResult returns provider-ready parts, metadata, and newly uploaded RemoteFileRefs.
@@ -135,6 +138,87 @@ type PrepareResult struct {
 // PrepareAttachments reads ONLY explicitly attached files via os.Root, extracts OOXML or uploads
 // large/media files via Gemini Files API, and builds provider-neutral llm.ContentPart slices.
 func PrepareAttachments(ctx context.Context, req PrepareRequest) (PrepareResult, error) {
+	return prepareAttachments(ctx, req, false)
+}
+
+// EstimateAttachments runs the identical local attachment preparation pipeline as PrepareAttachments
+// (300-line text truncation/formatting, Pure-Go OOXML extraction, binary/media token sizing) without
+// performing any Gemini Files API network uploads (IMP-F005).
+func EstimateAttachments(req PrepareRequest) (PrepareResult, error) {
+	return prepareAttachments(context.Background(), req, true)
+}
+
+// EstimateSingleAttachment plans and estimates prepared tokens for one attachment using live
+// file inspection and the same local preparation rules as PrepareAttachments without network uploads (IMP-F005).
+func EstimateSingleAttachment(
+	ws *workspace.Workspace,
+	provider session.ProviderID,
+	spec session.ModelSpec,
+	prefs session.MediaPreferences,
+	entry workspace.FileEntry,
+	forcePureGoOffice bool,
+) (session.AttachmentInput, int, error) {
+	if ws != nil {
+		live, err := ws.InspectAttachment(entry.RelPath)
+		if err != nil {
+			return session.AttachmentInput{}, 0, err
+		}
+		entry = live
+	}
+	att, err := PlanAttachment(provider, spec, prefs, entry, forcePureGoOffice)
+	if err != nil {
+		return session.AttachmentInput{}, 0, err
+	}
+	switch att.Transport {
+	case session.TransportTextInline:
+		formatted, err := buildTextInlinePart(ws, entry.RelPath)
+		if err != nil {
+			return session.AttachmentInput{}, 0, err
+		}
+		return att, workspace.EstimateTokens(session.KindText, int64(len(formatted)), 0), nil
+	case session.TransportOfficeExtractedText:
+		formatted, err := buildOfficeExtractedPart(ws, entry.RelPath)
+		if err != nil {
+			return session.AttachmentInput{}, 0, err
+		}
+		return att, workspace.EstimateTokens(session.KindText, int64(len(formatted)), 0), nil
+	case session.TransportBinaryInline, session.TransportGeminiFilesAPI:
+		return att, workspace.EstimateTokens(entry.Kind, entry.SizeBytes, 0), nil
+	default:
+		return att, entry.EstimatedToks, nil
+	}
+}
+
+func buildTextInlinePart(ws *workspace.Workspace, relPath string) (string, error) {
+	txt, err := ws.ReadFileLines(relPath, 1, workspace.MaxReadLines)
+	if err != nil {
+		return "", err
+	}
+	note := ""
+	if txt.Truncated {
+		note = fmt.Sprintf("\n[Note: truncated at L%d of %d; use read_file for further lines]", txt.EndLine, txt.TotalLines)
+	}
+	return fmt.Sprintf("[Attached File: %s (L%d-L%d)]\n```\n%s```%s", txt.RelPath, txt.StartLine, txt.EndLine, txt.Content, note), nil
+}
+
+func buildOfficeExtractedPart(ws *workspace.Workspace, relPath string) (string, error) {
+	rawBytes, _, kind, err := ws.ReadBoundedMedia(relPath, MaxOfficeArchiveBytes)
+	if err != nil {
+		return "", err
+	}
+	var extracted string
+	if kind == session.KindOfficeDocx {
+		extracted, err = ExtractDocx(rawBytes)
+	} else {
+		extracted, err = ExtractXlsx(rawBytes)
+	}
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("[Attached Office Document (Extracted): %s]\n%s", relPath, extracted), nil
+}
+
+func prepareAttachments(ctx context.Context, req PrepareRequest, localOnly bool) (PrepareResult, error) {
 	if req.Workspace == nil || len(req.RelPaths) == 0 {
 		return PrepareResult{}, nil
 	}
@@ -144,14 +228,19 @@ func PrepareAttachments(ctx context.Context, req PrepareRequest) (PrepareResult,
 	seen := map[string]struct{}{}
 
 	for _, rawRel := range req.RelPaths {
-		entry, ok := req.Workspace.FindEntry(rawRel)
+		indexed, ok := req.Workspace.FindEntry(rawRel)
 		if !ok {
 			return res, fmt.Errorf("attachment %q not found in indexed workspace", rawRel)
 		}
-		if _, dup := seen[entry.RelPath]; dup {
+		if _, dup := seen[indexed.RelPath]; dup {
 			continue
 		}
-		seen[entry.RelPath] = struct{}{}
+		seen[indexed.RelPath] = struct{}{}
+
+		entry, err := req.Workspace.InspectAttachment(indexed.RelPath)
+		if err != nil {
+			return res, err
+		}
 
 		att, err := PlanAttachment(req.Provider, req.Model, req.MediaPrefs, entry, req.ForcePureGoOffice)
 		if err != nil {
@@ -160,15 +249,10 @@ func PrepareAttachments(ctx context.Context, req PrepareRequest) (PrepareResult,
 
 		switch att.Transport {
 		case session.TransportTextInline:
-			txt, err := req.Workspace.ReadFileLines(entry.RelPath, 1, workspace.MaxReadLines)
+			formatted, err := buildTextInlinePart(req.Workspace, entry.RelPath)
 			if err != nil {
 				return res, err
 			}
-			note := ""
-			if txt.Truncated {
-				note = fmt.Sprintf("\n[Note: truncated at L%d of %d; use read_file for further lines]", txt.EndLine, txt.TotalLines)
-			}
-			formatted := fmt.Sprintf("[Attached File: %s (L%d-L%d)]\n```\n%s```%s", txt.RelPath, txt.StartLine, txt.EndLine, txt.Content, note)
 			res.Parts = append(res.Parts, llm.ContentPart{
 				Kind:          llm.PartText,
 				Text:          formatted,
@@ -177,20 +261,10 @@ func PrepareAttachments(ctx context.Context, req PrepareRequest) (PrepareResult,
 			res.EstimatedTokens += workspace.EstimateTokens(session.KindText, int64(len(formatted)), 0)
 
 		case session.TransportOfficeExtractedText:
-			rawBytes, _, kind, err := req.Workspace.ReadBoundedMedia(entry.RelPath, MaxOfficeArchiveBytes)
+			formatted, err := buildOfficeExtractedPart(req.Workspace, entry.RelPath)
 			if err != nil {
 				return res, err
 			}
-			var extracted string
-			if kind == session.KindOfficeDocx {
-				extracted, err = ExtractDocx(rawBytes)
-			} else {
-				extracted, err = ExtractXlsx(rawBytes)
-			}
-			if err != nil {
-				return res, err
-			}
-			formatted := fmt.Sprintf("[Attached Office Document (Extracted): %s]\n%s", entry.RelPath, extracted)
 			res.Parts = append(res.Parts, llm.ContentPart{
 				Kind:          llm.PartText,
 				Text:          formatted,
@@ -203,6 +277,10 @@ func PrepareAttachments(ctx context.Context, req PrepareRequest) (PrepareResult,
 			if inlineBinaryCount > MaxInlineBinaryPerTurn {
 				return res, ErrTooManyInlineImages
 			}
+			if localOnly {
+				res.EstimatedTokens += workspace.EstimateTokens(entry.Kind, entry.SizeBytes, 0)
+				break
+			}
 			limit := int64(req.MediaPrefs.InlineThresholdMiB) * 1024 * 1024
 			if limit <= 0 {
 				limit = 15 * 1024 * 1024
@@ -212,6 +290,7 @@ func PrepareAttachments(ctx context.Context, req PrepareRequest) (PrepareResult,
 				return res, err
 			}
 			att.MimeType = mime
+			att.SizeBytes = int64(len(rawBytes))
 			res.Parts = append(res.Parts, llm.ContentPart{
 				Kind:          llm.PartInlineBinary,
 				MimeType:      mime,
@@ -221,18 +300,9 @@ func PrepareAttachments(ctx context.Context, req PrepareRequest) (PrepareResult,
 			res.EstimatedTokens += workspace.EstimateTokens(entry.Kind, int64(len(rawBytes)), 0)
 
 		case session.TransportGeminiFilesAPI:
-			if reused, ok := findReusableRemoteRef(req.ExistingRemoteRefs, entry.RelPath); ok {
-				res.Parts = append(res.Parts, llm.ContentPart{
-					Kind:          llm.PartFileURI,
-					MimeType:      reused.MimeType,
-					FileURI:       reused.FileURI,
-					SourceRelPath: entry.RelPath,
-				})
+			if localOnly {
 				res.EstimatedTokens += workspace.EstimateTokens(entry.Kind, entry.SizeBytes, 0)
 				break
-			}
-			if req.FilesClient == nil {
-				return res, errors.New("GeminiFilesClient is not configured")
 			}
 			limit := int64(req.MediaPrefs.MaxUploadMiB) * 1024 * 1024
 			if limit <= 0 {
@@ -242,12 +312,35 @@ func PrepareAttachments(ctx context.Context, req PrepareRequest) (PrepareResult,
 			if err != nil {
 				return res, err
 			}
-			ref, err := req.FilesClient.UploadAndAwaitActive(ctx, req.BaseURL, req.Vault, entry.RelPath, mime, rawBytes, req.OnMediaStatus)
+			contentHash := sha256Hex(rawBytes)
+			if reused, ok := findReusableRemoteRef(req.ExistingRemoteRefs, entry.RelPath, contentHash); ok {
+				if reused.MimeType != "" {
+					att.MimeType = reused.MimeType
+				} else {
+					att.MimeType = mime
+				}
+				att.SizeBytes = int64(len(rawBytes))
+				res.Parts = append(res.Parts, llm.ContentPart{
+					Kind:          llm.PartFileURI,
+					MimeType:      att.MimeType,
+					FileURI:       reused.FileURI,
+					SourceRelPath: entry.RelPath,
+				})
+				res.EstimatedTokens += workspace.EstimateTokens(entry.Kind, int64(len(rawBytes)), 0)
+				break
+			}
+			if req.FilesClient == nil {
+				return res, errors.New("GeminiFilesClient is not configured")
+			}
+			ref, err := req.FilesClient.UploadAndAwaitActiveTracked(ctx, req.BaseURL, req.Vault, entry.RelPath, mime, rawBytes, req.OnMediaStatus, req.OnRemoteRefUpdate)
+			if ref.RemoteName != "" {
+				res.NewRemoteRefs = append(res.NewRemoteRefs, ref)
+			}
 			if err != nil {
 				return res, err
 			}
 			att.MimeType = ref.MimeType
-			res.NewRemoteRefs = append(res.NewRemoteRefs, ref)
+			att.SizeBytes = int64(len(rawBytes))
 			res.Parts = append(res.Parts, llm.ContentPart{
 				Kind:          llm.PartFileURI,
 				MimeType:      ref.MimeType,
@@ -263,10 +356,23 @@ func PrepareAttachments(ctx context.Context, req PrepareRequest) (PrepareResult,
 	return res, nil
 }
 
-func findReusableRemoteRef(refs []session.RemoteFileRef, relPath string) (session.RemoteFileRef, bool) {
+func sha256Hex(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+func findReusableRemoteRef(refs []session.RemoteFileRef, relPath, contentSHA256 string) (session.RemoteFileRef, bool) {
+	if contentSHA256 == "" {
+		return session.RemoteFileRef{}, false
+	}
 	now := time.Now()
-	for _, r := range refs {
+	for i := len(refs) - 1; i >= 0; i-- {
+		r := refs[i]
 		if !strings.EqualFold(r.LocalRelPath, relPath) || r.State != session.RemoteStateActive || r.FileURI == "" {
+			continue
+		}
+		// DBG-F009: Require matching non-empty ContentSHA256 so edited media and legacy hash-less refs re-upload.
+		if r.ContentSHA256 == "" || !strings.EqualFold(r.ContentSHA256, contentSHA256) {
 			continue
 		}
 		if exp, err := time.Parse(time.RFC3339, r.ExpiresAt); err == nil && now.Before(exp) {

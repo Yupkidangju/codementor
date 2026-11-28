@@ -22,6 +22,13 @@ import * as session$0 from "../session/models.js";
 import * as $models from "./models.js";
 
 /**
+ * DeletePromptProfile deletes a custom prompt profile and resets active selection if it was active.
+ */
+export function DeletePromptProfile(id: string): $CancellablePromise<void> {
+    return $Call.ByID(992172592, id);
+}
+
+/**
  * DeleteProviderAPIKey removes the stored DPAPI entry for provider.
  */
 export function DeleteProviderAPIKey(provider: session$0.ProviderID): $CancellablePromise<secret$0.SecretStatus> {
@@ -57,6 +64,13 @@ export function GetSecretStatuses(): $CancellablePromise<secret$0.SecretStatus[]
 }
 
 /**
+ * ListPromptProfiles returns all saved master prompt profiles (seeding starter defaults if missing).
+ */
+export function ListPromptProfiles(): $CancellablePromise<session$0.PromptProfile[] | null> {
+    return $Call.ByID(3453951794);
+}
+
+/**
  * ResetCorruptVault backs up an unreadable vault.bin and reinitializes a clean vault.
  */
 export function ResetCorruptVault(): $CancellablePromise<string> {
@@ -75,6 +89,20 @@ export function SaveActiveModel(provider: session$0.ProviderID, modelID: string,
  */
 export function SavePreferences(prefs: $models.UserPreferences): $CancellablePromise<session$0.AppConfig> {
     return $Call.ByID(2392654559, prefs);
+}
+
+/**
+ * SavePromptProfile creates or updates a reusable user master prompt profile.
+ */
+export function SavePromptProfile(profile: session$0.PromptProfile): $CancellablePromise<session$0.PromptProfile> {
+    return $Call.ByID(2992287522, profile);
+}
+
+/**
+ * SetActivePromptProfile sets the default master prompt profile applied immediately to new and existing chats.
+ */
+export function SetActivePromptProfile(id: string): $CancellablePromise<session$0.AppConfig> {
+    return $Call.ByID(1145322531, id);
 }
 
 /**
