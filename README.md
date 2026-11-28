@@ -1,0 +1,116 @@
+# CodeMentor
+
+[![Windows CI](https://github.com/Yupkidangju/codementor/actions/workflows/ci.yml/badge.svg)](https://github.com/Yupkidangju/codementor/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
+![Platform: Windows 10/11](https://img.shields.io/badge/Platform-Windows%2010%2F11-0F4C81)
+
+작업창(IDE·문서 편집기) 옆에 작은 세로 창(`420 × 680 px`, 항상 위 고정 지원)으로 띄워두고, 로컬 프로젝트 폴더를 **Read-Only**로 읽어 코드 리뷰·설계 검토·산출물 평가·Hand-off 문서 정리를 받는 **Windows용 Go + Wails v3 단일 실행 파일 AI 조언자 앱**입니다.
+
+> 현재 버전: **v0.2.0** (Windows 10 / 11 `amd64` · `arm64` 타깃)
+
+---
+
+## 주요 기능
+
+1. **엄격한 Read-Only 로컬 폴더 격리**
+   - Go `os.OpenRoot`, Windows 리파스 포인트/NTFS 정션 차단, `.gitignore` + Hard Denylist(`.env*`, `*.pem`, `*.key`, `.git/`, `node_modules/` 등)로 비밀 파일과 폴더 밖 접근을 막습니다.
+   - 폴더를 열어도 작업 디렉터리에 설정 파일이나 임시 파일을 만들지 않으며, 기존 소스 파일을 수정·삭제하는 기능 자체를 두지 않습니다.
+2. **안전 격리된 Hand-off 문서 생성·관리 (`_codementor_handoff/`)**
+   - 대화 중 사용자가 Hand-off 문서 작성을 요청하거나 메시지에서 `Hand-off 초안 ↗` 버튼을 누르면 `<선택폴더>/_codementor_handoff/YYYY-MM-DD_<slug>.md`에 `O_CREATE | O_EXCL`로 새 문서를 생성합니다.
+   - `handoff_registry.json` 소유권과 SHA-256 충돌 검사를 통과한 자체 생성 문서만 `HandoffDrawer`에서 편집·삭제할 수 있습니다.
+3. **마스터 비밀번호 없는 Windows DPAPI 키 보호**
+   - API 키는 별도 잠금 해제 비밀번호 없이 Windows DPAPI(Current User + `HKCU\Software\CodeMentor\InstallSalt` 결합 Entropy)로 로컬 `vault.bin`에 암호화 저장됩니다.
+   - 저장된 키 평문은 WebView로 다시 전달되지 않으며, API 호출 직전 메모리에 복호화한 뒤 즉시 `ZeroBytes`로 소거합니다.
+4. **Zero-Hardcoding 동적 모델 조회 & 턴별 추론 전환**
+   - 모델 목록이나 스펙을 코드에 고정하지 않습니다. Gemini(`/v1beta/models`), Anthropic(`/v1/models`), OpenAI 호환 엔드포인트(로컬 Ollama/vLLM 포함 `/v1/models`)에서 실시간으로 모델과 사양을 불러와 저장합니다.
+   - 상단 바에서 대화 도중에도 모델과 추론 수준(`default`, `off`, `minimal`, `low`, `medium`, `high`, `xhigh`)을 즉시 바꿀 수 있으며, 접힘식 `▸ THINKING` 및 `▸ READ` 기록, 입력·출력·컨텍스트 점유율·캐시 히트율(`%`)을 실시간 표시합니다.
+5. **4-Tier 멀티모달 첨부 & 대화 세션 관리**
+   - 코드/텍스트, 이미지(`<= 15 MiB`), PDF(인라인 및 대용량 Gemini Files API), `.docx`/`.xlsx`(Pure-Go XML 추출 및 zip-bomb 방어), 오디오/비디오(Gemini Files API Resumable Upload + TTL 정리)를 `@파일` 검색이나 `Files` 드로어로 첨부할 수 있습니다.
+   - `Sessions` 드로어에서 대화 목록 검색, 제목 변경, 삭제(원격 Gemini 파일 자동 정리 옵션 선택 가능), 전체 대화 Markdown 복사를 지원합니다.
+
+---
+
+## 설치 및 실행 (Windows 10 / 11)
+
+### 방법 1: 빌드된 실행 파일 다운로드 (권장)
+1. [GitHub Releases](https://github.com/Yupkidangju/codementor/releases)에서 아키텍처에 맞는 단일 실행 파일을 내려받습니다.
+   - 일반 Windows PC: `CodeMentor-windows-amd64.exe`
+   - Snapdragon 등 Windows on ARM: `CodeMentor-windows-arm64.exe`
+2. 별도 설치 프로그램 없이 원하는 폴더에 두고 바로 실행합니다.
+   - *요구 사항*: **Microsoft Edge WebView2 Runtime** (Windows 11 기본 내장, Windows 10에서 미설치 시 Microsoft 공식 런타임 설치 필요)
+
+### 방법 2: 소스에서 직접 빌드 및 실행
+#### 사전 준비
+- **Go `1.26+`** (`go version`)
+- **Node.js `20+` & npm** (`node -v`) — 빌드·CI 테스트 기준 `Node 24` 사용
+- **Wails v3 CLI `v3.1.0`**:
+  ```powershell
+  go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
+  ```
+  (`%USERPROFILE%\go\bin`을 사용자 `PATH`에 포함하세요.)
+- *(선택)* **MinGW-w64 `gcc` (UCRT, x86_64)**: 일반 빌드(`CGO_ENABLED=0`)에는 필요하지 않으며, `.\build.ps1 -Race` 데이터 경합 테스트를 실행할 때만 필요합니다.
+
+#### 빌드 및 실행 명령 (PowerShell)
+```powershell
+git clone https://github.com/Yupkidangju/codementor.git
+cd codementor
+
+# 전체 검증(svelte-check, vite build, go vet, go test) 후 bin\CodeMentor.exe 생성
+.\build.ps1
+
+# 빌드 완료 후 바로 앱 실행
+.\build.ps1 -Run
+
+# 이전 빌드 산출물 정리 후 빠른 재빌드 (테스트 생략)
+.\build.ps1 -Clean -SkipTests
+
+# Windows ARM64 크로스 빌드
+.\build.ps1 -Arch arm64 -SkipTests
+
+# 데이터 경합 검사 포함 전체 빌드 (gcc 설치 시)
+.\build.ps1 -Race
+
+# 개발 모드(핫 리로드 창) 실행
+wails3 dev
+```
+
+빌드가 끝나면 `bin\CodeMentor.exe` 단일 실행 파일이 생성됩니다.
+
+---
+
+## 빠른 시작 가이드
+
+1. **API 키 등록 및 모델 선택**: 우측 상단 `Settings`를 열어 Gemini, Anthropic 또는 OpenAI 호환(로컬 서버 포함) API 키를 입력·저장한 뒤 **모델 불러오기**를 눌러 사용할 모델과 기본 추론 수준을 저장합니다.
+2. **로컬 폴더 열기**: 상단 폴더 선택 버튼을 눌러 리뷰하거나 검토할 프로젝트 폴더를 엽니다(기존 파일은 절대 수정되지 않습니다).
+3. **대화 및 Hand-off 정리**:
+   - 일반 질문·설계 검토를 진행하고, 특정 파일을 집중 점검하려면 입력창에 `@`를 입력하거나 `Files` 드로어에서 파일(코드·문서·이미지·미디어)을 첨부하세요.
+   - 대화 내용을 정리해 남기고 싶을 때는 *"이 내용을 handoff 문서로 저장해줘"*라고 요청하거나, 답변 하단 `Hand-off 초안 ↗` 버튼으로 `<폴더>\_codementor_handoff\`에 저장하세요.
+
+---
+
+## 로컬 데이터 저장 경로
+
+- **앱 설정·암호화 키·세션·로그**: `%LOCALAPPDATA%\CodeMentor\` (`vault.bin`, `config.json`, `model_cache.json`, `handoff_registry.json`, `sessions/`, `logs/`)
+- **Hand-off 문서 출력**: `<선택한 폴더>\_codementor_handoff\YYYY-MM-DD_<slug>.md` (문서를 처음 생성할 때만 폴더 생성)
+
+---
+
+## 설계 및 감사 문서
+
+| 문서 | 설명 |
+| --- | --- |
+| [BUILD_GUIDE.md](BUILD_GUIDE.md) | Windows 개발 환경 구성, `build.ps1` 옵션, 패키징 절차 상세 |
+| [spec.md](spec.md) | 마스터 시스템 명세 (보안 경계, Wails 바인딩 계약, 토큰/예산 수식) |
+| [designs.md](designs.md) | 컴팩트 스위스 UI 디자인 토큰 및 드로어 UX 규격 |
+| [DESIGN_DECISIONS.md](DESIGN_DECISIONS.md) | 아키텍처 및 보안 결정 기록 (`ADR-001` ~ `ADR-010`) |
+| [IMPLEMENTATION_SUMMARY.md](IMPLEMENTATION_SUMMARY.md) | 모듈 구조, 알고리즘 요약, 검증 증빙 |
+| [docs/audit/remediation_1.md](docs/audit/remediation_1.md) | 제1차 독립 감사 시정 및 재감사 보고서 |
+| [CHANGELOG.md](CHANGELOG.md) | 버전별 변경 이력 |
+| [LICENSE](LICENSE) | Apache License 2.0 전문 |
+
+---
+
+## 라이선스
+
+Copyright 2026 yupkidangju@gmail.com  
+Licensed under the **Apache License, Version 2.0**. 자세한 내용은 [LICENSE](LICENSE) 파일을 참고하세요.

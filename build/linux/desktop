@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Name=My Product
+Comment=A CodeMentor application
+# The Exec line includes %u to pass the URL to the application
+Exec=/usr/local/bin/codementor.exe %u
+Terminal=false
+Type=Application
+Icon=codementor.exe
+Categories=Utility;
+StartupWMClass=codementor.exe
+
+ 

@@ -1,0 +1,266 @@
+diff --git a/internal/advisor/audit_behavior_test.go b/internal/advisor/audit_behavior_test.go
+new file mode 100644
+--- /dev/null
++++ b/internal/advisor/audit_behavior_test.go
+@@ -0,0 +1,59 @@
++package advisor
++
++import (
++	"codementor/internal/llm"
++	"codementor/internal/llm/multimodal"
++	"codementor/internal/session"
++	"codementor/internal/workspace"
++	"context"
++	"errors"
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++)
++
++func TestAuditInterruptedAfterFirstDelta(t *testing.T) {
++	ctx, cancel := context.WithCancel(context.Background())
++	defer cancel()
++	p := &scriptedProvider{fn: func(ctx context.Context, idx int, req llm.ChatRequest, cb llm.StreamCallbacks) (llm.ChatResponse, error) {
++		cb.OnDelta("partial reply")
++		return llm.ChatResponse{}, ctx.Err()
++	}}
++	visible := ""
++	res, err := ExecuteTurn(ctx, TurnRequest{Provider: p, Model: session.ModelSpec{InputTokenLimit: 32000}, UserPrompt: "hello"}, TurnCallbacks{OnDelta: func(s string) { visible += s; cancel() }})
++	t.Logf("delta chars=%d; returned chars=%d; cancelled=%t", len(visible), len(res.AssistantText), errors.Is(err, context.Canceled))
++	if visible != res.AssistantText {
++		t.Error("visible text missing in returned result")
++	}
++}
++
++func TestAuditProjectMapCount(t *testing.T) {
++	root := t.TempDir()
++	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte(strings.Repeat("Human readable text. ", 170)), 0600); err != nil {
++		t.Fatal(err)
++	}
++	ws, err := workspace.Open(root)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer ws.Close()
++	pm, mt, err := ws.BuildProjectMap(workspace.DefaultProjectMapDepth, workspace.DefaultProjectMapTokens)
++	if err != nil {
++		t.Fatal(err)
++	}
++	model := session.ModelSpec{InputTokenLimit: 5600, OutputTokenLimit: 500}
++	usable := multimodal.EvaluateBudget(model, 0).UsableInputBudget
++	prompt := "hello"
++	actual := workspace.EstimateTokens(session.KindText, int64(len(BuildUnifiedSystemPrompt(pm))), 0) + workspace.EstimateTokens(session.KindText, int64(len(prompt)), 0)
++	history := strings.Repeat("z", int(float64(usable)*.93*3.5)-actual*7/2)
++	htokens := workspace.EstimateTokens(session.KindText, int64(len(history)), 0)
++	p := &scriptedProvider{fn: func(_ context.Context, _ int, _ llm.ChatRequest, _ llm.StreamCallbacks) (llm.ChatResponse, error) {
++		return llm.ChatResponse{Text: "ok"}, nil
++	}}
++	_, err = ExecuteTurn(context.Background(), TurnRequest{Workspace: ws, Provider: p, Model: model, History: []session.ChatMessage{{Role: "assistant", Content: history}}, UserPrompt: prompt}, TurnCallbacks{})
++	t.Logf("map=%d composed=%d reportedArithmetic=%d usable=%d providerCalls=%d err=%v", mt, actual+htokens, actual+htokens+mt, usable, p.calls, err)
++	if p.calls == 0 || err != nil {
++		t.Error("under-budget input blocked")
++	}
++}
+diff --git a/internal/advisor/audit_media_test.go b/internal/advisor/audit_media_test.go
+new file mode 100644
+--- /dev/null
++++ b/internal/advisor/audit_media_test.go
+@@ -0,0 +1,70 @@
++package advisor
++
++import (
++	"codementor/internal/llm"
++	"codementor/internal/llm/multimodal"
++	"codementor/internal/secret"
++	"codementor/internal/session"
++	"codementor/internal/workspace"
++	"context"
++	"errors"
++	"fmt"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"path/filepath"
++	"sync/atomic"
++	"testing"
++)
++
++type auditTestProtector struct{}
++
++func (auditTestProtector) Protect(b []byte) ([]byte, error)   { return append([]byte(nil), b...), nil }
++func (auditTestProtector) Unprotect(b []byte) ([]byte, error) { return append([]byte(nil), b...), nil }
++
++func TestAuditRemoteRefOnTurnError(t *testing.T) {
++	var created, deleted atomic.Int32
++	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		switch {
++		case r.Method == "POST" && r.URL.Path == "/upload/v1beta/files":
++			w.Header().Set("X-Goog-Upload-URL", "https://"+r.Host+"/upload/session")
++			w.WriteHeader(200)
++		case r.Method == "POST" && r.URL.Path == "/upload/session":
++			created.Add(1)
++			fmt.Fprint(w, `{"file":{"name":"files/audit","uri":"https://example.invalid/audit","mimeType":"video/mp4","state":"ACTIVE"}}`)
++		case r.Method == "DELETE":
++			deleted.Add(1)
++			w.WriteHeader(200)
++		default:
++			http.NotFound(w, r)
++		}
++	}))
++	defer srv.Close()
++	root := t.TempDir()
++	if err := os.WriteFile(filepath.Join(root, "sample.mp4"), append([]byte{0, 0, 0, 24}, []byte("ftypmp42example")...), 0600); err != nil {
++		t.Fatal(err)
++	}
++	ws, err := workspace.Open(root)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer ws.Close()
++	vault := secret.NewVault(filepath.Join(t.TempDir(), "vault.bin"), auditTestProtector{})
++	if _, err := vault.SetKey(session.ProviderGemini, []byte("audit-fixture"), srv.URL); err != nil {
++		t.Fatal(err)
++	}
++	p := &scriptedProvider{fn: func(_ context.Context, _ int, req llm.ChatRequest, _ llm.StreamCallbacks) (llm.ChatResponse, error) {
++		if req.Messages[0].Parts[0].Kind != llm.PartFileURI {
++			t.Fatal("missing file URI")
++		}
++		return llm.ChatResponse{}, errors.New("fixture provider temporarily unavailable")
++	}}
++	res, err := ExecuteTurn(context.Background(), TurnRequest{Workspace: ws, Provider: p, ProviderID: session.ProviderGemini, BaseURL: srv.URL, Model: session.ModelSpec{ID: "fixture", SupportsVideo: true, InputTokenLimit: 32000}, MediaPrefs: session.DefaultConfig().Media, Vault: vault, FilesClient: multimodal.NewGeminiFilesClient(srv.Client()), AttachPaths: []string{"sample.mp4"}, UserPrompt: "review clip"}, TurnCallbacks{})
++	t.Logf("upload finalizations=%d; stream calls=%d; cleanup calls=%d; returned refs=%d; err=%v", created.Load(), p.calls, deleted.Load(), len(res.NewRemoteRefs), err)
++	if created.Load() != 1 || p.calls != 1 || err == nil {
++		t.Fatal("fixture not exercised")
++	}
++	if deleted.Load() == 0 && len(res.NewRemoteRefs) == 0 {
++		t.Error("completed upload has no cleanup route")
++	}
++}
+diff --git a/internal/app/audit_behavior_test.go b/internal/app/audit_behavior_test.go
+new file mode 100644
+--- /dev/null
++++ b/internal/app/audit_behavior_test.go
+@@ -0,0 +1,39 @@
++package app
++
++import (
++	"codementor/internal/session"
++	"os"
++	"path/filepath"
++	"testing"
++)
++
++func TestAuditRefreshAfterNewFile(t *testing.T) {
++	rt, err := NewRuntime(session.NewPaths(t.TempDir()), testProtector{})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer rt.Shutdown()
++	root := t.TempDir()
++	if _, err := rt.WorkspaceService.OpenWorkspace(root); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile(filepath.Join(root, "added.md"), []byte("hello"), 0600); err != nil {
++		t.Fatal(err)
++	}
++	tree, err := rt.WorkspaceService.GetWorkspaceTree(6)
++	if err != nil {
++		t.Fatal(err)
++	}
++	matches, err := rt.WorkspaceService.SearchFiles("added")
++	if err != nil {
++		t.Fatal(err)
++	}
++	sum, err := rt.WorkspaceService.OpenWorkspace(root)
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Logf("tree entries after refresh=%d, search matches=%d, files after reopen=%d", len(tree), len(matches), sum.TotalFiles)
++	if len(matches) == 0 {
++		t.Error("new file absent after refresh")
++	}
++}
+diff --git a/internal/app/audit_sse_test.go b/internal/app/audit_sse_test.go
+new file mode 100644
+--- /dev/null
++++ b/internal/app/audit_sse_test.go
+@@ -0,0 +1,78 @@
++package app
++
++import (
++	"codementor/internal/session"
++	"fmt"
++	"net/http"
++	"net/http/httptest"
++	"testing"
++	"time"
++)
++
++func TestAuditServiceStreamOutcomes(t *testing.T) {
++	for _, overload := range []bool{false, true} {
++		t.Run(fmt.Sprintf("overload=%t", overload), func(t *testing.T) {
++			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++				if r.URL.Path != "/v1/messages" {
++					http.NotFound(w, r)
++					return
++				}
++				w.Header().Set("Content-Type", "text/event-stream")
++				fmt.Fprint(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"role\":\"assistant\",\"content\":[],\"usage\":{\"input_tokens\":4}}}\n\n")
++				fmt.Fprint(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
++				fmt.Fprint(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"first words\"}}\n\n")
++				if overload {
++					fmt.Fprint(w, "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"retry later\"}}\n\n")
++				} else {
++					fmt.Fprint(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
++				}
++			}))
++			defer srv.Close()
++			rt, err := NewRuntime(session.NewPaths(t.TempDir()), testProtector{})
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer rt.Shutdown()
++			rt.StreamClient = srv.Client()
++			if _, err := rt.ConfigSecretService.SetProviderAPIKey(session.ProviderAnthropic, "test-fixture", srv.URL); err != nil {
++				t.Fatal(err)
++			}
++			if _, err := rt.ConfigSecretService.SaveActiveModel(session.ProviderAnthropic, "test-model", session.ReasoningDefault, nil); err != nil {
++				t.Fatal(err)
++			}
++			sum, err := rt.WorkspaceService.OpenWorkspace(t.TempDir())
++			if err != nil {
++				t.Fatal(err)
++			}
++			ack, err := rt.ChatService.SendMessage(SendMessageRequest{Prompt: "Say hello"})
++			if err != nil {
++				t.Fatal(err)
++			}
++			timeout := time.Now().Add(5 * time.Second)
++			for {
++				rt.runsMu.Lock()
++				_, running := rt.activeRuns[ack.SessionID]
++				rt.runsMu.Unlock()
++				if !running {
++					break
++				}
++				if time.Now().After(timeout) {
++					t.Fatal("timeout")
++				}
++				time.Sleep(5 * time.Millisecond)
++			}
++			sess, err := rt.ChatService.LoadSession(sum.WorkspaceHash, ack.SessionID)
++			if err != nil {
++				t.Fatal(err)
++			}
++			last := sess.Messages[len(sess.Messages)-1]
++			t.Logf("messages=%d, last role=%s, content=%q", len(sess.Messages), last.Role, last.Content)
++			if !overload && (len(sess.Messages) != 2 || last.Role != "assistant" || last.Content != "first words") {
++				t.Error("normal turn not saved")
++			}
++			if overload && last.Role == "assistant" && last.Content == "first words" {
++				t.Error("provider failure stored as ordinary completion")
++			}
++		})
++	}
++}

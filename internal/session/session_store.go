@@ -1,0 +1,242 @@
+package session
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"sync"
+)
+
+var safeIDRegex = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
+
+// ErrInvalidSessionID indicates a workspaceHash or sessionID failed path-safety validation.
+var ErrInvalidSessionID = errors.New("invalid session or workspace identifier")
+
+// AttachmentInput records a user-attached file included in a chat turn.
+type AttachmentInput struct {
+	RelPath   string          `json:"relPath"`
+	Kind      AttachmentKind  `json:"kind"`
+	Transport IngestTransport `json:"transport"`
+	MimeType  string          `json:"mimeType"`
+	SizeBytes int64           `json:"sizeBytes"`
+}
+
+// ToolReadRecord captures a single read-only tool invocation made by the advisor.
+type ToolReadRecord struct {
+	ToolName   string `json:"toolName"`
+	RelPath    string `json:"relPath"`
+	LineRange  string `json:"lineRange"`
+	BytesRead  int    `json:"bytesRead"`
+	DurationMs int64  `json:"durationMs"`
+}
+
+// RemoteFileRef tracks a file uploaded via Gemini Files API along with its local TTL guard.
+type RemoteFileRef struct {
+	LocalRelPath string          `json:"localRelPath"`
+	RemoteName   string          `json:"remoteName"`
+	FileURI      string          `json:"fileUri"`
+	MimeType     string          `json:"mimeType"`
+	State        RemoteFileState `json:"state"`
+	UploadedAt   string          `json:"uploadedAt"`
+	ExpiresAt    string          `json:"expiresAt"`
+	DeleteError  string          `json:"deleteError,omitempty"`
+}
+
+// TokenUsage stores per-message and session token accounting returned by a provider.
+type TokenUsage struct {
+	InputTokens      int `json:"inputTokens"`
+	OutputTokens     int `json:"outputTokens"`
+	ThoughtTokens    int `json:"thoughtTokens"`
+	CachedReadTokens int `json:"cachedReadTokens"`
+	CacheWriteTokens int `json:"cacheWriteTokens"`
+	TotalTokens      int `json:"totalTokens"`
+	ContextTokens    int `json:"contextTokens"`
+}
+
+// HandoffActionRecord records an automated handoff file write performed during a turn.
+type HandoffActionRecord struct {
+	Action   string `json:"action"` // "created" | "updated"
+	DocID    string `json:"docId"`
+	FileName string `json:"fileName"`
+	RelPath  string `json:"relPath"`
+	Title    string `json:"title"`
+}
+
+// ChatMessage represents a single user or advisor message in a session.
+type ChatMessage struct {
+	MessageID      string                `json:"messageId"`
+	Role           string                `json:"role"` // "user" | "assistant"
+	Mode           AdvisorModeID         `json:"mode"`
+	ModelID        string                `json:"modelId,omitempty"`
+	ReasoningLevel ReasoningLevel        `json:"reasoningLevel,omitempty"`
+	Status         string                `json:"status,omitempty"` // "" | "complete" | "cancelled" | "error"
+	ErrorMessage   string                `json:"errorMessage,omitempty"`
+	Content        string                `json:"content"`
+	ThoughtContent string                `json:"thoughtContent,omitempty"`
+	Attachments    []AttachmentInput     `json:"attachments,omitempty"`
+	ToolReads      []ToolReadRecord      `json:"toolReads,omitempty"`
+	HandoffActions []HandoffActionRecord `json:"handoffActions,omitempty"`
+	Usage          *TokenUsage           `json:"usage,omitempty"`
+	CreatedAt      string                `json:"createdAt"`
+}
+
+// ChatSession persists a conversation, pinned prefix map, cumulative telemetry, and remote file refs.
+type ChatSession struct {
+	SessionID            string          `json:"sessionId"`
+	WorkspaceHash        string          `json:"workspaceHash"`
+	Title                string          `json:"title"`
+	Mode                 AdvisorModeID   `json:"mode"`
+	ProviderID           ProviderID      `json:"providerId,omitempty"`
+	ModelID              string          `json:"modelId,omitempty"`
+	ReasoningLevel       ReasoningLevel  `json:"reasoningLevel,omitempty"`
+	PinnedProjectMap     string          `json:"pinnedProjectMap,omitempty"`
+	PinnedProjectMapToks int             `json:"pinnedProjectMapToks,omitempty"`
+	SessionUsage         TokenUsage      `json:"sessionUsage"`
+	Messages             []ChatMessage   `json:"messages"`
+	RemoteFiles          []RemoteFileRef `json:"remoteFiles,omitempty"`
+	CreatedAt            string          `json:"createdAt"`
+	UpdatedAt            string          `json:"updatedAt"`
+}
+
+// SessionSummary provides lightweight metadata and usage summary for listing sessions.
+type SessionSummary struct {
+	SessionID             string         `json:"sessionId"`
+	Title                 string         `json:"title"`
+	Mode                  AdvisorModeID  `json:"mode"`
+	ModelID               string         `json:"modelId,omitempty"`
+	ReasoningLevel        ReasoningLevel `json:"reasoningLevel,omitempty"`
+	MessageCount          int            `json:"messageCount"`
+	TotalInputTokens      int            `json:"totalInputTokens"`
+	TotalCachedReadTokens int            `json:"totalCachedReadTokens"`
+	TotalOutputTokens     int            `json:"totalOutputTokens"`
+	ContextTokens         int            `json:"contextTokens"`
+	UpdatedAt             string         `json:"updatedAt"`
+}
+
+// SessionStore persists chat sessions under %LOCALAPPDATA%\CodeMentor\sessions\<workspaceHash>\.
+type SessionStore struct {
+	paths Paths
+	mu    sync.Mutex
+}
+
+// NewSessionStore constructs a SessionStore bound to paths.
+func NewSessionStore(paths Paths) *SessionStore {
+	return &SessionStore{paths: paths}
+}
+
+// List returns summaries of saved sessions for workspaceHash sorted newest-first.
+func (s *SessionStore) List(workspaceHash string) ([]SessionSummary, error) {
+	if !safeIDRegex.MatchString(workspaceHash) {
+		return nil, ErrInvalidSessionID
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	dir := filepath.Join(s.paths.SessionsDir, workspaceHash)
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return []SessionSummary{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read sessions dir: %w", err)
+	}
+
+	summaries := make([]SessionSummary, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() || filepath.Ext(entry.Name()) != ".json" {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			continue
+		}
+		var sess ChatSession
+		if err := json.Unmarshal(raw, &sess); err != nil {
+			continue
+		}
+		summaries = append(summaries, SessionSummary{
+			SessionID:             sess.SessionID,
+			Title:                 sess.Title,
+			Mode:                  sess.Mode,
+			ModelID:               sess.ModelID,
+			ReasoningLevel:        sess.ReasoningLevel,
+			MessageCount:          len(sess.Messages),
+			TotalInputTokens:      sess.SessionUsage.InputTokens,
+			TotalCachedReadTokens: sess.SessionUsage.CachedReadTokens,
+			TotalOutputTokens:     sess.SessionUsage.OutputTokens,
+			ContextTokens:         sess.SessionUsage.ContextTokens,
+			UpdatedAt:             sess.UpdatedAt,
+		})
+	}
+
+	sort.Slice(summaries, func(i, j int) bool {
+		return summaries[i].UpdatedAt > summaries[j].UpdatedAt
+	})
+	return summaries, nil
+}
+
+// Load reads a specific session JSON file.
+func (s *SessionStore) Load(workspaceHash, sessionID string) (ChatSession, error) {
+	path, err := s.sessionFilePath(workspaceHash, sessionID)
+	if err != nil {
+		return ChatSession{}, err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return ChatSession{}, fmt.Errorf("read session: %w", err)
+	}
+	var sess ChatSession
+	if err := json.Unmarshal(raw, &sess); err != nil {
+		return ChatSession{}, fmt.Errorf("parse session: %w", err)
+	}
+	return sess, nil
+}
+
+// Save atomically persists sess to disk.
+func (s *SessionStore) Save(sess ChatSession) error {
+	path, err := s.sessionFilePath(sess.WorkspaceHash, sess.SessionID)
+	if err != nil {
+		return err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	data, err := json.MarshalIndent(sess, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal session: %w", err)
+	}
+	return AtomicWriteFile(path, data, 0o600)
+}
+
+// Delete removes the session JSON file from disk if present.
+func (s *SessionStore) Delete(workspaceHash, sessionID string) error {
+	path, err := s.sessionFilePath(workspaceHash, sessionID)
+	if err != nil {
+		return err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("delete session: %w", err)
+	}
+	return nil
+}
+
+func (s *SessionStore) sessionFilePath(workspaceHash, sessionID string) (string, error) {
+	if !safeIDRegex.MatchString(workspaceHash) || !safeIDRegex.MatchString(sessionID) {
+		return "", ErrInvalidSessionID
+	}
+	return filepath.Join(s.paths.SessionsDir, workspaceHash, sessionID+".json"), nil
+}

@@ -1,0 +1,89 @@
+name: Windows CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  windows-ci:
+    name: Windows Verify & Build
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install, check, and build frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run check
+          npm run build
+
+      - name: Run Go vet
+        run: go vet ./...
+
+      - name: Verify C compiler and run Go tests (-race)
+        env:
+          CGO_ENABLED: '1'
+        run: |
+          $gcc = Get-Command gcc -ErrorAction Stop
+          Write-Host "Using gcc: $($gcc.Source)"
+          gcc --version
+          go test -race -count=1 -v ./internal/...
+
+      - name: Install Wails v3 CLI
+        run: |
+          go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
+          $goBin = Join-Path (go env GOPATH) "bin"
+          Add-Content -Path $env:GITHUB_PATH -Value $goBin -Encoding utf8
+
+      - name: Build Windows amd64 executable
+        run: |
+          wails3 build
+          New-Item -ItemType Directory -Path dist-ci -Force | Out-Null
+          Copy-Item bin/CodeMentor.exe dist-ci/CodeMentor-windows-amd64.exe -Force
+          $item = Get-Item dist-ci/CodeMentor-windows-amd64.exe
+          $hash = (Get-FileHash -Algorithm SHA256 $item.FullName).Hash.ToLowerInvariant()
+          Write-Host "amd64: $($item.Length) bytes | SHA-256: $hash | ProductVersion=$($item.VersionInfo.ProductVersion) | FileVersion=$($item.VersionInfo.FileVersion)"
+
+      - name: Build Windows arm64 executable
+        run: |
+          wails3 task windows:build ARCH=arm64 DEV=false
+          Copy-Item bin/CodeMentor.exe dist-ci/CodeMentor-windows-arm64.exe -Force
+          $item = Get-Item dist-ci/CodeMentor-windows-arm64.exe
+          $hash = (Get-FileHash -Algorithm SHA256 $item.FullName).Hash.ToLowerInvariant()
+          Write-Host "arm64: $($item.Length) bytes | SHA-256: $hash | ProductVersion=$($item.VersionInfo.ProductVersion) | FileVersion=$($item.VersionInfo.FileVersion)"
+
+      - name: Upload Windows build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: codementor-windows
+          path: dist-ci/*.exe
+          retention-days: 7

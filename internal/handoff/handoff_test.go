@@ -1,0 +1,304 @@
+package handoff
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestHandoffLazyCreationAndOExclProtection(t *testing.T) {
+	wsDir := t.TempDir()
+	regPath := filepath.Join(t.TempDir(), "handoff_registry.json")
+	store := NewStore(regPath)
+	fixedTime := time.Date(2026, 11, 28, 21, 15, 10, 0, time.FixedZone("KST", 9*3600))
+
+	// Before Create, _codementor_handoff must NOT exist.
+	handoffDir := filepath.Join(wsDir, HandoffDirName)
+	if _, err := os.Stat(handoffDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected lazy handoff dir not to exist initially")
+	}
+
+	// Pre-populate a file with the same name to verify O_CREATE|O_EXCL refuses overwrite.
+	if err := os.MkdirAll(handoffDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	preExisting := filepath.Join(handoffDir, "2026-11-28_auth-review.md")
+	if err := os.WriteFile(preExisting, []byte("DO NOT OVERWRITE"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := store.Create(CreateRequest{
+		WorkspaceRoot: wsDir,
+		WorkspaceHash: "ws_123",
+		Slug:          "auth-review",
+		Title:         "Auth Review",
+		Content:       "new content",
+		Now:           fixedTime,
+	})
+	if !errors.Is(err, ErrHandoffExists) {
+		t.Fatalf("expected ErrHandoffExists from O_EXCL, got %v", err)
+	}
+	raw, _ := os.ReadFile(preExisting)
+	if string(raw) != "DO NOT OVERWRITE" {
+		t.Fatalf("pre-existing file was modified: %q", string(raw))
+	}
+
+	// Creating with a clean slug succeeds and writes to _codementor_handoff.
+	created, err := store.Create(CreateRequest{
+		WorkspaceRoot: wsDir,
+		WorkspaceHash: "ws_123",
+		Slug:          "design-notes",
+		Title:         "Design Notes",
+		Content:       "# Initial Handoff\n",
+		Now:           fixedTime,
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if created.RelPath != "_codementor_handoff/2026-11-28_design-notes.md" {
+		t.Fatalf("unexpected RelPath: %q", created.RelPath)
+	}
+}
+
+func TestHandoffOwnershipAndConflictDetection(t *testing.T) {
+	wsDir := t.TempDir()
+	regPath := filepath.Join(t.TempDir(), "handoff_registry.json")
+	store := NewStore(regPath)
+	now := time.Date(2026, 11, 28, 21, 20, 0, 0, time.UTC)
+
+	doc, err := store.Create(CreateRequest{
+		WorkspaceRoot: wsDir,
+		WorkspaceHash: "ws_abc",
+		Slug:          "api-audit",
+		Title:         "API Audit",
+		Content:       "v1",
+		Now:           now,
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	// Unowned docID must fail.
+	_, err = store.Update(UpdateRequest{
+		WorkspaceRoot: wsDir,
+		WorkspaceHash: "ws_abc",
+		DocID:         "ho_unknown",
+		Content:       "hijack",
+	})
+	if !errors.Is(err, ErrHandoffNotOwned) {
+		t.Fatalf("expected ErrHandoffNotOwned, got %v", err)
+	}
+
+	// Normal update works.
+	updated, err := store.Update(UpdateRequest{
+		WorkspaceRoot:  wsDir,
+		WorkspaceHash:  "ws_abc",
+		DocID:          doc.DocID,
+		Content:        "v2",
+		ExpectedSHA256: doc.SHA256,
+		Now:            now.Add(time.Minute),
+	})
+	if err != nil {
+		t.Fatalf("Update v2: %v", err)
+	}
+	if updated.Content != "v2" || updated.ExternalDrift {
+		t.Fatalf("unexpected updated doc: %+v", updated)
+	}
+
+	// Simulate external modification on disk.
+	diskPath := filepath.Join(wsDir, HandoffDirName, updated.FileName)
+	if err := os.WriteFile(diskPath, []byte("edited externally"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	list, err := store.List(wsDir, "ws_abc")
+	if err != nil || len(list) != 1 || !list[0].ExternalDrift {
+		t.Fatalf("expected ExternalDrift=true in List, got %+v err=%v", list, err)
+	}
+	readDoc, err := store.Read(wsDir, "ws_abc", doc.DocID)
+	if err != nil || !readDoc.ExternalDrift {
+		t.Fatalf("expected ExternalDrift=true in Read, got %+v err=%v", readDoc, err)
+	}
+
+	// Update without ForceAfterConflict must fail with ErrHandoffConflict.
+	_, err = store.Update(UpdateRequest{
+		WorkspaceRoot:  wsDir,
+		WorkspaceHash:  "ws_abc",
+		DocID:          doc.DocID,
+		Content:        "v3",
+		ExpectedSHA256: updated.SHA256,
+	})
+	if !errors.Is(err, ErrHandoffConflict) {
+		t.Fatalf("expected ErrHandoffConflict, got %v", err)
+	}
+
+	// Update with ForceAfterConflict=true succeeds and clears ExternalDrift.
+	forced, err := store.Update(UpdateRequest{
+		WorkspaceRoot:      wsDir,
+		WorkspaceHash:      "ws_abc",
+		DocID:              doc.DocID,
+		Content:            "v3",
+		ExpectedSHA256:     updated.SHA256,
+		ForceAfterConflict: true,
+		Now:                now.Add(2 * time.Minute),
+	})
+	if err != nil || forced.ExternalDrift || forced.Content != "v3" {
+		t.Fatalf("unexpected forced update result: %+v err=%v", forced, err)
+	}
+
+	// Delete rejects unowned docID and removes owned doc cleanly.
+	if err := store.Delete(wsDir, "ws_abc", "ho_not_owned"); !errors.Is(err, ErrHandoffNotOwned) {
+		t.Fatalf("expected ErrHandoffNotOwned on Delete, got %v", err)
+	}
+	if err := store.Delete(wsDir, "ws_abc", doc.DocID); err != nil {
+		t.Fatalf("Delete owned doc: %v", err)
+	}
+	if _, err := os.Stat(diskPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected file removed after Delete, stat err=%v", err)
+	}
+	afterDel, err := store.List(wsDir, "ws_abc")
+	if err != nil || len(afterDel) != 0 {
+		t.Fatalf("expected 0 docs after Delete, got %+v err=%v", afterDel, err)
+	}
+}
+
+func TestInvalidSlugsAndDraftTemplate(t *testing.T) {
+	for _, bad := range []string{"../hack", "UPPER", "bad space", "a", "-leading", "foo/bar"} {
+		if err := ValidateSlug(bad); !errors.Is(err, ErrInvalidHandoffName) {
+			t.Fatalf("expected ErrInvalidHandoffName for %q, got %v", bad, err)
+		}
+	}
+
+	draft := DraftFromSession("SampleWebApi", "ho_1234", "Auth Review", []string{"internal/auth.go"}, "Body text", time.Unix(1795868110, 0).UTC())
+	if !strings.Contains(draft, "generated_by: CodeMentor") || !strings.Contains(draft, "  - internal/auth.go") {
+		t.Fatalf("unexpected draft template:\n%s", draft)
+	}
+}
+
+func TestHandoffDeleteConflictAndWindowsJunctionDefense(t *testing.T) {
+	wsDir := t.TempDir()
+	store := NewStore(filepath.Join(t.TempDir(), "handoff_registry.json"))
+	now := time.Date(2026, 11, 28, 22, 0, 0, 0, time.UTC)
+
+	doc, err := store.Create(CreateRequest{
+		WorkspaceRoot: wsDir,
+		WorkspaceHash: "ws_del",
+		Slug:          "delete-guard",
+		Title:         "Delete Guard",
+		Content:       "original content",
+		Now:           now,
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	diskPath := filepath.Join(wsDir, HandoffDirName, doc.FileName)
+	if err := os.WriteFile(diskPath, []byte("externally tampered content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Delete without force rejects external modification and preserves both file and registry entry.
+	if err := store.Delete(wsDir, "ws_del", doc.DocID); !errors.Is(err, ErrHandoffConflict) {
+		t.Fatalf("expected ErrHandoffConflict on Delete, got %v", err)
+	}
+	if _, err := os.Stat(diskPath); err != nil {
+		t.Fatalf("expected file preserved on conflict, stat err=%v", err)
+	}
+	if docs, err := store.List(wsDir, "ws_del"); err != nil || len(docs) != 1 {
+		t.Fatalf("expected registry record preserved on conflict, got %+v err=%v", docs, err)
+	}
+
+	// DeleteWithOptions ForceAfterConflict=true succeeds and clears file and registry.
+	if err := store.DeleteWithOptions(DeleteRequest{
+		WorkspaceRoot:      wsDir,
+		WorkspaceHash:      "ws_del",
+		DocID:              doc.DocID,
+		ForceAfterConflict: true,
+	}); err != nil {
+		t.Fatalf("ForceAfterConflict DeleteWithOptions: %v", err)
+	}
+	if _, err := os.Stat(diskPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected file removed after forced delete, got %v", err)
+	}
+
+	// On Windows, verify real unprivileged NTFS Junction as _codementor_handoff is blocked across all ops.
+	if runtime.GOOS == "windows" {
+		jParent := t.TempDir()
+		outsideDir := filepath.Join(jParent, "outside_target")
+		if err := os.MkdirAll(outsideDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		outsideFile := filepath.Join(outsideDir, "2026-11-28_keep.md")
+		if err := os.WriteFile(outsideFile, []byte("keep me safe"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		wsJDir := filepath.Join(jParent, "repo_junction")
+		if err := os.MkdirAll(wsJDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		jHandoff := filepath.Join(wsJDir, HandoffDirName)
+		out, cmdErr := exec.Command("cmd", "/c", "mklink", "/J", jHandoff, outsideDir).CombinedOutput()
+		if cmdErr != nil {
+			t.Fatalf("mklink /J failed: %v (%s)", cmdErr, string(out))
+		}
+
+		jStore := NewStore(filepath.Join(t.TempDir(), "j_reg.json"))
+		if _, err := jStore.Create(CreateRequest{
+			WorkspaceRoot: wsJDir,
+			WorkspaceHash: "ws_j",
+			Slug:          "escape-try",
+			Title:         "Escape",
+			Content:       "nope",
+			Now:           now,
+		}); !errors.Is(err, ErrSymlinkRejected) {
+			t.Fatalf("expected ErrSymlinkRejected on junction Create, got %v", err)
+		}
+		if _, err := jStore.List(wsJDir, "ws_j"); !errors.Is(err, ErrSymlinkRejected) {
+			t.Fatalf("expected ErrSymlinkRejected on junction List, got %v", err)
+		}
+
+		// Seed matching registry record to test Read, Update, Delete rejection as well.
+		jStore.registry.mu.Lock()
+		reg := RegistryFile{SchemaVersion: 1, Documents: []RegistryRecord{{
+			DocID:         "ho_junc",
+			WorkspaceHash: "ws_j",
+			FileName:      "2026-11-28_keep.md",
+			RelPath:       HandoffDirName + "/2026-11-28_keep.md",
+			SHA256:        sha256Hex([]byte("keep me safe")),
+		}}}
+		_ = jStore.registry.saveLocked(reg)
+		jStore.registry.mu.Unlock()
+
+		if _, err := jStore.Read(wsJDir, "ws_j", "ho_junc"); !errors.Is(err, ErrSymlinkRejected) {
+			t.Fatalf("expected ErrSymlinkRejected on junction Read, got %v", err)
+		}
+		if _, err := jStore.Update(UpdateRequest{
+			WorkspaceRoot:      wsJDir,
+			WorkspaceHash:      "ws_j",
+			DocID:              "ho_junc",
+			Content:            "overwrite",
+			ForceAfterConflict: true,
+		}); !errors.Is(err, ErrSymlinkRejected) {
+			t.Fatalf("expected ErrSymlinkRejected on junction Update, got %v", err)
+		}
+		if err := jStore.DeleteWithOptions(DeleteRequest{
+			WorkspaceRoot:      wsJDir,
+			WorkspaceHash:      "ws_j",
+			DocID:              "ho_junc",
+			ForceAfterConflict: true,
+		}); !errors.Is(err, ErrSymlinkRejected) {
+			t.Fatalf("expected ErrSymlinkRejected on junction Delete, got %v", err)
+		}
+
+		rawOut, _ := os.ReadFile(outsideFile)
+		if string(rawOut) != "keep me safe" {
+			t.Fatalf("outside target modified via junction! got %q", string(rawOut))
+		}
+	}
+}

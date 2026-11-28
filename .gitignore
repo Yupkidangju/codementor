@@ -1,0 +1,15 @@
+.task
+.wails
+bin
+frontend/dist
+frontend/node_modules
+*.exe
+*.syso
+*.log
+_codementor_handoff/
+.env
+.env.*
+vault.bin
+*.key
+*.pem
+*.pfx

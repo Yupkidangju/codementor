@@ -1,0 +1,122 @@
+# CodeMentor Audit & Phase Gate Roadmap (`audit_roadmap.md`)
+
+**문서 버전:** `0.2.0`  
+**기준 표준:** [AI_AUDIT_DOC_STANDARD.md](AI_AUDIT_DOC_STANDARD.md), [AI_IMPLEMENTATION_DOC_STANDARD.md](AI_IMPLEMENTATION_DOC_STANDARD.md)
+
+---
+
+## 1. 4대 사전 감사 프레임워크 (Audit Dimensions)
+
+### 1.1 일관성 감사 (Consistency Audit)
+모든 Phase 게이트 통과 시 아래 4항목을 교차 검증한다.
+1. `spec.md` §11의 5개 Wails 서비스·`10`개 이벤트명(`33`개 공개 서비스 메서드 포함)이 `internal/app/` 및 `frontend/src/lib/bridge.ts`와 1:1 일치하는가?
+2. `designs.md` §4의 CSS 토큰 hex 값과 창 크기(`420×680`, 최소 `360×540`)가 `frontend/src/styles/tokens.css` 및 `main.go`와 일치하는가?
+3. `spec.md` §13의 토큰 추정 및 컨텍스트 예산 수식이 Go(`token_estimator.go`)와 TS(`tokens.ts`)에서 동일한 결과를 산출하는가?
+4. 코드에 하드코딩된 모델 목록이나 모델명 기반 스펙 추측 테이블이 0건인가?
+
+### 1.2 리스크 감사 (Risk Audit)
+- `SEC-READONLY`: 심볼릭 링크 탈출(`../`, symlink junction), Hard Denylist 우회, 기존 파일 수정/삭제 경로 유무 검증.
+- `SEC-HANDOFF`: `O_CREATE | O_EXCL` 누락 여부, `handoff_registry.json` 미등록 문서 수정 시도 차단 여부, SHA-256 충돌 검출 검증.
+- `SEC-SECRET`: `vault.bin` 평문 부재, `InstallSalt` 분리 저장, WebView IPC 응답 내 평문 키 부재, `Redactor` 마스킹, `?key=` 쿼리 파라미터 미사용 검증.
+- `SEC-MEDIA`: Read-Only 도구의 미디어 무단 업로드 차단, Zip-Bomb(`50 MiB` / `500` 엔트리) 방어 검증.
+
+### 1.3 아키텍처 감사 (Architecture Audit)
+- `internal/workspace`가 `internal/handoff`나 `internal/llm`을 역참조하지 않는 단방향 의존성 유지 여부.
+- UI 컴포넌트가 파일시스템이나 암호화 로직을 직접 수행하지 않고 Wails 서비스 바인딩만 호출하는지 검증.
+
+### 1.4 로드맵 감사 (Roadmap Audit)
+- 각 Phase는 아래 **Exit Gate(통과 조건)**를 모두 만족해 `PASS` 판정을 받기 전까지 다음 Phase로 넘어가지 않는다.
+
+---
+
+## 2. Phase별 목표, 구현 항목, 알고리즘 및 검증 게이트
+
+### Phase 1: 코어 & 보안 백본 (Core & Security Backbone)
+- **목표**: Wails v3 스캐폴딩을 완료하고 Read-Only 파일시스템 격리, DPAPI 키 저장소, Hand-off 전용 쓰기 엔진의 보안 경계를 단위 테스트로 확정한다.
+- **구현 항목**:
+  - Brownfield 스캐폴딩(`go.mod`, `wails.yaml`, `Taskfile.yml`, `main.go`, `frontend/` 초기 골격)
+  - `internal/session/paths.go`, `config_store.go`
+  - `internal/secret/dpapi_windows.go`, `zero.go`, `redactor.go`, `store.go`
+  - `internal/workspace/root_fs.go`, `filter.go`, `scanner.go`, `reader.go`
+  - `internal/handoff/validator.go`, `registry.go`, `store.go`
+- **알고리즘 노트**:
+  - `os.OpenRoot` 내부에서 상대 경로를 순회하며 심볼릭 링크가 루트 밖을 가리키면 즉시 에러로 건너뛴다.
+  - `dpapi_windows.go`는 `HKCU\Software\CodeMentor\InstallSalt`와 도메인 태그를 결합한 Entropy로 `CryptProtectData`를 호출하고, `vault.bin`은 temp 파일 작성 후 atomic rename으로 저장한다.
+- **검증 포인트 (Pass Criteria)**:
+  1. `go test -v ./internal/secret/...`: DPAPI 암호화/복호화 왕복, `vault.bin` 내 평문 키 미포함, `Redactor`가 `Bearer`/`AIza`/`sk-` 치환, `WithDecryptedKey` 호출 후 버퍼 제로화 검증.
+  2. `go test -v ./internal/workspace/...`: 루트 밖 심볼릭 링크 읽기 차단, `.env`/`*.pem`/`.git/` 차단, 300라인/64 KiB 절단 검증.
+  3. `go test -v ./internal/handoff/...`: 기존 파일과 동명 생성 시 `O_EXCL` 실패, 미등록 `docId` 수정 시 `ERR_HANDOFF_NOT_OWNED`, 외부 수정 후 `ERR_HANDOFF_CONFLICT` 반환 검증.
+  4. `go vet ./...` 및 빈 Wails `420 × 680` 창 기동 확인.
+
+---
+
+### Phase 2: 동적 모델 카탈로그 & Tier 1–2 조언자 MVP (Dynamic Catalog & Text/Image MVP)
+- **목표**: 키 입력 → 실시간 모델 불러오기 → 사양 저장 → Tier 1(코드/텍스트) & Tier 2(이미지) 기반 제3자 조언 채팅까지 동작하는 첫 실사용 MVP를 완성한다.
+- **구현 항목**:
+  - `internal/llm/http_client.go`, `types.go`
+  - `internal/llm/catalog/{discovery,gemini_catalog,anthropic_catalog,openai_catalog}.go`
+  - `internal/llm/providers/{gemini,anthropic,openai_compat}.go` (SSE 스트리밍 + Tool Calling)
+  - `internal/llm/multimodal/{router,token_estimator}.go` (Tier 1–2 지원)
+  - `internal/advisor/{modes,loop}.go` (4종 모드 + 최대 8회 Read-Only Tool 루프)
+  - `internal/app/{workspace,config_secret,chat,window}_service.go` & `events.go`
+  - `frontend/src/*` (`HeaderBar`, `WorkspaceStrip`, `ChatControlTelemetryBar`, `MessageFeed`, `Composer`, `FilesDrawer`, `HandoffDrawer`, `SessionsDrawer`, `SettingsDrawer`, `tokens.css`)
+- **알고리즘 노트**:
+  - `gemini_catalog.go`는 `GET /v1beta/models`에서 `supportedGenerationMethods`에 `"generateContent"`가 포함된 모델만 필터링하고 `inputTokenLimit`/`outputTokenLimit`을 그대로 매핑한다.
+  - `openai_catalog.go` 및 `anthropic_catalog.go`는 토큰 한계 미제공 시 `0`(`specsSource: "partial_api"`)을 저장하고, `ModelUserOverride`가 존재할 때만 우선 적용한다.
+  - Tool Loop는 1턴당 호출 횟수 `<= 8`, 누적 바이트 `<= 48,000`에 도달하면 도구 실행을 중단하고 수집된 컨텍스트만으로 최종 답변을 강제 생성한다.
+- **검증 포인트 (Pass Criteria)**:
+  1. `httptest.NewServer` 기반 모의 테스트: 3종 제공자 `FetchModels` 페이지네이션·정규화, 스트리밍 취소(`CancelRun`), Tool Loop 8회 상한 캡, 리다이렉트 시 인증 헤더 제거 검증.
+  2. `SettingsDrawer` 키 저장 직후 WebView DevTools Console/Network/LocalStorage에서 평문 API 키 미검출 수동 확인.
+  3. `420 × 680` 및 `360 × 540` 창 크기에서 가로 스크롤바 없이 코드 블록·이미지 첨부 채팅 E2E 수동 확인.
+
+---
+
+### Phase 3: 문서 확장(PDF/Office) & Hand-off 워크플로우 (Tier 3 & Hand-off UX)
+- **목표**: PDF(Inline + 대용량 Gemini Files API), `.docx`/`.xlsx`(Pure-Go 추출 + Gemini Native 폴백), Hand-off 문서 생성·편집 UI를 완성한다.
+- **구현 항목**:
+  - `internal/llm/multimodal/office_extract.go` (`.docx`/`.xlsx` Pure-Go XML 파서 + Zip-Bomb 방어)
+  - `internal/llm/multimodal/gemini_files.go` (PDF > 15 MiB 업로드 경로 구현)
+  - Tier 3A(PDF `binary_inline` 및 `gemini_files_api`)와 Tier 3B(OOXML `400` 시 자동 폴백) 라우터 통합
+  - `internal/app/handoff_service.go` 및 `frontend/src/components/HandoffDrawer.svelte` (Markdown 편집/미리보기, 충돌 확인 모달, `Hand-off 초안 ↗` 연결)
+- **알고리즘 노트**:
+  - `office_extract.go`는 압축 해제 전/중 총 바이트 `50 MiB` 초과 또는 엔트리 `500`개 초과 시 즉시 읽기 스트림을 닫고 `ERR_ARCHIVE_LIMIT`를 반환한다.
+  - `HandoffService.DraftHandoffFromSession`은 메시지 본문과 해당 메시지의 `ToolReadRecord` 파일 목록을 결합해 YAML Frontmatter가 포함된 표준 Markdown 초안을 생성한다.
+- **검증 포인트 (Pass Criteria)**:
+  1. Zip-Bomb 픽스처(압축 해제 크기 50 MiB 초과 모의 ZIP)에서 메모리 폭증 없이 `ERR_ARCHIVE_LIMIT` 반환 테스트 통과.
+  2. 실제 `.docx` / `.xlsx` 샘플 파일에서 단락·표·다중 시트 CSV 변환 및 2,000행 절단 경고 검증.
+  3. Gemini Native Office 모드에서 모의 `400 Unsupported MIME type` 응답 수신 시 Pure-Go 추출 재시도 자동 성공 테스트 통과.
+  4. 대상 폴더 열기 직후 `_codementor_handoff/` 폴더 미존재 확인 → `Hand-off` 생성 시 폴더 지연 생성 및 `O_EXCL` 동작 확인.
+
+---
+
+### Phase 4: 오디오/비디오 멀티모달 & 릴리스 마감 (Tier 4 & Release Gate)
+- **목표**: Gemini Files API Resumable Upload + `ACTIVE` 상태 폴링 + 48h TTL 정리로 오디오/비디오 조언을 지원하고 최종 단일 EXE 배포 게이트를 통과한다.
+- **구현 항목**:
+  - `gemini_files.go`의 오디오/비디오 Resumable Upload (`start` → `upload, finalize`), 진행률 이벤트(`codementor:media:status`), 백오프 폴링(`2s→3s→5s`, 180s 타임아웃) 완성
+  - `ChatService.DeleteSession` 및 `CleanupRemoteFiles`에서 원격 `DELETE /v1beta/{file.name}` 연동 및 47h 로컬 만료 가드
+  - `Always-on-Top` 상태 영속화, 예외 상황 복구 배너(`ERR_VAULT_UNREADABLE`), 최종 `wails3 build`
+- **알고리즘 노트**:
+  - 미디어 파일은 Read-Only Tool이 절대 자동 업로드할 수 없도록 `advisor/loop.go` 도구 계층에서 바이너리 MIME 차단 테스트를 유지한다.
+  - 비-Gemini 제공자 선택 상태에서 오디오/비디오 첨부 시도 시 업로드 단계 진입 전 `ERR_PROVIDER_UNSUPPORTED_MEDIA`로 즉시 차단한다.
+- **검증 포인트 (Pass Criteria)**:
+  1. 모의 Gemini Files API 서버에서 `start` → `upload, finalize` → `PROCESSING` 2회 → `ACTIVE` 폴링 → `generateContent` `file_uri` 참조 → `CancelRun` 즉시 중단 → `DELETE` 정리 전 과정 테스트 통과.
+  2. `go test -race ./...` 및 `cd frontend && npm run check && npm run build` 전체 통과.
+  3. `wails3 build`로 생성된 `bin/CodeMentor.exe` 단독 실행 및 스위스 UI/Always-on-Top/키 영속성(재실행 후 마스터키 없이 즉시 사용) 최종 실기 점검.
+
+---
+
+## 3. 체크포인트 판정 정책 (Checkpoint Policy)
+
+- **PASS 조건**: 해당 Phase의 모든 구현 항목 완료 + 검증 명령 exit code `0` + 보안/경계 테스트 `0 failures` + 관련 문서(`CHANGELOG.md`, `IMPLEMENTATION_SUMMARY.md`) 동기화 완료.
+- **BLOCK / FAIL 조건**: Read-Only 경계 우회 가능성 발견, 평문 키 노출, 하드코딩된 모델 목록 발견, 또는 race detector 실패 시 즉시 구현을 중지하고 수정 후 재감사를 수행한다.
+
+---
+
+## 4. 현재 주요 잔존 리스크 추적 (Tracked Residual Risks)
+
+| 리스크 ID | 영향 Phase | 상태 | 모니터링/완화 계획 |
+| --- | --- | --- | --- |
+| `RISK-01` | Phase 1–4 | 수용(Mitigated) | `http.Header.Set`의 단기 문자열 복사본을 최소화하도록 `WithDecryptedKey` 범위를 HTTP 전송 직전으로 제한 |
+| `RISK-02` | Phase 1–4 | 수용(Design Choice) | 마스터키 없는 Windows DPAPI 정책으로 수용하며 사용자 문서(`README.md`, `DESIGN_DECISIONS.md`)에 보안 범위를 투명하게 안내 |
+| `RISK-03` | Phase 2–4 | 완화됨 | API 스펙 미제공 제공자에 대해 `32,000` tok 안전 예산 + `ModelUserOverride` 영구 저장 제공 |
+| `RISK-04` | Phase 3 | 완화됨 | Pure-Go OOXML 추출을 기본 경로로 삼고 Gemini Native 옵션은 `400` 시 자동 폴백 |
