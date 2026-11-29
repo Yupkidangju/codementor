@@ -3,6 +3,99 @@
 All notable changes to **CodeMentor** will be documented in this file.  
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-11-29 (Phase 3)
+
+### Added
+- **GitHub / GitLab 원격 레포 패시브 그라운딩 (`internal/gitremote/`, `GitService`)**:
+  - `DiagnoseGitEnv`로 1층(`git.exe`)·2층(`gh`/`glab` CLI 인증 상태, `--show-token` 미사용)·3층(SSH Agent/키·Vault 슬롯) 3단 환경 진단 및 `GitHostConfig`(`github.com`, `gitlab.com`, 사내 Self-hosted 호스트)별 인증 모드(`auto`/`cli`/`vault_pat`/`ssh_key`/`anonymous`) 지원
+  - URL 정규화(`urlparse.go`): GitHub HTTPS/브라우저 `/tree/<branch>`, GitLab 다단계 서브그룹/`/-/tree/<branch>`, SSH `git@host:path.git`·`ssh://host[:port]/path.git` 지원 및 `GroundingKind`(`git_github`, `git_gitlab`, `git_custom`) 자동 판별
+  - `%LOCALAPPDATA%\CodeMentor\repos\<repoKey>\` 원자적 Shallow Mirror(`--depth 1 --single-branch --no-recurse-submodules`, `120s` 타임아웃, 기본 `500 MiB` 상한 `100~2048` 조정) 및 `workspace.OpenWithGrounding`으로 기존 `os.OpenRoot`·Hard Denylist·`AGENTS.md`/`CLAUDE.md` 인식 재사용
+  - `GitService` 14개 메서드 및 `codementor:git:progress` 이벤트 추가 (`8` 서비스/`72` 메서드/`15` 이벤트)
+  - `SettingsDrawer` 5탭(`모델`·`검색`·`스킬`·`Git`·`일반`) 완성, `WorkspaceStrip` 원격 배지·클릭 복사·`⎇ branch@sha ▾` 브랜치 전환 팝오버·`[↻]` 수동 동기화·컴팩트 `[열기 ▾]` 메뉴, `RemoteRepoModal.svelte`(URL/최근 원격 레포/진행률 바/SSH TOFU 확인 모달) 구현
+- **원격 Hand-off 저장소 분리 (`internal/handoff/`, `HandoffService.OpenHandoffFolder`)**:
+  - 원격 워크스페이스에서 생성·편집·삭제되는 Hand-off 문서를 `%LOCALAPPDATA%\CodeMentor\remote_handoffs\<workspaceHash>\`에 `os.OpenRoot` + `O_CREATE|O_EXCL` + SHA-256 검증으로 분리 보관해 클론 캐시 무오염 및 `git reset --hard` 시 유실 방지
+  - `HandoffDrawer` 원격 시 `"로컬 앱 보관함 저장 (레포 무오염)"` 배너 및 **`[폴더 열기]`**(`explorer.exe`) 추가
+
+### Security
+- **자체 PAT `GIT_ASKPASS` 호스트 바인딩 Loopback IPC & 악성 레포 방어**:
+  - URL 내 자격증명(`https://user:pass@`), `http://` 평문 URL, 퍼센트 인코딩(`%20`/`%0a`)·비허용 SSH 사용자명, 명령줄/환경변수 토큰 평문 노출을 모두 차단하고 `127.0.0.1:0` 난수 `nonce`·호스트 바인딩 검증(`https://<expectedHost>` 불일치 시 `403`) 기반 `AskPassServer`(Git PAT/SSH 패스프레이즈 모드 분리) + `main.go` `CODEMENTOR_ASKPASS_MODE=1` 조기 종료 훅으로만 자격증명 전달 후 즉시 `ZeroBytes` 소거
+  - 모든 `git` 실행에 `GIT_TERMINAL_PROMPT=0`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=<.empty_gitconfig>`, `-c core.symlinks=false`, `-c core.hooksPath=<empty>`, `-c core.fsmonitor=false`, `-c http.followRedirects=false`, `-c protocol.allow=never`, `-c protocol.ext.allow=never`, `-c protocol.file.allow=never`, `-c protocol.http.allow=never`, `-c protocol.https.allow=always`, `-c protocol.ssh.allow=always`, `-c filter.lfs.smudge=`, `-c filter.lfs.process=`, `-c filter.lfs.required=false`, `StrictHostKeyChecking=yes` 강제 (`ssh_key`+패스프레이즈 시에만 `BatchMode=no` + `PasswordAuthentication=no` + `KbdInteractiveAuthentication=no` + `NumberOfPasswordPrompts=1` + `PreferredAuthentications=publickey` + `SSH_ASKPASS_REQUIRE=force`, 그 외 `BatchMode=yes` 유지)
+  - `SaveGitConfig`·실행 시점 `customGitPath`(`git.exe` 로컬 비리파스 정규 파일, UNC 금지)·`sshKeyPath` 검증 및 SSH TOFU(`ConfirmSSHHostKey`/`ScanSSHHostKey` 호스트·포트·`--`·`fields[0]` 검증, `ssh-keyscan.exe` 폴백) 강제
+  - `SyncRepo` 용량 초과 시 대상 캐시 즉시 폐기, 캐시 재로드 크기 재검증, `SwitchRemoteBranch` 실패 은폐 폴백 제거, `Search` 5회 초과 리다이렉트 `ERR_SEARCH_SSRF` 거부, `ImportFromPath` 64 KiB `io.LimitReader`/`os.SameFile` bounded 읽기, `OpenHandoffFolder` 로컬 비선제 생성, 원격 `BuildProjectMap` 로컬 경로 마스킹 및 `SecretRedactor` 단일 토큰/`ssh://` URL 마스킹 적용
+  - 기존 세션 `SyncCurrentRemoteRepo()` 수행 후에도 `PinnedProjectMap`/`PinnedWorkspaceRules` 불변으로 유지해 Prefix KV 캐시 무결성 보존
+
+### Fixed
+- **Audit #6 (`SEC-F008..F015`, `DBG-F011..F019`, `XPF-F003..F005`, `IMP-F011..F014`) 해소**:
+  - 워크스페이스/Git 전환과 `SendMessage` 간 직렬화 가드 및 동일 원격 미러 재열기 시 Windows `os.Root` 핸들 선행 해제 + 2단계 스왑
+  - `/skill` 단독 전송 시 `Composer.svelte`·`ChatService.SendMessage` 일치화, `propose_skill_draft` 카드 세션 영속화(`ChatMessage.SkillDrafts`), `handoff.Store.Create` 레지스트리 저장 실패 시 고아 파일 롤백
+  - `SkillAuthorModal` `raw <-> form` 편집 보존 및 `editingExisting` 타 스킬 덮어쓰기 차단, 모달/드로어 `busy` 중 닫힘 방지·시크릿 입력 즉시 소거·브랜치 팝오버 stale 응답 차단, 최근 SSH TOFU 재열기·`Settings > Git` 미저장 알림/인라인 TOFU 복구
+  - `skills.Store` 중첩 `references/`·`assets/`/`scripts/` 처리 및 롤백, 한국어 UTF-8 룬 경계 절단(`scanner.go`·`reader.go`), 원격 브랜치 대소문자 보존 `ComputeRemoteWorkspaceHash`, 원격 `WorkspaceSummary.HandoffCount`·`DraftHandoffFromSession` 슬러그 동기화
+- **Audit #7 (`DBG-F011/XPF-F003`, `DBG-F012`, `IMP-F015`, `DBG-F014`, `DBG-F019`) 해소**:
+  - OpenSSH 10.2p1 암호화 개인키 `SSH_ASKPASS` 인증 복구(`-o NumberOfPasswordPrompts=1 -o PreferredAuthentications=publickey`)
+  - `CloneOrOpenWithHooks`/`SyncRepo` 트랜잭션 메타 저장 & 실패 시 체크아웃 트리 롤백(`ErrCacheRollbackFailed`), `openRemoteRepoUnlocked` 디스크 메타 버전 검증(`VerifyCachedMetaVersion`) 후 재마운트 및 빈 워크스페이스 이벤트 차단
+  - `CanonicalRemoteEndpoint`·`ComputeRepoKeyForURL`·`ComputeRemoteWorkspaceHashForURL` 도입으로 HTTPS/SSH 비기본 포트(`:8443` vs `:9443`) 캐시·워크스페이스·최근 레포 목록·UI 리스트 키 완전 격리
+  - `SkillAuthorModal` `yaml` 패키지 기반 무손실 YAML 1.2 파서·직렬화기(`skillMarkdown.ts`) 적용 및 `SkillAuthorModal`·`RemoteRepoModal` `finally` `busy` 해제 후 모달 정상 닫힘 수정
+- **Audit #8 (`DBG-F012`, `IMP-F016`, `DBG-F014`) 해소**:
+  - `CloneOrOpenWithHooks`·`SyncRepo`에서 `rev-parse --short=7 HEAD` 실패/빈 결과 시 성공 반환 금지 및 이전 `prevHead` 트리 롤백(`VerifyCachedMetaVersion` 재검증/연결 해제)
+  - 구버전 원격 해시 대화·인계 문서 안전 승계(`SessionStore.MigrateWorkspace` · `HandoffStore.MigrateRemoteWorkspace` — 엔드포인트 URL/브랜치 검증 시 자동 승계, 모호한 버킷 보존 후 `GitService.ListLegacyRemoteHistories`/`AdoptLegacyRemoteHistory` 및 `Settings > Git` 명시 복구 UI 제공)
+  - 백엔드 `ParseSkillMarkdown` 중복 키 차단 + `ParseDraftFromRawMarkdown`/`ValidateSkillDraft` 검증된 원문 Frontmatter 확장 필드(`x-workflow-owner` 등) 무손실 보존 및 `SkillAuthorModal` 확장 필드 원문 모드 자동 진입·미수정 `form -> raw` 전환 보존
+- **Audit #9 (`DBG-F012`, `IMP-F016`) 해소**:
+  - 롤백 실패 캐시에 `<repoKey>.unrecovered` 지속 마커 기록 및 `loadValidCachedMetaWithLimit`/`ListCachedRepos`/`VerifyCachedMetaVersion` 거부 + `CloneOrOpenWithHooks` 캐시 재사용 시 live `rev-parse --short=7 HEAD` == `CommitSHA` 대조로 앱 재시작 후에도 미복구·불일치 캐시 재사용 차단 및 재클론 완료 후 마커 해제
+  - 자동·수동 구버전 원격 기록 승계 시 원본 삭제 실패 롤백·파일 읽기 오류 전파를 적용하고, 일부 실패 시 `WorkspaceSummary.LegacyMigrationWarning`에 남은 대화/인계 수량과 재시도 방법을 기록해 `ERR_LEGACY_MIGRATION_PARTIAL` 반환 및 메인 화면 `[승계 재시도]` 배너·`Settings > Git` 즉시 갱신 제공
+
+## [0.5.0] - 2026-11-29 (Phase 2)
+
+### Added
+- **`agentskills.io` 표준 앱 전용 Read-Only 스킬 시스템 (`internal/skills/`, `SkillService`)**:
+  - `%LOCALAPPDATA%\CodeMentor\skills\<slug>\SKILL.md` 전용 `os.OpenRoot`+리파스 포인트 차단 저장소 및 `gopkg.in/yaml.v3` YAML Frontmatter 파서·검증기(`name` 정규식·폴더명 일치, `description` 1..1024B, 본문 64 KiB/참조 32 KiB 상한) 구현
+  - `SkillService`(10개 메서드: `ListSkills`, `GetSkillDetail`, `SetSkillEnabled`, `SaveSkillDraft`, `DeleteSkill`, `ImportSkillFromDialog`, `OpenSkillFolder`, `GenerateSkillDraft`, `RefineSkillDraft`, `DraftSkillFromMessage`) 및 3개 이벤트(`codementor:skills:updated`, `codementor:chat:skill_read`, `codementor:chat:skill_draft`) 추가 (`7` 서비스/`57` 메서드/`14` 이벤트)
+- **3단계 점진적 로딩(Progressive Disclosure) & 열린 대화 즉시 전환**:
+  - Layer 6(`8 KiB`/20개 권장 상한)에 활성 스킬 카탈로그와 `/스킬` 명시 호출 힌트를 주입해 앞단 Prefix ①~③ KV 캐시 바이트 100% 보존
+  - `read_skill`·`read_skill_resource`(`references/`·`assets/` 전용 `32 KiB` 상한) 도구 추가 및 웹 검색·스킬 동시 활성 시 턴당 도구 상한 `12`회/`80 KiB` 자동 확장
+  - `ChatControlTelemetryBar` 2행에 `SKILLS N▾` 빠른 ON/OFF 팝오버(`390px` 미만 자동 컴팩트), `Composer`에 `[/ 스킬]`·`/` 인라인 자동완성 및 `SKILL` 칩, `MessageItem`에 접힘식 `▸ SKILL` 아코디언 추가
+- **2종 AI 바이브 생성·승인 저장 플로우 (`SkillAuthorModal.svelte`)**:
+  - ① `Settings > 스킬` 탭 `[+ AI로 스킬 만들기]` 모달 및 ② 채팅 중 모델 `propose_skill_draft` 카드(`[편집 후 저장]`/`[저장+켜기]`) 구현
+  - 모든 AI 생성·수정·대화 추출 초안은 메모리/UI 미리보기로만 반환되며 사용자가 명시적으로 **`[저장]`**을 클릭하기 전에는 디스크에 기록하지 않음 (`O_CREATE|O_EXCL` 신규 충돌 보호 포함)
+
+### Security
+- **스킬 실행 비활성 및 권한 경계 격리**:
+  - 외부 프로젝트 리포지토리 내 `.agents/skills/`·`.claude/skills/` 자동 로드를 배제하고 `%LOCALAPPDATA%\CodeMentor\skills\`만 허용
+  - 스킬 폴더 내 `scripts/`·실행 파일이 감지되어도 `HasScripts` 안내 배지(`Read-Only · 스크립트 실행 비활성`)만 표시하며 어떤 서브프로세스 실행도 제공하지 않음
+  - Frontmatter `allowed-tools`는 기존 읽기 전용 도구 집합과 교집합(`IntersectAllowedTools`)으로만 축소 해석해 `SEC-F001`(Hand-off 쓰기)이나 웹/파일 권한을 승격시킬 수 없도록 차단
+
+### Fixed
+- **테스트·UI 다듬기**: `SkillAuthorModal.svelte` `role="dialog"` 컨테이너를 `<div role="dialog">`로 정렬해 `svelte-check` 경고 `0`건 달성, `MessageItem` 푸터 `flex-wrap` 적용으로 `360 × 540 px` 가로 스크롤 `0`건 유지
+
+## [0.4.0] - 2026-11-29 (Phase 1)
+
+### Added
+- **공통 선행 기반 확장 (`Vault` v2 · `SecretRedactor` · `Paths` · `6-슬롯` 프롬프트 · `SettingsDrawer` 탭)**:
+  - `vault.bin` v2 네임스페이스 키(`llm:<provider>`, `search:<engine>`, `git:pat:<host>`, `git:ssh_passphrase:<host>`) 도입 및 기존 v1 무접두어 키의 `"llm:"` 무손실 자동 마이그레이션 구현 (`internal/secret/store.go`)
+  - `SecretRedactor`에 GitHub(`ghp_`, `github_pat_`, `gho_`, `ghu_`)·GitLab(`glpat-`)·Tavily(`tvly-`) 토큰, `X-Subscription-Token`/`Private-Token` 헤더, PEM 개인키 블록, URL 자격증명(`https://user:pass@`) 마스킹 패턴 추가 및 `CheckSafeRedirect` 크로스오리진 헤더 스트리핑 확장
+  - `Paths`에 차기 Phase용 디렉터리/경로(`SkillsDir`, `ReposDir`, `RemoteHandoffsDir`, `KnownHostsFile`) 추가
+  - 6-슬롯 계층 시스템 프롬프트(`BuildLayeredSystemPromptFull`: 고정 Prefix ①~③ + 동적 Tail ④ 마스터 프롬프트 → ⑤ 웹 검색 하네스 → ⑥ 스킬 예약) 및 5단 우선순위 규칙 고정
+  - `SettingsDrawer` 상단 수평 탭 바(`모델` · `검색` · `일반`) 도입 (`360 × 540 px` 가로 스크롤 0건)
+- **무료 티어 웹 검색엔진 5종 & 열린 대화 즉시 전환 (`internal/search/`, `SearchService`)**:
+  - `Exa`, `Tavily`, `Brave`, `Serper`, `Firecrawl` 공식 HTTP REST 직접 연동(SDK 무의존, `15s` 타임아웃, `1 MiB` 응답 읽기 상한, 크레딧 절약 기본 요청 파라미터) 및 `SearchService`(6개 메서드)·`codementor:chat:search_read` 이벤트 추가(`6` 서비스/`47` 메서드/`11` 이벤트)
+  - 활성 엔진의 `SearchCapabilities`에 따라 `web_search` JSON 스키마(`category`, `search_depth`, `vertical`, `country`/`language`, `time_range`, `include_domains`/`exclude_domains`)와 조건부 `web_extract` 도구(`Exa`/`Tavily`/`Firecrawl` 전용) 및 Layer 5 하네스를 매 턴 동적 재구성 — 앞단 Prefix ①~③ 바이트 불변률 100% 보존
+  - `ChatControlTelemetryBar` 2행에 `SEARCH` 퀵 전환 드롭다운, `MessageItem`에 접힘식 `▸ SEARCH` 근거·출처 링크 목록(`noopener noreferrer`), 한도 초과(`ERR_SEARCH_QUOTA`) 시 인라인 원클릭 타 엔진 전환 바 및 Settings Opt-in `AutoFallback` 지원
+
+### Security
+- **SSRF·쿼리 유출·인젝션 3중 방어**:
+  - `web_extract` 호출 및 리다이렉트 전 홉/소켓 다이얼에 대해 `https://` 스킴·userinfo 배제 및 `IsPublicIP`(IPv4-mapped IPv6 언매핑 포함, 루프백·RFC1918·링크로컬 `169.254.0.0/16`/`fe80::/10`·CGNAT `100.64.0.0/10`·ULA `fc00::/7`·멀티캐스트 차단) 강제 검증(`ERR_SEARCH_SSRF`)
+  - 모든 검색 쿼리는 HTTP 송신 직전 `secret.Sanitize` + `400`자 상한 적용, 검색 결과(`12 KiB`/`16 KiB` UTF-8 경계 절단)는 `--- [UNTRUSTED WEB RESULT] ---` 경계로 감싸며 `SEC-F001`(`PromptRequestsHandoffWrite`) 승격 대상에서 완전 분리
+
+### Fixed
+- **제5차 감사 및 시작·작업 폴더 연결 상태 시정 (`docs/audit/remediation_5.md`)**:
+  - `IMP-F008`: `AppConfig.LastWorkspace` 및 `WorkspaceService.{GetCurrentWorkspace,RestoreLastWorkspace,CloseWorkspace}` (`5` 서비스/`41` 메서드)를 추가해 앱 재실행 시 유효한 기존 작업 폴더는 자동 재연결하고, 디스크에서 삭제된 폴더나 명시적 `해제` 이후에는 `"연결된 폴더 없음"` 빈 상태로 깔끔하게 비우며 죽은 최근 폴더 경로를 자동 정리
+  - `IMP-F008` UI: `WorkspaceStrip`에 연결 상태 표시 점 + `해제` 버튼을 추가하고, `MessageFeed`의 최근 폴더 목록은 미연결(`!hasWorkspace`)일 때만 노출하며, `Composer`는 미연결 시 `새 대화` 버튼과 입력창을 비활성화
+  - `IMP-F009`: `ERR_VAULT_UNREADABLE` (`vaultCorruptError`) 복호화 오류 배너 및 `설정에서 복구` 버튼을 메인 `MessageFeed` 상단에도 노출
+  - `IMP-F010`: `--shadow-elevated` CSS 토큰 정의, `EnableFileDrop: false` 정리, Anthropic `Capabilities.{Vision,PDF,ToolUse,Thinking}` `*bool` 역직렬화로 명시적 `false` 반영, `spec.md`/`designs.md`/`audit_roadmap.md`/`BUILD_GUIDE.md` 계약·포트(`9245`) 동기화
+  - `DBG-F010`: `Workspace.VerifyRootAccessible()`로 런타임 중 폴더 소실·치환 감지 시 자동 연결 해제, 활성 실행 중 폴더 전환/해제 차단(`hasActiveRuns`), `GetWorkspaceTree` 오류 전파, `App.svelte` 전환 시퀀스(`workspaceOpSeq`/`inManualWorkspaceTransition`)·`Promise.allSettled`·세션 fallback·서랍 상태 초기화 및 `SettingsDrawer.fetchModels()` 설정 동기화 적용
+  - `SEC-F005`: `office_extract.go` `.xlsx` 열 인덱스 `XFD`(`16,384`) 상한 초과(`ZZZZZ1`, `XFE1`) 시 `ErrArchiveLimit` 차단 및 행당 `MaxXlsxColsPerRow = 256` 제한
+  - `SEC-F006`: `markdown.ts` `isSafeHref`에서 `/`·`\\`·스킴 없는 상대/프로토콜-상대 URL 차단, `richRender.ts` Mermaid `bindFunctions` 제거 및 `Chart.js` `spec.options` 검증·`devicePixelRatio`(`[1, 2]`) 상한 적용
+  - `SEC-F007`: `scanner.go` `.gitignore` 열기 시 `Lstat`/`f.Stat`/`os.SameFile`/리파스 포인트 검사 및 `512 KiB` `io.LimitReader` 적용
+
 ## [0.3.0] - 2026-11-29
 
 ### Added

@@ -302,3 +302,100 @@ func TestHandoffDeleteConflictAndWindowsJunctionDefense(t *testing.T) {
 		}
 	}
 }
+
+func TestRemoteHandoffIsolationAndConflicts(t *testing.T) {
+	clonedRepoDir := t.TempDir()
+	remoteBaseDir := filepath.Join(t.TempDir(), "remote_handoffs")
+	regFile := filepath.Join(t.TempDir(), "handoff_registry.json")
+	store := NewStoreWithRemoteDir(regFile, remoteBaseDir)
+	wsHash := "a1b2c3d4e5f60708"
+	now := time.Date(2026, 11, 29, 17, 30, 0, 0, time.UTC)
+
+	created, err := store.Create(CreateRequest{
+		WorkspaceRoot: clonedRepoDir,
+		WorkspaceHash: wsHash,
+		IsRemote:      true,
+		Slug:          "remote-review",
+		Title:         "Remote Repo Review",
+		Content:       "# Remote Review\nInitial notes.\n",
+		Now:           now,
+	})
+	if err != nil {
+		t.Fatalf("Create remote handoff: %v", err)
+	}
+	if !strings.HasPrefix(created.RelPath, "remote_handoffs/"+wsHash+"/") {
+		t.Fatalf("expected remote RelPath prefix, got %q", created.RelPath)
+	}
+
+	// Ensure cloned repository directory was NEVER touched or polluted with _codementor_handoff.
+	if _, err := os.Stat(filepath.Join(clonedRepoDir, HandoffDirName)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("cloned repo must remain clean without %s, got err=%v", HandoffDirName, err)
+	}
+
+	listed, err := store.ListForTarget(clonedRepoDir, wsHash, true)
+	if err != nil || len(listed) != 1 || listed[0].DocID != created.DocID {
+		t.Fatalf("ListForTarget remote failed: docs=%+v err=%v", listed, err)
+	}
+
+	// O_EXCL duplicate check on remote target.
+	if _, err := store.Create(CreateRequest{
+		WorkspaceRoot: clonedRepoDir,
+		WorkspaceHash: wsHash,
+		IsRemote:      true,
+		Slug:          "remote-review",
+		Title:         "Dup",
+		Content:       "dup",
+		Now:           now,
+	}); !errors.Is(err, ErrHandoffExists) {
+		t.Fatalf("expected ErrHandoffExists on duplicate remote create, got %v", err)
+	}
+
+	// Safe folder path resolution must point under remoteBaseDir/<wsHash>.
+	folderPath, err := store.ResolveSafeFolderPath(clonedRepoDir, wsHash, true, false)
+	if err != nil || !strings.HasPrefix(folderPath, filepath.Clean(remoteBaseDir)) {
+		t.Fatalf("unexpected remote ResolveSafeFolderPath=%q err=%v", folderPath, err)
+	}
+
+	// Conflict detection works identically in remote_handoffs.
+	diskFile := filepath.Join(remoteBaseDir, wsHash, created.FileName)
+	if err := os.WriteFile(diskFile, []byte("externally edited"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Update(UpdateRequest{
+		WorkspaceRoot:  clonedRepoDir,
+		WorkspaceHash:  wsHash,
+		IsRemote:       true,
+		DocID:          created.DocID,
+		Title:          "Updated",
+		Content:        "new",
+		ExpectedSHA256: created.SHA256,
+		Now:            now,
+	}); !errors.Is(err, ErrHandoffConflict) {
+		t.Fatalf("expected ErrHandoffConflict on drifted remote handoff, got %v", err)
+	}
+}
+
+func TestCreateRollbackRemovesOrphanFileOnRegistryFailure(t *testing.T) {
+	wsDir := t.TempDir()
+	regPath := filepath.Join(t.TempDir(), "handoff_registry.json")
+	if err := os.WriteFile(regPath, []byte("{corrupt-json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(regPath)
+	_, err := store.Create(CreateRequest{
+		WorkspaceRoot: wsDir,
+		WorkspaceHash: "hash001",
+		Slug:          "orphan-check",
+		Title:         "Orphan Check",
+		Content:       "should roll back",
+		Now:           time.Now().UTC(),
+	})
+	if err == nil {
+		t.Fatal("expected Create to fail on corrupt registry load")
+	}
+	hoDir := filepath.Join(wsDir, HandoffDirName)
+	entries, rerr := os.ReadDir(hoDir)
+	if rerr == nil && len(entries) != 0 {
+		t.Fatalf("expected orphan markdown file rolled back, found %v", entries)
+	}
+}

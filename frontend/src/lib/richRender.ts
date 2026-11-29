@@ -120,7 +120,7 @@ export async function renderVisualIntoContainer(
     try {
       const mermaid = await getMermaid();
       if (cancelled()) return;
-      const { svg, bindFunctions } = await mermaid.render(renderId, code);
+      const { svg } = await mermaid.render(renderId, code);
       if (cancelled()) return;
       const cleanSvg =
         typeof window !== 'undefined' && typeof DOMPurify?.sanitize === 'function'
@@ -144,9 +144,6 @@ export async function renderVisualIntoContainer(
             })
           : svg;
       container.innerHTML = cleanSvg;
-      if (typeof bindFunctions === 'function') {
-        bindFunctions(container);
-      }
     } catch (err) {
       if (cancelled()) return;
       const msg = err instanceof Error ? err.message : String(err);
@@ -202,11 +199,22 @@ export async function renderVisualIntoContainer(
     canvasWrap.appendChild(canvas);
     container.appendChild(canvasWrap);
 
+    const rawOptions =
+      spec.options && typeof spec.options === 'object' && !Array.isArray(spec.options)
+        ? spec.options
+        : {};
+    const dpr =
+      typeof window !== 'undefined' &&
+      typeof window.devicePixelRatio === 'number' &&
+      Number.isFinite(window.devicePixelRatio)
+        ? Math.max(1, Math.min(window.devicePixelRatio, 2))
+        : 1;
     const chartOptions = {
-      ...(spec.options ?? {}),
+      ...rawOptions,
       responsive: true,
       maintainAspectRatio: false,
       animation: false as const,
+      devicePixelRatio: dpr,
     };
 
     const instance = new Chart(canvas, {

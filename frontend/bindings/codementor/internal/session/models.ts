@@ -30,7 +30,12 @@ export interface AppConfig {
     "modelProfiles": { [_ in string]?: ModelSpec } | null;
     "window": WindowPreferences;
     "media": MediaPreferences;
+    "search": SearchConfig;
+    "skills": SkillsConfig;
+    "git": GitConfig;
+    "lastWorkspace": string;
     "recentWorkspaces": string[] | null;
+    "recentRemoteRepos": RecentRemoteEntry[] | null;
 }
 
 /**
@@ -87,6 +92,9 @@ export interface ChatMessage {
     "thoughtContent"?: string;
     "attachments"?: AttachmentInput[] | null;
     "toolReads"?: ToolReadRecord[] | null;
+    "searchReads"?: SearchReadRecord[] | null;
+    "skillReads"?: SkillReadRecord[] | null;
+    "skillDrafts"?: SkillDraftRecord[] | null;
     "handoffActions"?: HandoffActionRecord[] | null;
     "usage"?: TokenUsage | null;
     "createdAt": string;
@@ -134,6 +142,41 @@ export interface ChatSession {
     "remoteFiles"?: RemoteFileRef[] | null;
     "createdAt": string;
     "updatedAt": string;
+}
+
+/**
+ * GitConfig configures external git/gh/glab integration, size limits, and hosts.
+ */
+export interface GitConfig {
+    "customGitPath"?: string;
+
+    /**
+     * default 500 (100..2048)
+     */
+    "maxRepoSizeMiB": number;
+    "hosts": GitHostConfig[] | null;
+}
+
+/**
+ * GitHostConfig configures per-host platform type, auth preference, and optional SSH key path.
+ */
+export interface GitHostConfig {
+    "host": string;
+
+    /**
+     * "github" | "gitlab" | "custom"
+     */
+    "platform": string;
+
+    /**
+     * "auto" | "cli" | "vault_pat" | "ssh_key" | "anonymous"
+     */
+    "authMode": string;
+
+    /**
+     * optional private key path
+     */
+    "sshKeyPath"?: string;
 }
 
 /**
@@ -275,6 +318,18 @@ export enum ReasoningLevel {
 };
 
 /**
+ * RecentRemoteEntry tracks recently opened remote repositories for quick reconnect.
+ */
+export interface RecentRemoteEntry {
+    "url": string;
+    "host": string;
+    "repoSlug": string;
+    "branch": string;
+    "platform": string;
+    "lastOpenedAt": string;
+}
+
+/**
  * RemoteFileRef tracks a file uploaded via Gemini Files API along with its content digest and local TTL guard.
  */
 export interface RemoteFileRef {
@@ -307,6 +362,58 @@ export enum RemoteFileState {
 };
 
 /**
+ * SearchConfig configures the active free-tier web search engine and opt-in fallback behavior.
+ */
+export interface SearchConfig {
+    /**
+     * "" (OFF) | "exa" | "tavily" | "brave" | "serper" | "firecrawl"
+     */
+    "activeEngine": string;
+
+    /**
+     * default false (opt-in)
+     */
+    "autoFallback": boolean;
+
+    /**
+     * default ["exa","tavily","serper","firecrawl","brave"]
+     */
+    "fallbackOrder"?: string[] | null;
+
+    /**
+     * default 5 (1..8)
+     */
+    "maxResults": number;
+}
+
+/**
+ * SearchReadRecord captures a single web_search or web_extract call made during an advisor turn.
+ */
+export interface SearchReadRecord {
+    /**
+     * "web_search" | "web_extract"
+     */
+    "toolName": string;
+    "engineId": string;
+    "fallbackFrom"?: string;
+    "queryOrUrl": string;
+    "resultCount": number;
+    "sources"?: SearchSourceItem[] | null;
+    "bytesReturned": number;
+    "durationMs": number;
+    "errorCode"?: string;
+}
+
+/**
+ * SearchSourceItem records one cited web search/extract source returned by an engine.
+ */
+export interface SearchSourceItem {
+    "title": string;
+    "url": string;
+    "snippet"?: string;
+}
+
+/**
  * SessionSummary provides lightweight metadata and usage summary for listing sessions.
  */
 export interface SessionSummary {
@@ -321,6 +428,45 @@ export interface SessionSummary {
     "totalOutputTokens": number;
     "contextTokens": number;
     "updatedAt": string;
+}
+
+/**
+ * SkillDraftRecord persists a proposed SKILL.md draft card attached to an assistant turn (DBG-F018).
+ */
+export interface SkillDraftRecord {
+    "name": string;
+    "description": string;
+    "license"?: string;
+    "compatibility"?: string;
+    "metadata"?: { [_ in string]?: string } | null;
+    "allowedTools"?: string[] | null;
+    "body": string;
+    "resources"?: { [_ in string]?: string } | null;
+    "rawMarkdown": string;
+    "valid": boolean;
+    "validationErrors"?: string[] | null;
+}
+
+/**
+ * SkillReadRecord captures a single read_skill or read_skill_resource call made during an advisor turn.
+ */
+export interface SkillReadRecord {
+    /**
+     * "read_skill" | "read_skill_resource"
+     */
+    "toolName": string;
+    "skillName": string;
+    "relPath"?: string;
+    "bytesRead": number;
+    "durationMs": number;
+    "errorCode"?: string;
+}
+
+/**
+ * SkillsConfig configures globally enabled SKILL.md skill identifiers.
+ */
+export interface SkillsConfig {
+    "enabledIds": string[] | null;
 }
 
 /**

@@ -1,0 +1,188 @@
+diff --git a/internal/app/audit8_mirror_test.go b/internal/app/audit8_mirror_test.go
+new file mode 100644
+--- /dev/null
++++ b/internal/app/audit8_mirror_test.go
+@@ -0,0 +1,156 @@
++package app
++
++import (
++	"context"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++
++	"codementor/internal/gitremote"
++	"codementor/internal/handoff"
++	"codementor/internal/session"
++	"codementor/internal/workspace"
++)
++
++// The real service handles mounting, session storage and metadata. This transport models two Git revisions.
++type audit8Transport struct {
++	head         string
++	failReadback bool
++}
++
++func (g *audit8Transport) Run(_ context.Context, _ string, args, _ []string, _ string) (gitremote.CmdResult, error) {
++	var dir string
++	for i, v := range args {
++		if v == "-C" && i+1 < len(args) {
++			dir = args[i+1]
++		}
++		if v == "clone" {
++			dir = args[len(args)-1]
++			if err := os.MkdirAll(dir, 0700); err != nil {
++				return gitremote.CmdResult{}, err
++			}
++			g.head = "1111111"
++			return gitremote.CmdResult{}, os.WriteFile(filepath.Join(dir, "source.txt"), []byte(g.head), 0600)
++		}
++	}
++	last := args[len(args)-1]
++	for _, v := range args {
++		switch v {
++		case "reset":
++			if last == "FETCH_HEAD" {
++				g.head = "2222222"
++			} else {
++				g.head = last
++			}
++			return gitremote.CmdResult{}, os.WriteFile(filepath.Join(dir, "source.txt"), []byte(g.head), 0600)
++		case "rev-parse":
++			for _, flag := range args {
++				if flag == "--short=7" && g.failReadback && g.head == "2222222" {
++					return gitremote.CmdResult{ExitCode: 1}, errors.New("fixture revision lookup failed")
++				}
++			}
++			return gitremote.CmdResult{Stdout: g.head + "\n"}, nil
++		}
++	}
++	return gitremote.CmdResult{}, nil
++}
++
++const audit8URL = "https://code.example.test:8443/team/project.git"
++
++func audit8Env(t *testing.T) (*Runtime, *audit8Transport) {
++	t.Helper()
++	rt, err := NewRuntime(session.NewPaths(t.TempDir()), testProtector{})
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(rt.Shutdown)
++	g := &audit8Transport{}
++	rt.GitManager.SetTestHooks(g, nil, nil, nil, nil)
++	_, err = rt.GitService.SaveGitConfig(session.GitConfig{MaxRepoSizeMiB: 100, Hosts: []session.GitHostConfig{{Host: "code.example.test", Platform: "custom", AuthMode: "anonymous"}}})
++	if err != nil {
++		t.Fatal(err)
++	}
++	return rt, g
++}
++func TestAudit8SyncRevisionReadback(t *testing.T) {
++	for _, fail := range []bool{false, true} {
++		t.Run(fmt.Sprintf("lookupFailure=%t", fail), func(t *testing.T) {
++			rt, g := audit8Env(t)
++			if _, err := rt.GitService.OpenRemoteRepo(audit8URL, "main"); err != nil {
++				t.Fatal(err)
++			}
++			g.failReadback = fail
++			_, syncErr := rt.GitService.SyncCurrentRemoteRepo()
++			ws, meta := rt.currentRemoteState()
++			if ws == nil {
++				if !fail || syncErr == nil {
++					t.Fatal("unexpected disconnect")
++				}
++				return
++			}
++			b, err := os.ReadFile(filepath.Join(ws.RootPath(), "source.txt"))
++			if err != nil {
++				t.Fatal(err)
++			}
++			t.Logf("reportedSuccess=%t reportedCommit=%s mountedRevision=%s", syncErr == nil, meta.CommitSHA, b)
++			if !fail && (syncErr != nil || string(b) != "2222222") {
++				t.Fatal("normal sync control failed")
++			}
++			if meta.CommitSHA != string(b) || (fail && syncErr == nil && string(b) != "2222222") {
++				t.Error("active workspace does not identify its checkout after revision readback")
++			}
++		})
++	}
++}
++func TestAudit8ExistingRemoteHistory(t *testing.T) {
++	rt, _ := audit8Env(t)
++	p := rt.Paths
++	oldKey := gitremote.ComputeRepoKey("code.example.test", "team/project", "main")
++	dir := filepath.Join(p.ReposDir, oldKey)
++	if err := os.MkdirAll(dir, 0700); err != nil {
++		t.Fatal(err)
++	}
++	old := gitremote.CachedRepoMeta{RepoKey: oldKey, Host: "code.example.test", RepoSlug: "team/project", Branch: "main", CleanURL: audit8URL, Platform: "custom", GroundingKind: workspace.GroundingGitCustom, CommitSHA: "1111111", CachePath: dir}
++	side, err := json.Marshal(old)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if err = os.WriteFile(filepath.Join(p.ReposDir, oldKey+".meta.json"), side, 0600); err != nil {
++		t.Fatal(err)
++	}
++	oldHash := workspace.ComputeRemoteWorkspaceHash(old.Host, old.RepoSlug, old.Branch)
++	if _, err = rt.ChatService.CreateSession(oldHash, session.ModeReview); err != nil {
++		t.Fatal(err)
++	}
++	if _, err = rt.HandoffStore.Create(handoff.CreateRequest{WorkspaceRoot: dir, WorkspaceHash: oldHash, IsRemote: true, Slug: "old-notes", Title: "Notes", Content: "original notes"}); err != nil {
++		t.Fatal(err)
++	}
++	mounted, err := rt.GitService.OpenRemoteRepo(audit8URL, "main")
++	if err != nil {
++		t.Fatal(err)
++	}
++	past, err := rt.ChatService.ListSessions(oldHash)
++	if err != nil {
++		t.Fatal(err)
++	}
++	backups, err := rt.HandoffStore.ListForTarget(dir, oldHash, true)
++	if err != nil {
++		t.Fatal(err)
++	}
++	visible, err := rt.ChatService.ListSessions("")
++	if err != nil {
++		t.Fatal(err)
++	}
++	docs, err := rt.HandoffService.ListHandoffDocs("")
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Logf("sameEndpoint=%t sameHash=%t oldSessions=%d oldDocs=%d visibleSessions=%d visibleDocs=%d", strings.EqualFold(mounted.Grounding.TargetPath, audit8URL), oldHash == mounted.WorkspaceHash, len(past), len(backups), len(visible), len(docs))
++	if len(visible) != 1 || len(docs) != 1 {
++		t.Error("identifiable earlier data unavailable when reopening the same remote")
++	}
++}
+diff --git a/audit8-fixture/skill-ui.cjs b/audit8-fixture/skill-ui.cjs
+new file mode 100644
+--- /dev/null
++++ b/audit8-fixture/skill-ui.cjs
+@@ -0,0 +1,22 @@
++const fs=require('node:fs'),path=require('node:path'),cp=require('node:child_process'),net=require('node:net');
++const {chromium}=require(process.env.CM_AUDIT_PLAYWRIGHT || 'playwright-core');
++(async()=>{const d=process.argv[2], local=path.join(d,'local'), roaming=path.join(d,'roaming'),state=path.join(local,'CodeMentor'),out={};for(const p of [state,roaming])fs.mkdirSync(p,{recursive:true});
++const marker='sample-owner-47';
++const make=(name,extra)=>['---','name: '+name,'description: Recorded workflow','metadata: {team: docs}',...(extra?['x-workflow-owner: '+marker]:[]),'---','','Original body'].join('\n');
++const seed=path.join(state,'skills','audit-existing','SKILL.md');fs.mkdirSync(path.dirname(seed),{recursive:true});fs.writeFileSync(seed,make('audit-existing',true));
++const socket=net.createServer();await new Promise(r=>socket.listen(0,'127.0.0.1',r));const port=socket.address().port;await new Promise(r=>socket.close(r));const url='http://127.0.0.1:'+port;const sleep=ms=>new Promise(r=>setTimeout(r,ms));let app,b;
++try{
++app=cp.spawn(path.join(d,'audit-server.exe'),[],{cwd:d,windowsHide:true,env:{...process.env,LOCALAPPDATA:local,APPDATA:roaming,WAILS_SERVER_HOST:'127.0.0.1',WAILS_SERVER_PORT:String(port)},stdio:'ignore'});
++let ready=false;for(let i=0;i<70;i++){try{if((await fetch(url)).ok){ready=true;break}}catch{}await sleep(150)}if(!ready)throw Error('local app unavailable');
++b=await chromium.launch({channel:'msedge',headless:true});const p=await b.newPage({viewport:{width:404,height:641}});p.setDefaultTimeout(5000);await p.goto(url);await p.getByRole('button',{name:'설정 열기'}).click();await p.getByRole('tab',{name:'스킬',exact:true}).click();const modal=p.getByRole('dialog',{name:'AI 스킬 만들기 및 편집'});
++const rawTab=modal.getByRole('button',{name:'SKILL.md 원문',exact:true}), form=modal.getByRole('button',{name:'구조 편집',exact:true}), editor=modal.locator('.body-ta'),save=modal.getByRole('button',{name:'저장',exact:true});
++for(const extra of [false,true]){const name=extra?'audit-custom':'audit-standard';await p.getByRole('button',{name:/AI로 스킬 만들기/}).click();await rawTab.click();await editor.fill(make(name,extra));await form.click();
++ if(!extra)await rawTab.click();await editor.waitFor();const before=await editor.inputValue();
++ const indicator=extra&&await modal.getByText(/손실 방지/).count()>0;
++ await save.click();await modal.waitFor({state:'hidden'});const disk=fs.readFileSync(path.join(state,'skills',name,'SKILL.md'),'utf8');
++ out[name]={wasOnRawAtSave:true,rawContainsExpected:before.includes(extra?marker:'team'),blockedFormWarning:indicator,diskRetainsExpected:disk.includes(extra?marker:'team'),bodySaved:disk.includes('Original body')};}
++const card=p.locator('.sec-card').filter({has:p.getByText('audit-existing',{exact:true})});await card.getByRole('button',{name:'편집',exact:true}).click();await modal.waitFor();const beforeDisk=fs.readFileSync(seed,'utf8');
++if(!await editor.isVisible())await rawTab.click();await editor.waitFor();const reopened=await editor.inputValue();await editor.fill(reopened.replace('Original body','Revised body'));await save.click();await modal.waitFor({state:'hidden'});const after=fs.readFileSync(seed,'utf8');
++out.existing={before:beforeDisk.includes(marker),reopened:reopened.includes(marker),after:after.includes(marker),bodyEditSaved:after.includes('Revised body')};console.log(JSON.stringify(out));if(!out['audit-standard'].diskRetainsExpected||!out['audit-custom'].diskRetainsExpected||!out.existing.after)throw Error('field not preserved')
++}finally{fs.writeFileSync(path.join(d,'audit8-browser.json'),JSON.stringify(out,null,2)+'\n');if(b)await b.close();if(app)app.kill()}
++})().catch(e=>{console.error(e.message);process.exitCode=1});

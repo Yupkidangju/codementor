@@ -34,6 +34,36 @@ type ToolReadRecord struct {
 	DurationMs int64  `json:"durationMs"`
 }
 
+// SearchSourceItem records one cited web search/extract source returned by an engine.
+type SearchSourceItem struct {
+	Title   string `json:"title"`
+	URL     string `json:"url"`
+	Snippet string `json:"snippet,omitempty"`
+}
+
+// SearchReadRecord captures a single web_search or web_extract call made during an advisor turn.
+type SearchReadRecord struct {
+	ToolName      string             `json:"toolName"` // "web_search" | "web_extract"
+	EngineID      string             `json:"engineId"`
+	FallbackFrom  string             `json:"fallbackFrom,omitempty"`
+	QueryOrURL    string             `json:"queryOrUrl"`
+	ResultCount   int                `json:"resultCount"`
+	Sources       []SearchSourceItem `json:"sources,omitempty"`
+	BytesReturned int                `json:"bytesReturned"`
+	DurationMs    int64              `json:"durationMs"`
+	ErrorCode     string             `json:"errorCode,omitempty"`
+}
+
+// SkillReadRecord captures a single read_skill or read_skill_resource call made during an advisor turn.
+type SkillReadRecord struct {
+	ToolName   string `json:"toolName"` // "read_skill" | "read_skill_resource"
+	SkillName  string `json:"skillName"`
+	RelPath    string `json:"relPath,omitempty"`
+	BytesRead  int    `json:"bytesRead"`
+	DurationMs int64  `json:"durationMs"`
+	ErrorCode  string `json:"errorCode,omitempty"`
+}
+
 // RemoteFileRef tracks a file uploaded via Gemini Files API along with its content digest and local TTL guard.
 type RemoteFileRef struct {
 	LocalRelPath  string          `json:"localRelPath"`
@@ -67,6 +97,21 @@ type HandoffActionRecord struct {
 	Title    string `json:"title"`
 }
 
+// SkillDraftRecord persists a proposed SKILL.md draft card attached to an assistant turn (DBG-F018).
+type SkillDraftRecord struct {
+	Name             string            `json:"name"`
+	Description      string            `json:"description"`
+	License          string            `json:"license,omitempty"`
+	Compatibility    string            `json:"compatibility,omitempty"`
+	Metadata         map[string]string `json:"metadata,omitempty"`
+	AllowedTools     []string          `json:"allowedTools,omitempty"`
+	Body             string            `json:"body"`
+	Resources        map[string]string `json:"resources,omitempty"`
+	RawMarkdown      string            `json:"rawMarkdown"`
+	Valid            bool              `json:"valid"`
+	ValidationErrors []string          `json:"validationErrors,omitempty"`
+}
+
 // ChatMessage represents a single user or advisor message in a session.
 type ChatMessage struct {
 	MessageID         string                `json:"messageId"`
@@ -82,6 +127,9 @@ type ChatMessage struct {
 	ThoughtContent    string                `json:"thoughtContent,omitempty"`
 	Attachments       []AttachmentInput     `json:"attachments,omitempty"`
 	ToolReads         []ToolReadRecord      `json:"toolReads,omitempty"`
+	SearchReads       []SearchReadRecord    `json:"searchReads,omitempty"`
+	SkillReads        []SkillReadRecord     `json:"skillReads,omitempty"`
+	SkillDrafts       []SkillDraftRecord    `json:"skillDrafts,omitempty"`
 	HandoffActions    []HandoffActionRecord `json:"handoffActions,omitempty"`
 	Usage             *TokenUsage           `json:"usage,omitempty"`
 	CreatedAt         string                `json:"createdAt"`
@@ -247,4 +295,118 @@ func (s *SessionStore) sessionFilePath(workspaceHash, sessionID string) (string,
 		return "", ErrInvalidSessionID
 	}
 	return filepath.Join(s.paths.SessionsDir, workspaceHash, sessionID+".json"), nil
+}
+
+// Count returns the number of valid persisted chat sessions for workspaceHash.
+func (s *SessionStore) Count(workspaceHash string) int {
+	if !safeIDRegex.MatchString(workspaceHash) {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	dir := filepath.Join(s.paths.SessionsDir, workspaceHash)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0
+	}
+	count := 0
+	for _, entry := range entries {
+		if entry.IsDir() || filepath.Ext(entry.Name()) != ".json" {
+			continue
+		}
+		raw, rerr := os.ReadFile(filepath.Join(dir, entry.Name()))
+		if rerr != nil {
+			continue
+		}
+		var sess ChatSession
+		if json.Unmarshal(raw, &sess) != nil {
+			continue
+		}
+		count++
+	}
+	return count
+}
+
+// ListWorkspaceHashes returns all valid session directory hashes currently stored under SessionsDir.
+func (s *SessionStore) ListWorkspaceHashes() ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	entries, err := os.ReadDir(s.paths.SessionsDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read sessions root: %w", err)
+	}
+	var out []string
+	for _, entry := range entries {
+		if !entry.IsDir() || !safeIDRegex.MatchString(entry.Name()) {
+			continue
+		}
+		out = append(out, entry.Name())
+	}
+	return out, nil
+}
+
+// MigrateWorkspace safely moves sessions from oldHash to newHash without duplicating or overwriting existing files (IMP-F016).
+func (s *SessionStore) MigrateWorkspace(oldHash, newHash string) (int, error) {
+	if !safeIDRegex.MatchString(oldHash) || !safeIDRegex.MatchString(newHash) {
+		return 0, ErrInvalidSessionID
+	}
+	if oldHash == newHash {
+		return 0, nil
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	oldDir := filepath.Join(s.paths.SessionsDir, oldHash)
+	entries, err := os.ReadDir(oldDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("read legacy sessions dir: %w", err)
+	}
+
+	newDir := filepath.Join(s.paths.SessionsDir, newHash)
+	moved := 0
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || filepath.Ext(name) != ".json" {
+			continue
+		}
+		oldPath := filepath.Join(oldDir, name)
+		newPath := filepath.Join(newDir, name)
+		// Never overwrite or duplicate an existing session in newDir.
+		if _, serr := os.Stat(newPath); serr == nil {
+			continue
+		}
+		raw, rerr := os.ReadFile(oldPath)
+		if rerr != nil {
+			return moved, fmt.Errorf("read legacy session %s: %w", name, rerr)
+		}
+		var sess ChatSession
+		if jerr := json.Unmarshal(raw, &sess); jerr != nil {
+			// Leave corrupt/unknown JSON untouched instead of deleting user files.
+			continue
+		}
+		sess.WorkspaceHash = newHash
+		data, merr := json.MarshalIndent(sess, "", "  ")
+		if merr != nil {
+			return moved, fmt.Errorf("marshal migrated session %s: %w", name, merr)
+		}
+		if werr := AtomicWriteFile(newPath, data, 0o600); werr != nil {
+			return moved, fmt.Errorf("write migrated session %s: %w", name, werr)
+		}
+		if rerr := os.Remove(oldPath); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+			_ = os.Remove(newPath)
+			return moved, fmt.Errorf("remove migrated legacy session %s: %w", name, rerr)
+		}
+		moved++
+	}
+	_ = os.Remove(oldDir) // Succeeds only when oldDir is completely empty.
+	return moved, nil
 }

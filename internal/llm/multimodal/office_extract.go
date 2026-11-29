@@ -20,6 +20,8 @@ const (
 	MaxOfficeEntries           = 500              // max ZIP entries
 	MaxXlsxSheets              = 20               // max sheets extracted per workbook
 	MaxXlsxRowsPerSheet        = 2000             // max rows extracted per sheet
+	MaxXlsxColsPerRow          = 256              // max columns extracted per row
+	maxExcelColIndex           = 16384            // Excel XFD column limit (1-based)
 )
 
 var (
@@ -304,7 +306,7 @@ func ExtractXlsx(data []byte) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		rows, truncatedRows, err := parseWorksheetRows(rawSheet, sharedStrings)
+		rows, truncatedRows, truncatedCols, err := parseWorksheetRows(rawSheet, sharedStrings)
 		if err != nil {
 			return "", err
 		}
@@ -319,6 +321,9 @@ func ExtractXlsx(data []byte) (string, error) {
 		cw.Flush()
 		if truncatedRows {
 			fmt.Fprintf(&out, "# [truncated after %d rows]\n", MaxXlsxRowsPerSheet)
+		}
+		if truncatedCols {
+			fmt.Fprintf(&out, "# [truncated after %d columns]\n", MaxXlsxColsPerRow)
 		}
 		out.WriteString("```\n")
 	}
@@ -456,10 +461,11 @@ func parseSharedStrings(raw []byte) ([]string, error) {
 	return out, nil
 }
 
-func parseWorksheetRows(raw []byte, shared []string) ([][]string, bool, error) {
+func parseWorksheetRows(raw []byte, shared []string) ([][]string, bool, bool, error) {
 	dec := xml.NewDecoder(bytes.NewReader(raw))
 	var rows [][]string
-	truncated := false
+	truncatedRows := false
+	truncatedCols := false
 
 	var inRow bool
 	var curRow []string
@@ -475,7 +481,7 @@ func parseWorksheetRows(raw []byte, shared []string) ([][]string, bool, error) {
 			break
 		}
 		if err != nil {
-			return nil, false, fmt.Errorf("%w: worksheet: %v", ErrInvalidOOXML, err)
+			return nil, false, false, fmt.Errorf("%w: worksheet: %v", ErrInvalidOOXML, err)
 		}
 
 		switch el := tok.(type) {
@@ -483,8 +489,8 @@ func parseWorksheetRows(raw []byte, shared []string) ([][]string, bool, error) {
 			switch el.Name.Local {
 			case "row":
 				if len(rows) >= MaxXlsxRowsPerSheet {
-					truncated = true
-					return rows, truncated, nil
+					truncatedRows = true
+					return rows, truncatedRows, truncatedCols, nil
 				}
 				inRow = true
 				curRow = curRow[:0]
@@ -499,7 +505,11 @@ func parseWorksheetRows(raw []byte, shared []string) ([][]string, bool, error) {
 						case "t":
 							cellType = a.Value
 						case "r":
-							if idx := parseColumnIndex(a.Value); idx >= 0 {
+							idx, perr := parseColumnIndex(a.Value)
+							if perr != nil {
+								return nil, false, false, perr
+							}
+							if idx >= 0 {
 								cellCol = idx
 							}
 						}
@@ -509,7 +519,7 @@ func parseWorksheetRows(raw []byte, shared []string) ([][]string, bool, error) {
 				if inCell {
 					var s string
 					if err := dec.DecodeElement(&s, &el); err != nil {
-						return nil, false, err
+						return nil, false, false, err
 					}
 					cellVal = s
 				}
@@ -517,7 +527,7 @@ func parseWorksheetRows(raw []byte, shared []string) ([][]string, bool, error) {
 				if inCell && cellType == "inlineStr" {
 					var s string
 					if err := dec.DecodeElement(&s, &el); err != nil {
-						return nil, false, err
+						return nil, false, false, err
 					}
 					cellVal += s
 				}
@@ -526,6 +536,11 @@ func parseWorksheetRows(raw []byte, shared []string) ([][]string, bool, error) {
 			switch el.Name.Local {
 			case "c":
 				if inCell {
+					if cellCol >= MaxXlsxColsPerRow {
+						truncatedCols = true
+						inCell = false
+						continue
+					}
 					resolved := cellVal
 					if cellType == "s" {
 						if idx, err := strconv.Atoi(strings.TrimSpace(cellVal)); err == nil && idx >= 0 && idx < len(shared) {
@@ -549,26 +564,32 @@ func parseWorksheetRows(raw []byte, shared []string) ([][]string, bool, error) {
 		}
 	}
 
-	return rows, truncated, nil
+	return rows, truncatedRows, truncatedCols, nil
 }
 
-func parseColumnIndex(cellRef string) int {
+func parseColumnIndex(cellRef string) (int, error) {
 	col := 0
-	found := false
+	letters := 0
 	for i := 0; i < len(cellRef); i++ {
 		ch := cellRef[i]
 		if ch >= 'a' && ch <= 'z' {
 			ch = ch - 'a' + 'A'
 		}
 		if ch >= 'A' && ch <= 'Z' {
-			found = true
+			letters++
+			if letters > 3 {
+				return -1, fmt.Errorf("%w: XLSX column reference %q exceeds Excel maximum XFD", ErrArchiveLimit, cellRef)
+			}
 			col = col*26 + int(ch-'A'+1)
+			if col > maxExcelColIndex {
+				return -1, fmt.Errorf("%w: XLSX column reference %q exceeds Excel maximum XFD", ErrArchiveLimit, cellRef)
+			}
 		} else {
 			break
 		}
 	}
-	if !found {
-		return -1
+	if letters == 0 {
+		return -1, nil
 	}
-	return col - 1
+	return col - 1, nil
 }

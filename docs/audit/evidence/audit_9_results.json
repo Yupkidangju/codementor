@@ -1,0 +1,78 @@
+{
+  "version": "0.6.0",
+  "head": "94c955eb5ec39ab518089d40eb59d1a9fb1eb4bf",
+  "releaseSHA256": "CBDAFD94CC69A7E0FB03C31DFB27ECF788380A19D00119D60EF1353E37C2C401",
+  "matchingSourceAndConfigFiles": 121,
+  "verifiedHistoricalDigests": 26,
+  "browserSurface": "Wails server,production + headless Microsoft Edge, loopback provider and synthetic app data",
+  "audit7Browser": {
+    "audit-direct": {
+      "modeSwitch": false,
+      "beforeMetadata": true,
+      "afterSwitchMetadata": true,
+      "onDiskMetadata": true,
+      "bodyIntact": true,
+      "closedAfterSave": true
+    },
+    "audit-block": {
+      "modeSwitch": true,
+      "beforeMetadata": true,
+      "afterSwitchMetadata": true,
+      "onDiskMetadata": true,
+      "bodyIntact": true,
+      "closedAfterSave": true
+    },
+    "audit-flow": {
+      "modeSwitch": true,
+      "beforeMetadata": true,
+      "afterSwitchMetadata": true,
+      "onDiskMetadata": true,
+      "bodyIntact": true,
+      "closedAfterSave": true
+    },
+    "skillOnly": {
+      "remainingInput": "",
+      "enabled": true,
+      "calls": 1,
+      "skillTools": [
+        "read_skill",
+        "read_skill_resource",
+        "propose_skill_draft"
+      ]
+    },
+    "overflow": {
+      "344": false,
+      "404": false
+    }
+  },
+  "audit8Browser": {
+    "audit-standard": {
+      "wasOnRawAtSave": true,
+      "rawContainsExpected": true,
+      "blockedFormWarning": false,
+      "diskRetainsExpected": true,
+      "bodySaved": true
+    },
+    "audit-custom": {
+      "wasOnRawAtSave": true,
+      "rawContainsExpected": true,
+      "blockedFormWarning": true,
+      "diskRetainsExpected": true,
+      "bodySaved": true
+    },
+    "existing": {
+      "before": true,
+      "reopened": true,
+      "after": true,
+      "bodyEditSaved": true
+    }
+  },
+  "newChecks": [
+    "audit9_recovery_test.go:117: disconnectedAfterSync=false reopened=true displayed=1111111 mounted=1111111",
+    "audit9_recovery_test.go:117: disconnectedAfterSync=true reopened=true displayed=1111111 mounted=2222222",
+    "audit9_recovery_test.go:171: openSuccess=true mounted=true currentSession/Doc=1/1 oldSession/Doc=0/0",
+    "audit9_recovery_test.go:184: retry currentSession/Doc=1/1 oldSession/Doc=0/0",
+    "audit9_recovery_test.go:171: openSuccess=true mounted=true currentSession/Doc=1/0 oldSession/Doc=0/1",
+    "audit9_recovery_test.go:184: retry currentSession/Doc=1/1 oldSession/Doc=0/0"
+  ]
+}

@@ -6,7 +6,7 @@
 import * as session$0 from "../session/models.js";
 
 /**
- * SecretStatus is the non-secret summary safe to expose to the WebView UI.
+ * SecretStatus is the non-secret LLM provider summary safe to expose to the WebView UI.
  * Spec: §11.2, §17 (WebView Secret-Free Boundary).
  */
 export interface SecretStatus {
@@ -14,5 +14,16 @@ export interface SecretStatus {
     "configured": boolean;
     "maskedHint": string;
     "baseURL": string;
+    "updatedAt": string;
+}
+
+/**
+ * SlotStatus is the generic non-secret status summary for any v2 namespaced vault slot
+ * (`llm:<provider>`, `search:<engine>`, `git:pat:<host>`, `git:ssh_passphrase:<host>`).
+ */
+export interface SlotStatus {
+    "slot": string;
+    "configured": boolean;
+    "maskedHint": string;
     "updatedAt": string;
 }

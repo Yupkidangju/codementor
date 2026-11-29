@@ -128,3 +128,23 @@ func TestAnthropicAndOpenAIDiscovery(t *testing.T) {
 		t.Fatalf("expected ErrInsecureEndpoint for gemini HTTP, got %v", err)
 	}
 }
+
+func TestAnthropicCapabilitiesExplicitFalseRespected(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"data":[{"id":"claude-text-only","display_name":"Text Only","capabilities":{"context_window":100000,"max_tokens":4096,"vision":false,"pdf":false,"tool_use":false,"thinking":false}}],"has_more":false}`))
+	}))
+	defer srv.Close()
+
+	vault := newTestVault(t)
+	models, err := Discover(context.Background(), session.ProviderAnthropic, srv.URL, vault, srv.Client())
+	if err != nil {
+		t.Fatalf("Discover anthropic: %v", err)
+	}
+	if len(models) != 1 {
+		t.Fatalf("expected 1 model, got %d", len(models))
+	}
+	m := models[0]
+	if m.SupportsVision || m.SupportsPDF || m.SupportsTools || m.SupportsReasoning {
+		t.Fatalf("expected explicit false capabilities to override defaults, got %+v", m)
+	}
+}

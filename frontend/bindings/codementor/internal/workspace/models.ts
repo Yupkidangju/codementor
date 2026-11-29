@@ -28,11 +28,15 @@ export interface GroundingContext {
     "displayLabel": string;
     "targetPath": string;
     "gitBranch"?: string;
+    "remoteHost"?: string;
+    "remoteRepoSlug"?: string;
+    "commitSha"?: string;
+    "syncedAt"?: string;
     "ruleFiles"?: WorkspaceRuleFile[] | null;
 }
 
 /**
- * GroundingKind identifies the active grounding source (extensible for future Git/remote sources).
+ * GroundingKind identifies the active grounding source (local filesystem or passive Git mirror).
  */
 export enum GroundingKind {
     /**
@@ -41,7 +45,24 @@ export enum GroundingKind {
     $zero = "",
 
     GroundingLocalFS = "local_fs",
+    GroundingGitHub = "git_github",
+    GroundingGitLab = "git_gitlab",
+    GroundingGitCustom = "git_custom",
 };
+
+/**
+ * LegacyMigrationWarning reports a partial automatic/explicit migration of pre-v0.6.0
+ * remote chat sessions or handoff documents so callers and UI can show remaining counts and retry steps (IMP-F016).
+ */
+export interface LegacyMigrationWarning {
+    "legacyHash": string;
+    "migratedSessions": number;
+    "migratedHandoffs": number;
+    "remainingSessions": number;
+    "remainingHandoffs": number;
+    "message": string;
+    "retryHint": string;
+}
 
 /**
  * WorkspaceRuleFile describes a detected workspace instruction file (AGENTS.md / CLAUDE.md).
@@ -67,4 +88,5 @@ export interface WorkspaceSummary {
     "handoffDir": string;
     "handoffCount": number;
     "grounding": GroundingContext;
+    "legacyMigrationWarning"?: LegacyMigrationWarning | null;
 }

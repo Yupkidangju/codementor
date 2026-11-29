@@ -3,6 +3,7 @@ package app
 import (
 	"codementor/internal/handoff"
 	"codementor/internal/session"
+	"codementor/internal/skills"
 	"codementor/internal/workspace"
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
@@ -12,12 +13,17 @@ const (
 	EventChatDelta        = "codementor:chat:delta"
 	EventChatThoughtDelta = "codementor:chat:thought_delta"
 	EventChatToolRead     = "codementor:chat:tool_read"
+	EventChatSearchRead   = "codementor:chat:search_read"
+	EventChatSkillRead    = "codementor:chat:skill_read"
+	EventChatSkillDraft   = "codementor:chat:skill_draft"
 	EventHandoffAction    = "codementor:chat:handoff_action"
 	EventChatDone         = "codementor:chat:done"
 	EventChatError        = "codementor:chat:error"
 	EventMediaStatus      = "codementor:media:status"
 	EventWorkspaceUpdated = "codementor:workspace:updated"
 	EventHandoffUpdated   = "codementor:handoff:updated"
+	EventSkillsUpdated    = "codementor:skills:updated"
+	EventGitProgress      = "codementor:git:progress"
 )
 
 type ChatStateEvent struct {
@@ -46,6 +52,27 @@ type ToolReadEvent struct {
 	RunID     string                 `json:"runId"`
 	MessageID string                 `json:"messageId"`
 	Record    session.ToolReadRecord `json:"record"`
+}
+
+type SearchReadEvent struct {
+	SessionID string                   `json:"sessionId"`
+	RunID     string                   `json:"runId"`
+	MessageID string                   `json:"messageId"`
+	Record    session.SearchReadRecord `json:"record"`
+}
+
+type SkillReadEvent struct {
+	SessionID string                  `json:"sessionId"`
+	RunID     string                  `json:"runId"`
+	MessageID string                  `json:"messageId"`
+	Record    session.SkillReadRecord `json:"record"`
+}
+
+type SkillDraftEvent struct {
+	SessionID string            `json:"sessionId"`
+	RunID     string            `json:"runId"`
+	MessageID string            `json:"messageId"`
+	Draft     skills.SkillDraft `json:"draft"`
 }
 
 type HandoffActionEvent struct {
@@ -91,15 +118,32 @@ type HandoffUpdatedEvent struct {
 	Docs          []handoff.HandoffDocMeta `json:"docs"`
 }
 
+type SkillsUpdatedEvent struct {
+	Skills             []skills.SkillMeta `json:"skills"`
+	CatalogBytes       int                `json:"catalogBytes"`
+	ExceedsRecommended bool               `json:"exceedsRecommended"`
+}
+
+type GitProgressEvent struct {
+	Stage   string `json:"stage"`
+	Message string `json:"message"`
+	Percent int    `json:"percent"`
+}
+
 func init() {
 	application.RegisterEvent[ChatStateEvent](EventChatState)
 	application.RegisterEvent[ChatDeltaEvent](EventChatDelta)
 	application.RegisterEvent[ChatThoughtDeltaEvent](EventChatThoughtDelta)
 	application.RegisterEvent[ToolReadEvent](EventChatToolRead)
+	application.RegisterEvent[SearchReadEvent](EventChatSearchRead)
+	application.RegisterEvent[SkillReadEvent](EventChatSkillRead)
+	application.RegisterEvent[SkillDraftEvent](EventChatSkillDraft)
 	application.RegisterEvent[HandoffActionEvent](EventHandoffAction)
 	application.RegisterEvent[ChatDoneEvent](EventChatDone)
 	application.RegisterEvent[ChatErrorEvent](EventChatError)
 	application.RegisterEvent[MediaStatusEvent](EventMediaStatus)
 	application.RegisterEvent[WorkspaceUpdatedEvent](EventWorkspaceUpdated)
 	application.RegisterEvent[HandoffUpdatedEvent](EventHandoffUpdated)
+	application.RegisterEvent[SkillsUpdatedEvent](EventSkillsUpdated)
+	application.RegisterEvent[GitProgressEvent](EventGitProgress)
 }

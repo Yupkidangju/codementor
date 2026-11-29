@@ -1,13 +1,13 @@
 # CodeMentor Build & Scaffolding Guide (`BUILD_GUIDE.md`)
 
-**문서 버전:** `0.2.0`  
+**문서 버전:** `0.6.0`  
 **타깃 플랫폼:** Windows 10 / 11 (`windows/amd64`, `windows/arm64`)
 
 ---
 
 ## 1. 사전 요구사항 (Prerequisites)
 
-2026-11-28 로컬 환경 점검 결과 및 필수 도구 목록:
+2026-11-29 로컬 환경 점검 결과 및 필수 도구 목록:
 
 | 도구 | 최소 요구 버전 | 현재 로컬 상태 | 설치 / 확인 방법 |
 | --- | --- | --- | --- |
@@ -15,6 +15,8 @@
 | **Node.js & npm** | `Node 20+` | `v24.22.1` (충족) | `node -v` |
 | **Edge WebView2 Runtime** | Evergreen Runtime | Windows 11 기본 내장 | `wails3 doctor`로 확인 |
 | **Wails v3 CLI (`wails3`)** | `v3.0.0+` | `v3.1.0` 설치됨 | `go install github.com/wailsapp/wails/v3/cmd/wails3@latest` |
+| **Git for Windows (`git.exe` / `ssh-keyscan.exe`)** | `2.40+` (원격 레포 사용 시) | 시스템 PATH 또는 `C:\Program Files\Git\` | `git --version` (미설치 시에도 로컬 폴더 분석·검색·스킬은 정상 동작) |
+| **GitHub/GitLab CLI (`gh`/`glab`, 선택)** | 최신 권장 | 선택 사항 | `gh auth status` / `glab auth status` (미설치 시 Vault PAT·SSH 키 분기) |
 | **MinGW-w64 `gcc` (`-Race`용 선택)** | GCC UCRT x86_64 | WinLibs `15.3.0` (`C:\LocalDev\tools\mingw64\bin`) | 일반 빌드(`CGO_ENABLED=0`)에는 불필요; `-Race` 사용 시 필요 |
 
 ### `wails3` 설치 및 PATH 검증 (PowerShell)
@@ -71,8 +73,9 @@ if ($tempRoot -eq "D:\go\_codementor_scaffold_tmp") {
 | 개발용/빌드 바이너리 | `D:\go\CodeMentor\bin\CodeMentor.exe` | 프론트엔드가 `go:embed`된 단일 실행 파일 |
 | 자동 생성 TS 바인딩 | `D:\go\CodeMentor\frontend\bindings\` | `wails3 generate bindings` 산출물 |
 | 프론트엔드 정적 번들 | `D:\go\CodeMentor\frontend\dist\` | `vite build` 산출물 (`main.go`에서 임베드) |
-| 앱 로컬 영속 데이터 | `%LOCALAPPDATA%\CodeMentor\` | `vault.bin`, `config.json`, `model_cache.json`, `handoff_registry.json`, `sessions/`, `logs/` |
-| Hand-off 출력 경로 | `<선택폴더>\_codementor_handoff\YYYY-MM-DD_<slug>.md` | 첫 문서 생성 시 지연 생성 |
+| 앱 로컬 영속 데이터 | `%LOCALAPPDATA%\CodeMentor\` | `vault.bin` (v2), `config.json`, `model_cache.json`, `prompt_profiles.json`, `handoff_registry.json`, `known_hosts`, `sessions/`, `logs/`, `skills/`, `repos/`, `remote_handoffs/` |
+| Hand-off 출력 경로 (로컬) | `<선택폴더>\_codementor_handoff\YYYY-MM-DD_<slug>.md` | 첫 문서 생성 시 지연 생성 |
+| Hand-off 출력 경로 (원격) | `%LOCALAPPDATA%\CodeMentor\remote_handoffs\<wsHash>\` | 원격 레포 클론 캐시와 분리 보관 |
 
 ---
 
@@ -85,8 +88,10 @@ package main
 import (
 	"embed"
 	"log"
+	"os"
 
 	"codementor/internal/app"
+	"codementor/internal/gitremote"
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
@@ -94,6 +99,10 @@ import (
 var assets embed.FS
 
 func main() {
+	if os.Getenv("CODEMENTOR_ASKPASS_MODE") == "1" {
+		os.Exit(gitremote.RunAskPassClient(os.Args[1:]))
+	}
+
 	runtimeDeps, err := app.Bootstrap()
 	if err != nil {
 		log.Fatalf("bootstrap failed: %v", err)
@@ -101,10 +110,13 @@ func main() {
 
 	wailsApp := application.New(application.Options{
 		Name:        "CodeMentor",
-		Description: "Read-Only Local Workspace AI Advisor",
+		Description: "Read-Only Local & Remote Workspace AI Advisor",
 		Services: []application.Service{
 			application.NewService(runtimeDeps.WorkspaceService),
 			application.NewService(runtimeDeps.ConfigSecretService),
+			application.NewService(runtimeDeps.SearchService),
+			application.NewService(runtimeDeps.SkillService),
+			application.NewService(runtimeDeps.GitService),
 			application.NewService(runtimeDeps.ChatService),
 			application.NewService(runtimeDeps.HandoffService),
 			application.NewService(runtimeDeps.WindowService),
@@ -118,15 +130,17 @@ func main() {
 	})
 
 	mainWin := wailsApp.Window.NewWithOptions(application.WebviewWindowOptions{
-		Title:     "CodeMentor",
-		Width:     420,
-		Height:    680,
-		MinWidth:  360,
-		MinHeight: 540,
-		AlwaysOnTop: runtimeDeps.InitialAlwaysOnTop(),
-		URL:       "/",
+		Title:            "CodeMentor",
+		Width:            420,
+		Height:           680,
+		MinWidth:         360,
+		MinHeight:        540,
+		AlwaysOnTop:      runtimeDeps.InitialAlwaysOnTop(),
+		EnableFileDrop:   false,
+		BackgroundColour: application.NewRGB(246, 247, 248),
+		URL:              "/",
 	})
-	runtimeDeps.AttachWindow(wailsApp, mainWin)
+	runtimeDeps.AttachApp(wailsApp, mainWin)
 
 	if err := wailsApp.Run(); err != nil {
 		log.Fatal(err)
@@ -141,46 +155,44 @@ version: '3'
 info:
   companyName: "CodeMentor"
   productName: "CodeMentor"
-  version: "0.2.0"
+  productIdentifier: "dev.codementor.app"
+  description: "Read-Only Local Workspace AI Advisor"
   copyright: "(c) 2026, CodeMentor"
-  comments: "Read-Only Local Workspace AI Advisor"
+  comments: "Read-Only Local & Remote Workspace AI Advisor"
+  version: "0.6.0"
 ```
 
 ```yaml
-# Taskfile.yml (핵심 태스크)
+# Taskfile.yml (핵심 변수 및 태스크)
 version: '3'
+vars:
+  APP_NAME: "CodeMentor"
+  BIN_DIR: "bin"
+  PACKAGE_MANAGER: '{{.PACKAGE_MANAGER | default "npm"}}'
+  VITE_PORT: '{{.WAILS_VITE_PORT | default 9245}}'
 tasks:
-  generate:bindings:
-    cmds:
-      - wails3 generate bindings -ts -d frontend/bindings
-  frontend:build:
-    dir: frontend
-    cmds:
-      - npm install
-      - npm run check
-      - npm run build
   build:
-    deps: [generate:bindings, frontend:build]
     cmds:
-      - go build -ldflags="-s -w -H windowsgui" -o bin/CodeMentor.exe .
-  test:
+      - task: "{{.GOOS}}:build"
+  dev:
     cmds:
-      - go vet ./...
-      - go test -race ./internal/...
-      - go test ./...
+      - wails3 dev -config ./build/config.yml -port {{.VITE_PORT}}
 ```
 
-### 4.3 `frontend/package.json` 필수 스크립트
+### 4.3 `frontend/package.json` 필수 스크립트 (Vite 기본 포트 `9245`)
 ```json
 {
   "name": "frontend",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.6.0",
   "type": "module",
   "scripts": {
-    "dev": "vite --port 5173 --strictPort",
-    "build": "vite build",
-    "check": "svelte-check --tsconfig ./tsconfig.json"
+    "dev": "vite",
+    "build:dev": "vite build --minify false --mode development",
+    "build": "vite build --mode production",
+    "preview": "vite preview",
+    "check": "svelte-check --tsconfig ./tsconfig.json",
+    "test": "node --experimental-strip-types ./scripts/test-markdown.mjs"
   }
 }
 ```
@@ -190,6 +202,9 @@ tasks:
 import { Events } from "@wailsio/runtime";
 import * as WorkspaceService from "../../bindings/codementor/internal/app/workspaceservice";
 import * as ConfigSecretService from "../../bindings/codementor/internal/app/configsecretservice";
+import * as SearchService from "../../bindings/codementor/internal/app/searchservice";
+import * as SkillService from "../../bindings/codementor/internal/app/skillservice";
+import * as GitService from "../../bindings/codementor/internal/app/gitservice";
 import * as ChatService from "../../bindings/codementor/internal/app/chatservice";
 import * as HandoffService from "../../bindings/codementor/internal/app/handoffservice";
 import * as WindowService from "../../bindings/codementor/internal/app/windowservice";
@@ -197,16 +212,24 @@ import * as WindowService from "../../bindings/codementor/internal/app/windowser
 export const bridge = {
   workspace: WorkspaceService,
   config: ConfigSecretService,
+  search: SearchService,
+  skill: SkillService,
+  git: GitService,
   chat: ChatService,
   handoff: HandoffService,
   window: WindowService,
 };
 
-// Go 백엔드가 발행하는 스트리밍·상태 이벤트 구독
+// Go 백엔드가 발행하는 스트리밍·상태 이벤트 구독 (총 15개 이벤트 채널)
 export function subscribeChatEvents(handlers: {
   onState: (payload: unknown) => void;
   onDelta: (payload: unknown) => void;
+  onThoughtDelta: (payload: unknown) => void;
   onToolRead: (payload: unknown) => void;
+  onSearchRead: (payload: unknown) => void;
+  onSkillRead: (payload: unknown) => void;
+  onSkillDraft: (payload: unknown) => void;
+  onHandoffAction: (payload: unknown) => void;
   onDone: (payload: unknown) => void;
   onError: (payload: unknown) => void;
   onMediaStatus: (payload: unknown) => void;
@@ -214,13 +237,19 @@ export function subscribeChatEvents(handlers: {
   const unsubs = [
     Events.On("codementor:chat:state", (ev) => handlers.onState(ev.data)),
     Events.On("codementor:chat:delta", (ev) => handlers.onDelta(ev.data)),
+    Events.On("codementor:chat:thought_delta", (ev) => handlers.onThoughtDelta(ev.data)),
     Events.On("codementor:chat:tool_read", (ev) => handlers.onToolRead(ev.data)),
+    Events.On("codementor:chat:search_read", (ev) => handlers.onSearchRead(ev.data)),
+    Events.On("codementor:chat:skill_read", (ev) => handlers.onSkillRead(ev.data)),
+    Events.On("codementor:chat:skill_draft", (ev) => handlers.onSkillDraft(ev.data)),
+    Events.On("codementor:chat:handoff_action", (ev) => handlers.onHandoffAction(ev.data)),
     Events.On("codementor:chat:done", (ev) => handlers.onDone(ev.data)),
     Events.On("codementor:chat:error", (ev) => handlers.onError(ev.data)),
     Events.On("codementor:media:status", (ev) => handlers.onMediaStatus(ev.data)),
   ];
   return () => unsubs.forEach((off) => off());
 }
+// 별도 앱 이벤트: codementor:workspace:updated, codementor:handoff:updated, codementor:skills:updated, codementor:git:progress
 ```
 
 ### 4.5 API 키 보안 옵션 코드 예시 (`internal/secret/dpapi_windows.go` & `internal/llm/http_client.go`)
@@ -290,10 +319,10 @@ npm run build
 
 # 2. 루트 복귀 후 Wails 바인딩 생성 및 Go 테스트
 Set-Location D:\go\CodeMentor
-wails3 generate bindings -ts -d frontend/bindings
+wails3 generate bindings -clean=true -ts -i
 go vet ./...
-go test -race ./internal/...
-go test ./...
+go test -race -count=1 ./internal/...
+go test -count=1 ./...
 
 # 3. 개발 모드 실행 (핫 리로드 창 기동 확인)
 wails3 dev

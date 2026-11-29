@@ -15,15 +15,31 @@
     type PromptProfile,
     type SessionSummary,
   } from '../bindings/codementor/internal/session/models.js';
-  import type { FileEntry, WorkspaceSummary } from '../bindings/codementor/internal/workspace/models.js';
+  import type {
+    FileEntry,
+    LegacyMigrationWarning,
+    WorkspaceSummary,
+  } from '../bindings/codementor/internal/workspace/models.js';
+  import { GroundingKind } from '../bindings/codementor/internal/workspace/models.js';
   import type { HandoffDocMeta } from '../bindings/codementor/internal/handoff/models.js';
-  import type { SecretStatus } from '../bindings/codementor/internal/secret/models.js';
+  import type { SearchCapabilities } from '../bindings/codementor/internal/search/models.js';
+  import type { SecretStatus, SlotStatus } from '../bindings/codementor/internal/secret/models.js';
+  import type { SkillDraft, SkillMeta } from '../bindings/codementor/internal/skills/models.js';
   import type { BudgetCheckResult } from '../bindings/codementor/internal/llm/multimodal/models.js';
   import type {
+    GitProgressEvent,
     HandoffDraft,
     MediaStatusEvent,
   } from '../bindings/codementor/internal/app/index.js';
-  import { bridge, extractErrorMessage, subscribeEvents, type DrawerID } from './lib/bridge.js';
+  import {
+    bridge,
+    extractErrorMessage,
+    isPartialLegacyMigrationError,
+    parseSSHHostKeyPrompt,
+    subscribeEvents,
+    type DrawerID,
+    type SSHHostKeyPrompt,
+  } from './lib/bridge.js';
   import { estimateTextTokens, resolveClientBudget } from './lib/tokens.js';
   import type { VisualZoomPayload } from './lib/richRender.js';
   import HeaderBar from './components/HeaderBar.svelte';
@@ -34,7 +50,9 @@
   import FilesDrawer from './components/FilesDrawer.svelte';
   import HandoffDrawer from './components/HandoffDrawer.svelte';
   import SessionsDrawer from './components/SessionsDrawer.svelte';
-  import SettingsDrawer from './components/SettingsDrawer.svelte';
+  import SettingsDrawer, { type SettingsTab } from './components/SettingsDrawer.svelte';
+  import SkillAuthorModal from './components/SkillAuthorModal.svelte';
+  import RemoteRepoModal from './components/RemoteRepoModal.svelte';
   import VisualZoomModal from './components/VisualZoomModal.svelte';
 
   const defaultConfig: AppConfig = {
@@ -57,12 +75,37 @@
       enableGeminiNativeOffice: false,
       autoDeleteRemoteOnSessionClose: false,
     },
+    search: {
+      activeEngine: '',
+      autoFallback: false,
+      fallbackOrder: ['exa', 'tavily', 'serper', 'firecrawl', 'brave'],
+      maxResults: 5,
+    },
+    skills: {
+      enabledIds: [],
+    },
+    git: {
+      customGitPath: '',
+      maxRepoSizeMiB: 500,
+      hosts: [
+        { host: 'github.com', platform: 'github', authMode: 'auto', sshKeyPath: '' },
+        { host: 'gitlab.com', platform: 'gitlab', authMode: 'auto', sshKeyPath: '' },
+      ],
+    },
+    lastWorkspace: '',
     recentWorkspaces: [],
+    recentRemoteRepos: [],
   };
 
   let config = $state<AppConfig>(defaultConfig);
   let modelCache = $state<ModelCache>({});
   let secretStatuses = $state<SecretStatus[]>([]);
+  let searchCaps = $state<SearchCapabilities[]>([]);
+  let searchStatuses = $state<SlotStatus[]>([]);
+  let skills = $state<SkillMeta[]>([]);
+  let skillsCatalogBytes = $state(0);
+  let skillsExceedsRecommended = $state(false);
+  let skillDraftsByMsg = $state<Record<string, SkillDraft[]>>({});
   let vaultCorruptError = $state('');
   let alwaysOnTop = $state(false);
 
@@ -79,15 +122,37 @@
   let turnPromptProfileId = $state<string>('builtin_default');
 
   let activeDrawer = $state<DrawerID>('none');
+  let settingsInitialTab = $state<SettingsTab>('model');
+  let skillAuthorOpen = $state(false);
+  let skillAuthorDraft = $state<SkillDraft | null>(null);
+  let skillAuthorEditingExisting = $state(false);
+  let skillAuthorBusy = $state(false);
+  let remoteModalOpen = $state(false);
+  let remoteModalInitUrl = $state('');
+  let remoteModalInitBranch = $state('');
+  let remoteModalInitSsh = $state<SSHHostKeyPrompt | null>(null);
+  let remoteModalBusy = $state(false);
+  let settingsBusy = $state(false);
+  let gitProgress = $state<GitProgressEvent | null>(null);
+  let gitSyncing = $state(false);
   let handoffDraft = $state<HandoffDraft | null>(null);
   let handoffOpenDocId = $state('');
   let zoomVisual = $state<VisualZoomPayload | null>(null);
+
+  let isRemoteWorkspace = $derived(
+    workspace !== null &&
+      workspace.grounding?.kind !== undefined &&
+      workspace.grounding.kind !== GroundingKind.GroundingLocalFS &&
+      workspace.grounding.kind !== GroundingKind.$zero
+  );
 
   let runState = $state<ChatRunState>(ChatRunState.RunStateIdle);
   let runDetail = $state('');
   let mediaStatus = $state<MediaStatusEvent | null>(null);
   let streamingMessage = $state<ChatMessage | null>(null);
   let errorBanner = $state('');
+  let legacyMigrationWarning = $state<LegacyMigrationWarning | null>(null);
+  let legacyMigrationBusy = $state(false);
 
   let attachedPaths = $state<string[]>([]);
   let plannedAttachments = $state<AttachmentInput[]>([]);
@@ -105,7 +170,31 @@
   let serverBudget = $state<BudgetCheckResult | null>(null);
   let budgetReqSeq = 0;
   let previewReqSeq = 0;
+  let workspaceOpSeq = 0;
+  let inManualWorkspaceTransition = false;
+  let lastManualSync: { hash: string; at: number } | null = null;
   let budgetRefreshTick = $state(0);
+
+  function clearWorkspaceUIState() {
+    workspace = null;
+    legacyMigrationWarning = null;
+    legacyMigrationBusy = false;
+    fileTree = [];
+    handoffDocs = [];
+    sessions = [];
+    activeSession = null;
+    streamingMessage = null;
+    skillDraftsByMsg = {};
+    attachedPaths = [];
+    plannedAttachments = [];
+    previewAttachmentError = '';
+    serverBudget = null;
+    handoffDraft = null;
+    handoffOpenDocId = '';
+    if (activeDrawer === 'files' || activeDrawer === 'handoff' || activeDrawer === 'sessions') {
+      activeDrawer = 'none';
+    }
+  }
 
   let activeSpec = $derived(
     config.activeModelKey && config.modelProfiles
@@ -193,6 +282,11 @@
     const profId = turnPromptProfileId || config.activePromptProfileId || 'builtin_default';
     const profilesRef = promptProfiles;
     const autoRules = config.autoLoadWorkspaceRules;
+    const activeSearchEngine = config.search?.activeEngine ?? '';
+    const enabledSkillsKey = skills
+      .filter((s) => s.enabled && s.valid)
+      .map((s) => s.name)
+      .join(',');
     const profilesMap = config.modelProfiles;
     const attachList = [...attachedPaths];
     const refreshTick = budgetRefreshTick;
@@ -206,6 +300,8 @@
     void pinnedCaptured;
     void profilesRef;
     void autoRules;
+    void activeSearchEngine;
+    void enabledSkillsKey;
     void profilesMap;
     void refreshTick;
     if (busyNow) return;
@@ -321,6 +417,30 @@
           toolReads: [...(base.toolReads ?? []), ev.record],
         };
       },
+      onSearchRead: (ev) => {
+        if (activeSession && ev.sessionId !== activeSession.sessionId) return;
+        const base = ensureStreamingMessage(ev.messageId);
+        streamingMessage = {
+          ...base,
+          searchReads: [...(base.searchReads ?? []), ev.record],
+        };
+      },
+      onSkillRead: (ev) => {
+        if (activeSession && ev.sessionId !== activeSession.sessionId) return;
+        const base = ensureStreamingMessage(ev.messageId);
+        streamingMessage = {
+          ...base,
+          skillReads: [...(base.skillReads ?? []), ev.record],
+        };
+      },
+      onSkillDraft: (ev) => {
+        if (activeSession && ev.sessionId !== activeSession.sessionId) return;
+        const prev = skillDraftsByMsg[ev.messageId] ?? [];
+        skillDraftsByMsg = {
+          ...skillDraftsByMsg,
+          [ev.messageId]: [...prev, ev.draft],
+        };
+      },
       onHandoffAction: (ev) => {
         if (activeSession && ev.sessionId !== activeSession.sessionId) return;
         const base = ensureStreamingMessage(ev.messageId);
@@ -370,7 +490,24 @@
         mediaStatus = ev;
       },
       onWorkspaceUpdated: async (ev) => {
+        if (inManualWorkspaceTransition) {
+          if (!workspace || workspace.workspaceHash === ev.summary.workspaceHash) {
+            workspace = ev.summary;
+            legacyMigrationWarning = ev.summary.legacyMigrationWarning ?? null;
+          }
+          return;
+        }
+        if (
+          lastManualSync &&
+          lastManualSync.hash === ev.summary.workspaceHash &&
+          Date.now() - lastManualSync.at < 500
+        ) {
+          workspace = ev.summary;
+          legacyMigrationWarning = ev.summary.legacyMigrationWarning ?? null;
+          return;
+        }
         workspace = ev.summary;
+        legacyMigrationWarning = ev.summary.legacyMigrationWarning ?? null;
         await refreshWorkspaceSideData(ev.summary.workspaceHash);
       },
       onHandoffUpdated: (ev) => {
@@ -378,11 +515,35 @@
           handoffDocs = ev.docs ?? [];
         }
       },
+      onSkillsUpdated: (ev) => {
+        applySkillsSnapshot(ev.skills ?? [], ev.catalogBytes, ev.exceedsRecommended);
+      },
+      onGitProgress: (ev) => {
+        gitProgress = ev;
+      },
     });
 
     const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape' && !zoomVisual && activeDrawer !== 'none') {
-        activeDrawer = 'none';
+      if (ev.key === 'Escape') {
+        if (zoomVisual) return;
+        if (remoteModalOpen) {
+          if (!remoteModalBusy) {
+            remoteModalOpen = false;
+          }
+          return;
+        }
+        if (skillAuthorOpen) {
+          if (!skillAuthorBusy) {
+            skillAuthorOpen = false;
+          }
+          return;
+        }
+        if (activeDrawer !== 'none') {
+          if (activeDrawer === 'settings' && settingsBusy) {
+            return;
+          }
+          activeDrawer = 'none';
+        }
       }
     };
     const onFocus = () => {
@@ -402,24 +563,58 @@
   });
 
   async function bootstrapState() {
+    inManualWorkspaceTransition = true;
+    const opSeq = ++workspaceOpSeq;
     try {
-      const [cfg, cache, winState, profiles] = await Promise.all([
-        bridge.config.GetConfig(),
+      const [restored, cache, winState, profiles, sCaps, skillList] = await Promise.all([
+        bridge.workspace.RestoreLastWorkspace(),
         bridge.config.GetModelCache(),
         bridge.window.GetWindowState(),
         bridge.config.ListPromptProfiles(),
+        bridge.search.GetSearchCapabilities(),
+        bridge.skills.ListSkills(),
       ]);
+      const cfg = await bridge.config.GetConfig();
+      if (opSeq !== workspaceOpSeq) return;
       config = cfg;
       modelCache = cache ?? {};
       alwaysOnTop = winState.alwaysOnTop;
       promptProfiles = profiles ?? [];
+      searchCaps = sCaps ?? [];
+      applySkillsSnapshot(skillList ?? []);
       syncTurnControlsFromConfig(cfg);
+
+      if (restored.connected && restored.summary) {
+        lastManualSync = { hash: restored.summary.workspaceHash, at: Date.now() };
+        await applyOpenedWorkspace(restored.summary, opSeq);
+      } else {
+        clearWorkspaceUIState();
+        if (restored.clearedReason) {
+          errorBanner = restored.clearedReason;
+        }
+      }
     } catch (err) {
+      try {
+        const cfg = await bridge.config.GetConfig();
+        config = cfg;
+        syncTurnControlsFromConfig(cfg);
+      } catch {
+        // Keep defaultConfig if GetConfig itself failed.
+      }
       errorBanner = extractErrorMessage(err);
+    } finally {
+      if (opSeq === workspaceOpSeq) {
+        inManualWorkspaceTransition = false;
+      }
     }
 
     try {
-      secretStatuses = (await bridge.config.GetSecretStatuses()) ?? [];
+      const [lStatuses, sStatuses] = await Promise.all([
+        bridge.config.GetSecretStatuses(),
+        bridge.search.GetSearchStatuses(),
+      ]);
+      secretStatuses = lStatuses ?? [];
+      searchStatuses = sStatuses ?? [];
       vaultCorruptError = '';
     } catch (err) {
       const msg = extractErrorMessage(err);
@@ -431,18 +626,49 @@
     }
   }
 
-  async function refreshWorkspaceSideData(wsHash: string) {
-    try {
-      const [tree, docs, sessList] = await Promise.all([
-        bridge.workspace.GetWorkspaceTree(6),
-        bridge.handoff.ListHandoffDocs(wsHash),
-        bridge.chat.ListSessions(wsHash),
-      ]);
-      fileTree = tree ?? [];
-      handoffDocs = docs ?? [];
-      sessions = sessList ?? [];
-    } catch (err) {
-      errorBanner = extractErrorMessage(err);
+  async function refreshWorkspaceSideData(wsHash: string, opSeq?: number) {
+    const [treeRes, docsRes, sessRes] = await Promise.allSettled([
+      bridge.workspace.GetWorkspaceTree(6),
+      bridge.handoff.ListHandoffDocs(wsHash),
+      bridge.chat.ListSessions(wsHash),
+    ]);
+    if (
+      (opSeq !== undefined && opSeq !== workspaceOpSeq) ||
+      !workspace ||
+      workspace.workspaceHash !== wsHash
+    ) {
+      return;
+    }
+
+    const errs: string[] = [];
+    if (treeRes.status === 'fulfilled') {
+      fileTree = treeRes.value ?? [];
+    } else {
+      errs.push(extractErrorMessage(treeRes.reason));
+      try {
+        const cur = await bridge.workspace.GetCurrentWorkspace();
+        if (!cur) {
+          clearWorkspaceUIState();
+          config = await bridge.config.GetConfig();
+          errorBanner = errs[0];
+          return;
+        }
+      } catch {
+        // Preserve error message below.
+      }
+    }
+    if (docsRes.status === 'fulfilled') {
+      handoffDocs = docsRes.value ?? [];
+    } else {
+      errs.push(extractErrorMessage(docsRes.reason));
+    }
+    if (sessRes.status === 'fulfilled') {
+      sessions = sessRes.value ?? [];
+    } else {
+      errs.push(extractErrorMessage(sessRes.reason));
+    }
+    if (errs.length > 0) {
+      errorBanner = errs[0];
     }
   }
 
@@ -462,13 +688,21 @@
   async function selectWorkspace() {
     if (isBusy) return;
     errorBanner = '';
+    inManualWorkspaceTransition = true;
+    const opSeq = ++workspaceOpSeq;
     try {
       const sum = await bridge.workspace.SelectWorkspace();
-      await applyOpenedWorkspace(sum);
+      if (opSeq !== workspaceOpSeq) return;
+      lastManualSync = { hash: sum.workspaceHash, at: Date.now() };
+      await applyOpenedWorkspace(sum, opSeq);
     } catch (err) {
       const msg = extractErrorMessage(err);
       if (!msg.includes('취소')) {
         errorBanner = msg;
+      }
+    } finally {
+      if (opSeq === workspaceOpSeq) {
+        inManualWorkspaceTransition = false;
       }
     }
   }
@@ -476,31 +710,260 @@
   async function openRecentWorkspace(path: string) {
     if (isBusy) return;
     errorBanner = '';
+    inManualWorkspaceTransition = true;
+    const opSeq = ++workspaceOpSeq;
     try {
       const sum = await bridge.workspace.OpenWorkspace(path);
-      await applyOpenedWorkspace(sum);
+      if (opSeq !== workspaceOpSeq) return;
+      lastManualSync = { hash: sum.workspaceHash, at: Date.now() };
+      await applyOpenedWorkspace(sum, opSeq);
     } catch (err) {
       errorBanner = extractErrorMessage(err);
+      try {
+        config = await bridge.config.GetConfig();
+      } catch {
+        // Ignore secondary config refresh failure.
+      }
+    } finally {
+      if (opSeq === workspaceOpSeq) {
+        inManualWorkspaceTransition = false;
+      }
     }
   }
 
-  async function applyOpenedWorkspace(sum: WorkspaceSummary) {
+  async function closeWorkspace() {
+    if (!workspace || isBusy) return;
+    errorBanner = '';
+    inManualWorkspaceTransition = true;
+    const opSeq = ++workspaceOpSeq;
+    try {
+      await bridge.workspace.CloseWorkspace();
+      if (opSeq !== workspaceOpSeq) return;
+      clearWorkspaceUIState();
+      config = await bridge.config.GetConfig();
+    } catch (err) {
+      errorBanner = extractErrorMessage(err);
+    } finally {
+      if (opSeq === workspaceOpSeq) {
+        inManualWorkspaceTransition = false;
+      }
+    }
+  }
+
+  async function handleRemoteOpened(sum: WorkspaceSummary) {
+    errorBanner = '';
+    gitProgress = null;
+    inManualWorkspaceTransition = true;
+    const opSeq = ++workspaceOpSeq;
+    try {
+      lastManualSync = { hash: sum.workspaceHash, at: Date.now() };
+      await applyOpenedWorkspace(sum, opSeq);
+    } catch (err) {
+      errorBanner = extractErrorMessage(err);
+    } finally {
+      if (opSeq === workspaceOpSeq) {
+        inManualWorkspaceTransition = false;
+      }
+    }
+  }
+
+  function openRemoteModalFresh() {
+    gitProgress = null;
+    remoteModalInitUrl = '';
+    remoteModalInitBranch = '';
+    remoteModalInitSsh = null;
+    remoteModalOpen = true;
+  }
+
+  async function openRecentRemote(url: string, branch: string) {
+    if (isBusy || gitSyncing) return;
+    errorBanner = '';
+    gitSyncing = true;
+    inManualWorkspaceTransition = true;
+    const opSeq = ++workspaceOpSeq;
+    try {
+      const sum = await bridge.git.OpenRemoteRepo(url, branch);
+      if (opSeq !== workspaceOpSeq) return;
+      lastManualSync = { hash: sum.workspaceHash, at: Date.now() };
+      await applyOpenedWorkspace(sum, opSeq);
+    } catch (err) {
+      const msg = extractErrorMessage(err);
+      const parsedPrompt = parseSSHHostKeyPrompt(msg);
+      if (parsedPrompt) {
+        remoteModalInitUrl = url;
+        remoteModalInitBranch = branch;
+        remoteModalInitSsh = parsedPrompt;
+        remoteModalOpen = true;
+      } else if (isPartialLegacyMigrationError(msg)) {
+        try {
+          const cur = await bridge.workspace.GetCurrentWorkspace();
+          if (cur && opSeq === workspaceOpSeq) {
+            lastManualSync = { hash: cur.workspaceHash, at: Date.now() };
+            await applyOpenedWorkspace(cur, opSeq);
+          } else {
+            errorBanner = msg;
+          }
+        } catch {
+          errorBanner = msg;
+        }
+      } else {
+        errorBanner = msg;
+      }
+    } finally {
+      gitSyncing = false;
+      if (opSeq === workspaceOpSeq) {
+        inManualWorkspaceTransition = false;
+      }
+    }
+  }
+
+  async function syncCurrentRemoteRepo() {
+    if (!workspace || isBusy || gitSyncing) return;
+    errorBanner = '';
+    gitSyncing = true;
+    inManualWorkspaceTransition = true;
+    const opSeq = ++workspaceOpSeq;
+    try {
+      const sum = await bridge.git.SyncCurrentRemoteRepo();
+      if (opSeq !== workspaceOpSeq) return;
+      lastManualSync = { hash: sum.workspaceHash, at: Date.now() };
+      workspace = sum;
+      legacyMigrationWarning = sum.legacyMigrationWarning ?? null;
+      await refreshWorkspaceSideData(sum.workspaceHash, opSeq);
+      budgetRefreshTick += 1;
+      if (attachedPaths.length > 0) {
+        await refreshPreviewMeta(attachedPaths);
+      }
+    } catch (err) {
+      errorBanner = extractErrorMessage(err);
+      void handleWorkspaceMaybeDisconnected();
+    } finally {
+      gitSyncing = false;
+      if (opSeq === workspaceOpSeq) {
+        inManualWorkspaceTransition = false;
+      }
+    }
+  }
+
+  async function switchRemoteBranch(branch: string) {
+    if (!workspace || isBusy || gitSyncing) return;
+    errorBanner = '';
+    gitSyncing = true;
+    inManualWorkspaceTransition = true;
+    const opSeq = ++workspaceOpSeq;
+    try {
+      const sum = await bridge.git.SwitchRemoteBranch(branch);
+      if (opSeq !== workspaceOpSeq) return;
+      lastManualSync = { hash: sum.workspaceHash, at: Date.now() };
+      await applyOpenedWorkspace(sum, opSeq);
+    } catch (err) {
+      const msg = extractErrorMessage(err);
+      if (isPartialLegacyMigrationError(msg)) {
+        try {
+          const cur = await bridge.workspace.GetCurrentWorkspace();
+          if (cur && opSeq === workspaceOpSeq) {
+            lastManualSync = { hash: cur.workspaceHash, at: Date.now() };
+            await applyOpenedWorkspace(cur, opSeq);
+          } else {
+            errorBanner = msg;
+          }
+        } catch {
+          errorBanner = msg;
+        }
+      } else {
+        errorBanner = msg;
+        void handleWorkspaceMaybeDisconnected();
+      }
+    } finally {
+      gitSyncing = false;
+      if (opSeq === workspaceOpSeq) {
+        inManualWorkspaceTransition = false;
+      }
+    }
+  }
+
+  async function retryLegacyMigration() {
+    const warn = legacyMigrationWarning;
+    if (!warn || !workspace || isBusy || gitSyncing || legacyMigrationBusy) return;
+    legacyMigrationBusy = true;
+    errorBanner = '';
+    try {
+      const sum = await bridge.git.AdoptLegacyRemoteHistory(warn.legacyHash);
+      workspace = sum;
+      legacyMigrationWarning = sum.legacyMigrationWarning ?? null;
+      await refreshWorkspaceSideData(sum.workspaceHash);
+    } catch (err) {
+      const msg = extractErrorMessage(err);
+      if (isPartialLegacyMigrationError(msg)) {
+        try {
+          const cur = await bridge.workspace.GetCurrentWorkspace();
+          if (cur) {
+            workspace = cur;
+            legacyMigrationWarning = cur.legacyMigrationWarning ?? null;
+            await refreshWorkspaceSideData(cur.workspaceHash);
+            return;
+          }
+        } catch {
+          // Fall back to showing error banner if workspace read fails.
+        }
+      }
+      errorBanner = msg;
+    } finally {
+      legacyMigrationBusy = false;
+    }
+  }
+
+  async function handleWorkspaceMaybeDisconnected() {
+    try {
+      const cur = await bridge.workspace.GetCurrentWorkspace();
+      if (!cur) {
+        clearWorkspaceUIState();
+      }
+      config = await bridge.config.GetConfig();
+    } catch {
+      // Non-fatal sync error
+    }
+  }
+
+  async function applyOpenedWorkspace(sum: WorkspaceSummary, opSeq?: number) {
     workspace = sum;
+    legacyMigrationWarning = sum.legacyMigrationWarning ?? null;
     attachedPaths = [];
     plannedAttachments = [];
     previewAttachmentError = '';
     serverBudget = null;
     activeSession = null;
     streamingMessage = null;
-    config = await bridge.config.GetConfig();
-    await refreshWorkspaceSideData(sum.workspaceHash);
-    if (sessions.length > 0) {
-      activeSession = await bridge.chat.LoadSession(sum.workspaceHash, sessions[0].sessionId);
-      syncTurnControlsFromSession(activeSession, config);
+    skillDraftsByMsg = {};
+    handoffDraft = null;
+    handoffOpenDocId = '';
+    const cfg = await bridge.config.GetConfig();
+    if (opSeq !== undefined && opSeq !== workspaceOpSeq) return;
+    config = cfg;
+    await refreshWorkspaceSideData(sum.workspaceHash, opSeq);
+    if (opSeq !== undefined && opSeq !== workspaceOpSeq) return;
+    if (!workspace || workspace.workspaceHash !== sum.workspaceHash) return;
+
+    let loadedSession: ChatSession | null = null;
+    for (const sessMeta of sessions) {
+      try {
+        const candidate = await bridge.chat.LoadSession(sum.workspaceHash, sessMeta.sessionId);
+        if (opSeq !== undefined && opSeq !== workspaceOpSeq) return;
+        loadedSession = candidate;
+        break;
+      } catch {
+        // Try next available session before falling back to CreateSession.
+      }
+    }
+    if (loadedSession) {
+      activeSession = loadedSession;
+      syncTurnControlsFromSession(loadedSession, config);
     } else {
-      activeSession = await bridge.chat.CreateSession(sum.workspaceHash, AdvisorModeID.ModeReview);
+      const created = await bridge.chat.CreateSession(sum.workspaceHash, AdvisorModeID.ModeReview);
+      if (opSeq !== undefined && opSeq !== workspaceOpSeq) return;
+      activeSession = created;
       sessions = (await bridge.chat.ListSessions(sum.workspaceHash)) ?? [];
-      syncTurnControlsFromSession(activeSession, config);
+      syncTurnControlsFromSession(created, config);
     }
   }
 
@@ -588,13 +1051,74 @@
   }
 
   function toggleDrawer(drawer: DrawerID) {
+    if (drawer === 'settings' && activeDrawer !== 'settings') {
+      settingsInitialTab = 'model';
+    }
     activeDrawer = activeDrawer === drawer ? 'none' : drawer;
+  }
+
+  function openSettingsTab(tab: SettingsTab) {
+    settingsInitialTab = tab;
+    activeDrawer = 'settings';
+  }
+
+  function applySkillsSnapshot(list: SkillMeta[], bytes?: number, exceeds?: boolean) {
+    skills = list ?? [];
+    const enabled = skills.filter((s) => s.enabled && s.valid);
+    skillsExceedsRecommended = exceeds !== undefined ? exceeds : enabled.length > 20;
+    if (bytes !== undefined) {
+      skillsCatalogBytes = bytes;
+    } else if (enabled.length === 0) {
+      skillsCatalogBytes = 0;
+    } else {
+      const header =
+        '필요 시 read_skill(name)으로 지침을 읽고, 참조 파일은 read_skill_resource(name, rel_path)로 조회하라(scripts/ 실행 불가):\n';
+      const raw =
+        header +
+        enabled.map((s) => `- ${s.name}: ${(s.description || '').replace(/\s+/g, ' ').trim()}`).join('\n');
+      skillsCatalogBytes = Math.min(8192, new TextEncoder().encode(raw).length);
+    }
+    serverBudget = null;
+    budgetRefreshTick += 1;
+  }
+
+  async function toggleSkillGlobal(name: string, enabled: boolean) {
+    try {
+      const updated = await bridge.skills.SetSkillEnabled(name, enabled);
+      applySkillsSnapshot(updated ?? []);
+    } catch (err) {
+      errorBanner = extractErrorMessage(err);
+    }
+  }
+
+  function openSkillAuthor(draft: SkillDraft | null, editingExisting = false) {
+    skillAuthorDraft = draft;
+    skillAuthorEditingExisting = editingExisting;
+    skillAuthorOpen = true;
+  }
+
+  async function approveSkillDraftCard(draft: SkillDraft) {
+    await bridge.skills.SaveSkillDraft(draft, false, true);
+    const updated = await bridge.skills.ListSkills();
+    applySkillsSnapshot(updated ?? []);
+  }
+
+  async function draftSkillFromMessage(messageId: string) {
+    if (!activeSession) return;
+    errorBanner = '';
+    try {
+      const draft = await bridge.skills.DraftSkillFromMessage(activeSession.sessionId, messageId);
+      openSkillAuthor(draft, false);
+    } catch (err) {
+      errorBanner = extractErrorMessage(err);
+    }
   }
 
   async function createNewSession() {
     if (!workspace || isBusy) return;
     errorBanner = '';
     streamingMessage = null;
+    skillDraftsByMsg = {};
     try {
       const created = await bridge.chat.CreateSession(workspace.workspaceHash, AdvisorModeID.ModeReview);
       activeSession = created;
@@ -613,6 +1137,7 @@
     if (!workspace || isBusy) return;
     errorBanner = '';
     streamingMessage = null;
+    skillDraftsByMsg = {};
     try {
       const loaded = await bridge.chat.LoadSession(workspace.workspaceHash, sessionId);
       activeSession = loaded;
@@ -675,16 +1200,33 @@
   async function rescanWorkspace() {
     if (!workspace || isBusy) return;
     errorBanner = '';
+    inManualWorkspaceTransition = true;
+    const opSeq = ++workspaceOpSeq;
     try {
       const sum = await bridge.workspace.RescanWorkspace();
+      if (opSeq !== workspaceOpSeq) return;
+      lastManualSync = { hash: sum.workspaceHash, at: Date.now() };
       workspace = sum;
-      await refreshWorkspaceSideData(sum.workspaceHash);
+      await refreshWorkspaceSideData(sum.workspaceHash, opSeq);
       budgetRefreshTick += 1;
       if (attachedPaths.length > 0) {
         await refreshPreviewMeta(attachedPaths);
       }
     } catch (err) {
       errorBanner = extractErrorMessage(err);
+      try {
+        const cur = await bridge.workspace.GetCurrentWorkspace();
+        if (!cur) {
+          clearWorkspaceUIState();
+          config = await bridge.config.GetConfig();
+        }
+      } catch {
+        // Preserve original rescan error banner.
+      }
+    } finally {
+      if (opSeq === workspaceOpSeq) {
+        inManualWorkspaceTransition = false;
+      }
     }
   }
 
@@ -699,11 +1241,32 @@
     }
   }
 
-  async function sendMessage(prompt: string, allowHandoffWrite = false) {
+  async function selectSearchEngine(engineId: string) {
+    try {
+      const current = config.search ?? {
+        activeEngine: '',
+        autoFallback: false,
+        fallbackOrder: ['exa', 'tavily', 'serper', 'firecrawl', 'brave'],
+        maxResults: 5,
+      };
+      const updated = await bridge.search.SaveSearchConfig({
+        ...current,
+        activeEngine: engineId || '',
+      });
+      config = updated;
+      serverBudget = null;
+      budgetRefreshTick += 1;
+    } catch (err) {
+      errorBanner = extractErrorMessage(err);
+    }
+  }
+
+  async function sendMessage(prompt: string, allowHandoffWrite = false, explicitSkills: string[] = []) {
     if (!workspace || attachmentError.trim() !== '') return;
     errorBanner = '';
     streamingMessage = null;
     const attachList = [...attachedPaths];
+    const skillsList = [...explicitSkills];
     const effectiveProv = turnProvider || config.activeProvider;
     const effectiveModel = turnModelId || turnSpec?.id || '';
     const effectiveProfileId = turnPromptProfileId || config.activePromptProfileId || 'builtin_default';
@@ -719,6 +1282,10 @@
       }
 
       // Optimistically render user turn immediately in UI before stream deltas arrive.
+      const displayPrompt =
+        skillsList.length > 0 && prompt.trim() === ''
+          ? skillsList.map((n) => `/${n}`).join(' ')
+          : prompt;
       const optimisticUser: ChatMessage = {
         messageId: `local_${Date.now()}`,
         role: 'user',
@@ -727,7 +1294,7 @@
         reasoningLevel: turnReasoning,
         promptProfileId: effectiveProfileId,
         promptProfileName: activeProfileName(effectiveProfileId),
-        content: prompt,
+        content: displayPrompt,
         attachments: [...plannedAttachments],
         createdAt: new Date().toISOString(),
       };
@@ -756,11 +1323,22 @@
         allowHandoffWrite,
         prompt,
         attachPaths: attachList,
+        explicitSkills: skillsList,
       });
     } catch (err) {
       errorBanner = extractErrorMessage(err);
       runState = ChatRunState.RunStateError;
-      if (activeSession) {
+      try {
+        const cur = await bridge.workspace.GetCurrentWorkspace();
+        if (!cur) {
+          clearWorkspaceUIState();
+          config = await bridge.config.GetConfig();
+          return;
+        }
+      } catch {
+        // Preserve send error message.
+      }
+      if (activeSession && workspace) {
         await refreshSessionAndList(workspace.workspaceHash, activeSession.sessionId);
       }
     }
@@ -816,10 +1394,15 @@
 
   <WorkspaceStrip
     {workspace}
-    disabled={isBusy}
+    disabled={isBusy || gitSyncing}
+    syncing={gitSyncing}
     autoLoadWorkspaceRules={config.autoLoadWorkspaceRules}
     onSelectWorkspace={selectWorkspace}
-    onOpenSettings={() => (activeDrawer = 'settings')}
+    onOpenRemoteModal={openRemoteModalFresh}
+    onSyncRemoteRepo={syncCurrentRemoteRepo}
+    onSwitchRemoteBranch={switchRemoteBranch}
+    onCloseWorkspace={closeWorkspace}
+    onOpenSettings={() => openSettingsTab('general')}
   />
 
   <ChatControlTelemetryBar
@@ -836,6 +1419,9 @@
     pinnedWorkspaceRulesToks={activeSession?.pinnedWorkspaceRulesToks ?? 0}
     {promptProfiles}
     selectedPromptProfileId={turnPromptProfileId}
+    {searchCaps}
+    {searchStatuses}
+    {skills}
     disabled={isBusy}
     onSelectModel={(prov, mid) => {
       turnProvider = prov;
@@ -845,7 +1431,10 @@
     }}
     onSelectReasoning={(lvl) => (turnReasoning = lvl)}
     onSelectPromptProfile={selectPromptProfile}
-    onOpenSettings={() => (activeDrawer = 'settings')}
+    onSelectSearchEngine={selectSearchEngine}
+    onToggleSkill={toggleSkillGlobal}
+    onOpenSkillsSettings={() => openSettingsTab('skills')}
+    onOpenSettings={() => openSettingsTab('model')}
   />
 
   <MessageFeed
@@ -855,14 +1444,30 @@
     {runDetail}
     {mediaStatus}
     {errorBanner}
+    {vaultCorruptError}
+    {legacyMigrationWarning}
+    {legacyMigrationBusy}
     hasActiveModel={turnSpec !== null || turnModelId !== ''}
     hasWorkspace={workspace !== null}
     recentWorkspaces={config.recentWorkspaces ?? []}
+    recentRemoteRepos={config.recentRemoteRepos ?? []}
+    {searchCaps}
+    {searchStatuses}
+    {skillDraftsByMsg}
+    onSwitchSearchEngine={selectSearchEngine}
     onDismissError={() => (errorBanner = '')}
-    onOpenSettings={() => (activeDrawer = 'settings')}
+    onRetryLegacyMigration={retryLegacyMigration}
+    onDismissLegacyMigration={() => (legacyMigrationWarning = null)}
+    onOpenGitSettings={() => openSettingsTab('git')}
+    onOpenSettings={() => openSettingsTab('model')}
     onSelectWorkspace={selectWorkspace}
     onOpenRecentWorkspace={openRecentWorkspace}
+    onOpenRemoteModal={openRemoteModalFresh}
+    onOpenRecentRemote={openRecentRemote}
     onDraftHandoff={draftHandoff}
+    onDraftSkillFromMessage={draftSkillFromMessage}
+    onEditSkillDraft={(d) => openSkillAuthor(d, false)}
+    onApproveSkillDraft={approveSkillDraftCard}
     onOpenHandoffDoc={openHandoffDoc}
     onZoomVisual={(v) => (zoomVisual = v)}
   />
@@ -873,6 +1478,7 @@
     hasActiveModel={turnSpec !== null || turnModelId !== ''}
     {attachedPaths}
     {plannedAttachments}
+    enabledSkills={skills.filter((s) => s.enabled && s.valid)}
     budget={combinedBudget}
     {attachmentError}
     {activeRemoteCount}
@@ -897,6 +1503,8 @@
 
   <HandoffDrawer
     open={activeDrawer === 'handoff'}
+    workspaceHash={workspace?.workspaceHash ?? ''}
+    isRemote={isRemoteWorkspace}
     docs={handoffDocs}
     incomingDraft={handoffDraft}
     openDocId={handoffOpenDocId}
@@ -923,10 +1531,16 @@
 
   <SettingsDrawer
     open={activeDrawer === 'settings'}
+    initialTab={settingsInitialTab}
     {config}
     {modelCache}
     {secretStatuses}
+    {searchCaps}
+    {searchStatuses}
     {promptProfiles}
+    {skills}
+    {skillsCatalogBytes}
+    {skillsExceedsRecommended}
     {vaultCorruptError}
     onConfigUpdated={(cfg) => {
       const prevAutoRules = config.autoLoadWorkspaceRules;
@@ -951,8 +1565,55 @@
     onPromptProfilesUpdated={(list) => (promptProfiles = list)}
     onCacheUpdated={(cache) => (modelCache = cache)}
     onStatusesUpdated={(st) => (secretStatuses = st)}
+    onSearchStatusesUpdated={(st) => (searchStatuses = st)}
+    onSkillsUpdated={(list) => applySkillsSnapshot(list)}
+    onOpenSkillAuthor={(draft, editingExisting) => openSkillAuthor(draft, editingExisting)}
+    onWorkspaceDisconnected={handleWorkspaceMaybeDisconnected}
+    onBusyChange={(b) => (settingsBusy = b)}
     onVaultCleared={() => (vaultCorruptError = '')}
-    onClose={() => (activeDrawer = 'none')}
+    onClose={() => {
+      if (!settingsBusy) activeDrawer = 'none';
+    }}
+  />
+
+  <RemoteRepoModal
+    open={remoteModalOpen}
+    recentRemoteRepos={config.recentRemoteRepos ?? []}
+    {gitProgress}
+    initialUrl={remoteModalInitUrl}
+    initialBranch={remoteModalInitBranch}
+    initialSshPrompt={remoteModalInitSsh}
+    onOpened={handleRemoteOpened}
+    onOpenGitSettings={() => openSettingsTab('git')}
+    onBusyChange={(b) => (remoteModalBusy = b)}
+    onClose={() => {
+      if (!remoteModalBusy) {
+        remoteModalOpen = false;
+        remoteModalInitUrl = '';
+        remoteModalInitBranch = '';
+        remoteModalInitSsh = null;
+      }
+    }}
+  />
+
+  <SkillAuthorModal
+    open={skillAuthorOpen}
+    initialDraft={skillAuthorDraft}
+    editingExisting={skillAuthorEditingExisting}
+    hasWorkspace={workspace !== null}
+    hasActiveModel={turnSpec !== null || turnModelId !== ''}
+    onSaved={async () => {
+      try {
+        const list = await bridge.skills.ListSkills();
+        applySkillsSnapshot(list ?? []);
+      } catch {
+        // EventSkillsUpdated will sync state
+      }
+    }}
+    onBusyChange={(b) => (skillAuthorBusy = b)}
+    onClose={() => {
+      if (!skillAuthorBusy) skillAuthorOpen = false;
+    }}
   />
 
   <VisualZoomModal visual={zoomVisual} onClose={() => (zoomVisual = null)} />

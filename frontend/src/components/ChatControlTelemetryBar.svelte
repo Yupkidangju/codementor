@@ -8,7 +8,9 @@
     type PromptProfile,
     type TokenUsage,
   } from '../../bindings/codementor/internal/session/models.js';
-  import type { SecretStatus } from '../../bindings/codementor/internal/secret/models.js';
+  import type { SearchCapabilities } from '../../bindings/codementor/internal/search/models.js';
+  import type { SecretStatus, SlotStatus } from '../../bindings/codementor/internal/secret/models.js';
+  import type { SkillMeta } from '../../bindings/codementor/internal/skills/models.js';
   import {
     REASONING_LEVEL_OPTIONS,
     calcCacheHitRatePct,
@@ -30,10 +32,16 @@
     pinnedWorkspaceRulesToks?: number;
     promptProfiles?: PromptProfile[];
     selectedPromptProfileId?: string;
+    searchCaps?: SearchCapabilities[];
+    searchStatuses?: SlotStatus[];
+    skills?: SkillMeta[];
     disabled: boolean;
     onSelectModel: (provider: ProviderID, modelId: string) => void;
     onSelectReasoning: (level: ReasoningLevel) => void;
     onSelectPromptProfile?: (profileId: string) => void;
+    onSelectSearchEngine?: (engineId: string) => void;
+    onToggleSkill?: (name: string, enabled: boolean) => void;
+    onOpenSkillsSettings?: () => void;
     onOpenSettings: () => void;
   }
 
@@ -51,10 +59,16 @@
     pinnedWorkspaceRulesToks = 0,
     promptProfiles = [],
     selectedPromptProfileId = 'builtin_default',
+    searchCaps = [],
+    searchStatuses = [],
+    skills = [],
     disabled,
     onSelectModel,
     onSelectReasoning,
     onSelectPromptProfile,
+    onSelectSearchEngine,
+    onToggleSkill,
+    onOpenSkillsSettings,
     onOpenSettings,
   }: Props = $props();
 
@@ -71,6 +85,8 @@
   ];
 
   let detailsOpen = $state(false);
+  let skillsPopoverOpen = $state(false);
+  let enabledSkillCount = $derived(skills.filter((s) => s.enabled && s.valid).length);
 
   function isProviderUsable(p: ProviderID): boolean {
     if (secretStatuses.some((s) => s.provider === p && s.configured)) {
@@ -135,6 +151,21 @@
 
   let ctxPct = $derived(calcContextOccupancyPct(ctxToks, effectiveInputLimit));
   let hitPct = $derived(calcCacheHitRatePct(inToks, cacheRead));
+
+  let configuredSearchEngines = $derived.by<SearchCapabilities[]>(() => {
+    const configured = new Set(
+      searchStatuses
+        .filter((s) => s.configured && s.slot.startsWith('search:'))
+        .map((s) => s.slot.slice('search:'.length))
+    );
+    return searchCaps.filter((c) => configured.has(c.engineId));
+  });
+
+  let activeSearchEngine = $derived(config.search?.activeEngine ?? '');
+  let activeSearchDisplayName = $derived.by(() => {
+    if (!activeSearchEngine) return 'OFF';
+    return searchCaps.find((c) => c.engineId === activeSearchEngine)?.displayName || activeSearchEngine;
+  });
 
   function handleModelChange(ev: Event) {
     const val = (ev.currentTarget as HTMLSelectElement).value;
@@ -218,25 +249,67 @@
     </div>
   </div>
 
-  <button
-    type="button"
-    class="telemetry-btn mono"
-    aria-expanded={detailsOpen}
-    onclick={() => (detailsOpen = !detailsOpen)}
-    title="클릭하여 세션 토큰·캐시 상세 내역 보기"
-  >
-    <span class="t-ctx" class:warn={ctxPct >= 75 && ctxPct < 90} class:err={ctxPct >= 90}>
-      CTX {formatTokenCount(ctxToks)}/{formatTokenCount(effectiveInputLimit)} ({ctxPct}%)
-    </span>
-    <span class="t-sep" aria-hidden="true">│</span>
-    <span class="t-io">
-      IN {formatTokenCount(inToks)} · OUT {formatTokenCount(outToks)}
-    </span>
-    <span class="t-sep" aria-hidden="true">│</span>
-    <span class="t-cache" class:hit={cacheRead > 0}>
-      CACHE {hitPct}%
-    </span>
-  </button>
+  <div class="telemetry-row">
+    <div class="row2-left">
+      <div class="ctrl-field search-field">
+        <span class="ctrl-prefix mono">SEARCH</span>
+        <select
+          class="ctrl-select search-select mono"
+          class:search-on={activeSearchEngine !== ''}
+          aria-label="웹 검색엔진 즉시 전환"
+          {disabled}
+          value={activeSearchEngine}
+          title={configuredSearchEngines.length === 0
+            ? 'Settings > 검색 탭에서 무료 검색엔진 API 키를 등록하세요'
+            : '웹 검색엔진 전환 시 새 세션을 열지 않고 다음 턴 스키마/하네스에 즉시 반영됨'}
+          onchange={(ev) => onSelectSearchEngine?.((ev.currentTarget as HTMLSelectElement).value)}
+        >
+          <option value="">OFF</option>
+          {#each configuredSearchEngines as eng (eng.engineId)}
+            <option value={eng.engineId}>{eng.displayName}</option>
+          {/each}
+        </select>
+      </div>
+
+      <button
+        type="button"
+        class="skills-chip mono"
+        class:skills-on={enabledSkillCount > 0}
+        aria-expanded={skillsPopoverOpen}
+        {disabled}
+        onclick={() => {
+          skillsPopoverOpen = !skillsPopoverOpen;
+          if (skillsPopoverOpen) detailsOpen = false;
+        }}
+        title="활성 전역 스킬 빠르게 켜고 끄기 (다음 턴 Layer 6 즉시 반영)"
+      >
+        SKILLS {enabledSkillCount}▾
+      </button>
+    </div>
+
+    <button
+      type="button"
+      class="telemetry-btn mono"
+      aria-expanded={detailsOpen}
+      onclick={() => {
+        detailsOpen = !detailsOpen;
+        if (detailsOpen) skillsPopoverOpen = false;
+      }}
+      title="클릭하여 세션 토큰·캐시·웹 검색 상세 내역 보기"
+    >
+      <span class="t-ctx" class:warn={ctxPct >= 75 && ctxPct < 90} class:err={ctxPct >= 90}>
+        CTX {ctxPct}%
+      </span>
+      <span class="t-sep" aria-hidden="true">│</span>
+      <span class="t-io">
+        IN {formatTokenCount(inToks)}
+      </span>
+      <span class="t-sep" aria-hidden="true">│</span>
+      <span class="t-cache" class:hit={cacheRead > 0}>
+        CACHE {hitPct}%
+      </span>
+    </button>
+  </div>
 
   <div class="ctx-gauge-track" aria-hidden="true">
     <div
@@ -278,7 +351,54 @@
         <span class="pv">{pinnedProjectMapToks.toLocaleString('en-US')} tok</span>
         <span class="pk">로컬 규칙 맵</span>
         <span class="pv">{pinnedWorkspaceRulesToks.toLocaleString('en-US')} tok</span>
+        <span class="pk">활성 웹 검색엔진</span>
+        <span class="pv">{activeSearchDisplayName}</span>
+        <span class="pk">활성 Read-Only 스킬</span>
+        <span class="pv">{enabledSkillCount}개</span>
       </div>
+    </div>
+  {/if}
+
+  {#if skillsPopoverOpen}
+    <div class="telemetry-popover skills-popover mono" role="dialog" aria-label="전역 스킬 빠른 토글">
+      <div class="pop-head">
+        <span>ACTIVE SKILLS ({enabledSkillCount})</span>
+        <div class="pop-head-actions">
+          <button
+            type="button"
+            class="pop-close"
+            onclick={() => {
+              skillsPopoverOpen = false;
+              onOpenSkillsSettings?.();
+            }}
+          >
+            관리
+          </button>
+          <button type="button" class="pop-close" onclick={() => (skillsPopoverOpen = false)}>닫기</button>
+        </div>
+      </div>
+      {#if skills.length === 0}
+        <div class="skills-empty">등록된 스킬이 없습니다. [관리]에서 추가하세요.</div>
+      {:else}
+        <ul class="skills-pop-list">
+          {#each skills as sk (sk.name)}
+            <li>
+              <label class="skill-pop-row" class:disabled={!sk.valid}>
+                <input
+                  type="checkbox"
+                  checked={sk.enabled}
+                  disabled={!sk.valid || disabled}
+                  onchange={(ev) => onToggleSkill?.(sk.name, (ev.currentTarget as HTMLInputElement).checked)}
+                />
+                <span class="skill-pop-name" title={sk.description || sk.validationError}>{sk.name}</span>
+                {#if sk.hasScripts}
+                  <span class="skill-ro-tag">RO</span>
+                {/if}
+              </label>
+            </li>
+          {/each}
+        </ul>
+      {/if}
     </div>
   {/if}
 </section>
@@ -346,12 +466,72 @@
   }
 
   .prompt-select {
-    width: 86px;
+    width: 78px;
     text-overflow: ellipsis;
   }
 
   .reasoning-select {
-    width: 70px;
+    width: 66px;
+  }
+
+  .telemetry-row {
+    height: 26px;
+    padding: 0 var(--space-3);
+    background: var(--bg-canvas);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+
+  .row2-left {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-shrink: 0;
+    min-width: 0;
+  }
+
+  .search-field {
+    flex-shrink: 0;
+  }
+
+  .search-select {
+    width: 68px;
+    text-overflow: ellipsis;
+  }
+
+  .skills-chip {
+    height: 22px;
+    padding: 0 5px;
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--radius-xs);
+    background: var(--bg-surface);
+    font-size: 10px;
+    font-weight: 700;
+    color: var(--ink-secondary);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .skills-chip.skills-on {
+    border-color: var(--accent-primary);
+    background: var(--accent-tint);
+    color: var(--accent-primary);
+  }
+
+  @media (max-width: 390px) {
+    .t-io,
+    .t-sep:first-of-type {
+      display: none;
+    }
+  }
+
+  .search-select.search-on {
+    border-color: var(--accent-primary);
+    background: var(--accent-tint);
+    color: var(--accent-primary);
+    font-weight: 700;
   }
 
   .unconfigured-btn {
@@ -368,19 +548,20 @@
   }
 
   .telemetry-btn {
-    width: 100%;
+    flex: 1;
+    min-width: 0;
     height: 24px;
-    padding: 0 var(--space-3);
+    padding: 0 2px;
     border: 0;
     border-radius: 0;
-    background: var(--bg-canvas);
+    background: transparent;
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 6px;
+    justify-content: flex-end;
+    gap: 5px;
     font-size: 10.5px;
     color: var(--ink-secondary);
-    text-align: left;
+    text-align: right;
   }
 
   .telemetry-btn:hover {
@@ -491,5 +672,55 @@
     color: var(--ink-primary);
     font-weight: 600;
     text-align: right;
+  }
+
+  .pop-head-actions {
+    display: flex;
+    gap: 4px;
+  }
+
+  .skills-empty {
+    color: var(--ink-secondary);
+    font-size: 11px;
+    padding: 4px 0;
+  }
+
+  .skills-pop-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    max-height: 180px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .skill-pop-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    cursor: pointer;
+    min-width: 0;
+  }
+
+  .skill-pop-row.disabled {
+    opacity: 0.5;
+  }
+
+  .skill-pop-name {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .skill-ro-tag {
+    padding: 0 4px;
+    font-size: 9.5px;
+    background: var(--status-warn-bg);
+    color: var(--status-warn-ink);
+    flex-shrink: 0;
   }
 </style>

@@ -3,13 +3,19 @@
 
 import * as ChatService from "./chatservice.js";
 import * as ConfigSecretService from "./configsecretservice.js";
+import * as GitService from "./gitservice.js";
 import * as HandoffService from "./handoffservice.js";
+import * as SearchService from "./searchservice.js";
+import * as SkillService from "./skillservice.js";
 import * as WindowService from "./windowservice.js";
 import * as WorkspaceService from "./workspaceservice.js";
 export {
     ChatService,
     ConfigSecretService,
+    GitService,
     HandoffService,
+    SearchService,
+    SkillService,
     WindowService,
     WorkspaceService
 };
@@ -22,16 +28,23 @@ export type {
     ChatThoughtDeltaEvent,
     CreateHandoffRequest,
     EstimateTurnBudgetRequest,
+    GitProgressEvent,
     HandoffActionEvent,
     HandoffDraft,
     HandoffUpdatedEvent,
+    LegacyRemoteHistoryCandidate,
     MediaStatusEvent,
     PreviewMetaResult,
+    SearchReadEvent,
     SendMessageAck,
     SendMessageRequest,
+    SkillDraftEvent,
+    SkillReadEvent,
+    SkillsUpdatedEvent,
     ToolReadEvent,
     UpdateHandoffRequest,
     UserPreferences,
     WindowState,
+    WorkspaceRestoreResult,
     WorkspaceUpdatedEvent
 } from "./models.js";

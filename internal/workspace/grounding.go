@@ -21,11 +21,14 @@ var workspaceRuleCandidates = []string{
 	".claude/CLAUDE.md",
 }
 
-// GroundingKind identifies the active grounding source (extensible for future Git/remote sources).
+// GroundingKind identifies the active grounding source (local filesystem or passive Git mirror).
 type GroundingKind string
 
 const (
-	GroundingLocalFS GroundingKind = "local_fs"
+	GroundingLocalFS   GroundingKind = "local_fs"
+	GroundingGitHub    GroundingKind = "git_github"
+	GroundingGitLab    GroundingKind = "git_gitlab"
+	GroundingGitCustom GroundingKind = "git_custom"
 )
 
 // WorkspaceRuleFile describes a detected workspace instruction file (AGENTS.md / CLAUDE.md).
@@ -38,11 +41,15 @@ type WorkspaceRuleFile struct {
 
 // GroundingContext describes the active read-only grounding target for UI display and diagnostics.
 type GroundingContext struct {
-	Kind         GroundingKind       `json:"kind"`
-	DisplayLabel string              `json:"displayLabel"`
-	TargetPath   string              `json:"targetPath"`
-	GitBranch    string              `json:"gitBranch,omitempty"`
-	RuleFiles    []WorkspaceRuleFile `json:"ruleFiles,omitempty"`
+	Kind           GroundingKind       `json:"kind"`
+	DisplayLabel   string              `json:"displayLabel"`
+	TargetPath     string              `json:"targetPath"`
+	GitBranch      string              `json:"gitBranch,omitempty"`
+	RemoteHost     string              `json:"remoteHost,omitempty"`
+	RemoteRepoSlug string              `json:"remoteRepoSlug,omitempty"`
+	CommitSHA      string              `json:"commitSha,omitempty"`
+	SyncedAt       string              `json:"syncedAt,omitempty"`
+	RuleFiles      []WorkspaceRuleFile `json:"ruleFiles,omitempty"`
 }
 
 // detectGrounding inspects .git/HEAD (read-only UI branch hint only) and workspace rule files.
@@ -101,6 +108,25 @@ func (w *Workspace) detectGrounding() (GroundingContext, string, int, []Workspac
 		TargetPath:   w.rootPath,
 		GitBranch:    gitBranch,
 		RuleFiles:    ruleFiles,
+	}
+	w.mu.RLock()
+	override := w.groundingOverride
+	w.mu.RUnlock()
+	if override != nil {
+		ctx = *override
+		if ctx.Kind == "" {
+			ctx.Kind = GroundingLocalFS
+		}
+		if strings.TrimSpace(ctx.DisplayLabel) == "" {
+			ctx.DisplayLabel = "LOCAL"
+		}
+		if strings.TrimSpace(ctx.TargetPath) == "" {
+			ctx.TargetPath = w.rootPath
+		}
+		if strings.TrimSpace(ctx.GitBranch) == "" {
+			ctx.GitBranch = gitBranch
+		}
+		ctx.RuleFiles = ruleFiles
 	}
 	return ctx, rulesText, rulesToks, ruleFiles
 }

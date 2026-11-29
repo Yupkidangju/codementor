@@ -1,0 +1,399 @@
+diff --git a/internal/app/audit7_mirror_test.go b/internal/app/audit7_mirror_test.go
+new file mode 100644
+--- /dev/null
++++ b/internal/app/audit7_mirror_test.go
+@@ -0,0 +1,119 @@
++//go:build windows
++
++package app
++
++import (
++	"context"
++	"fmt"
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++
++	"codementor/internal/gitremote"
++	"codementor/internal/session"
++	"golang.org/x/sys/windows"
++)
++
++// Only the Git transport is mocked. Distinct ordinary endpoints return distinct checkout marker files.
++type audit7Mirror struct {
++	clones int
++	marker string
++}
++
++func (m *audit7Mirror) Run(_ context.Context, _ string, args, _ []string, _ string) (gitremote.CmdResult, error) {
++	for _, v := range args {
++		if v == "clone" {
++			m.clones++
++			dir := args[len(args)-1]
++			url := args[len(args)-2]
++			if err := os.MkdirAll(dir, 0700); err != nil {
++				return gitremote.CmdResult{}, err
++			}
++			if err := os.WriteFile(filepath.Join(dir, "source.txt"), []byte(url+" "+m.marker), 0600); err != nil {
++				return gitremote.CmdResult{}, err
++			}
++			return gitremote.CmdResult{}, nil
++		}
++	}
++	if args[len(args)-1] == "HEAD" && args[len(args)-2] == "--abbrev-ref" {
++		return gitremote.CmdResult{Stdout: "main\n"}, nil
++	}
++	return gitremote.CmdResult{Stdout: m.marker + "\n"}, nil
++}
++func audit7NewMirror(t *testing.T) (*Runtime, *audit7Mirror) {
++	t.Helper()
++	rt, err := NewRuntime(session.NewPaths(t.TempDir()), testProtector{})
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(rt.Shutdown)
++	runner := &audit7Mirror{marker: "1111111"}
++	rt.GitManager.SetTestHooks(runner, nil, nil, nil, nil)
++	_, err = rt.GitService.SaveGitConfig(session.GitConfig{MaxRepoSizeMiB: 100, Hosts: []session.GitHostConfig{{Host: "code.example.test", Platform: "custom", AuthMode: "anonymous"}}})
++	if err != nil {
++		t.Fatal(err)
++	}
++	return rt, runner
++}
++func TestAudit7SeparateServicePorts(t *testing.T) {
++	rt, m := audit7NewMirror(t)
++	left := "https://code.example.test:8443/org/repo.git"
++	right := "https://code.example.test:9443/org/repo.git"
++	a, err := rt.GitService.OpenRemoteRepo(left, "main")
++	if err != nil {
++		t.Fatal(err)
++	}
++	repeat, err := rt.GitService.OpenRemoteRepo(left, "main")
++	if err != nil || a.WorkspaceHash != repeat.WorkspaceHash || m.clones != 1 {
++		t.Fatal("same endpoint cache control failed")
++	}
++	b, err := rt.GitService.OpenRemoteRepo(right, "main")
++	if err != nil {
++		t.Fatal(err)
++	}
++	actual, err := os.ReadFile(filepath.Join(b.RootPath, "source.txt"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Logf("clones=%d sameSessionNamespace=%v requested=%s displayed=%s file=%s", m.clones, a.WorkspaceHash == b.WorkspaceHash, right, b.Grounding.TargetPath, actual)
++	if b.Grounding.TargetPath != right || a.WorkspaceHash == b.WorkspaceHash || !strings.HasPrefix(string(actual), right+" ") {
++		t.Error("second repository reused first repository's identity or files")
++	}
++}
++func TestAudit7FailedRemountKeepsVersion(t *testing.T) {
++	rt, m := audit7NewMirror(t)
++	url := "https://code.example.test/org/repo.git"
++	opened, err := rt.GitService.OpenRemoteRepo(url, "")
++	if err != nil {
++		t.Fatal(err)
++	}
++	_, meta := rt.currentRemoteState()
++	file := filepath.Join(rt.Paths.ReposDir, meta.RepoKey+".meta.json")
++	wide, err := windows.UTF16PtrFromString(file)
++	if err != nil {
++		t.Fatal(err)
++	}
++	h, err := windows.CreateFile(wide, windows.GENERIC_READ, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer windows.CloseHandle(h)
++	m.marker = "2222222"
++	_, err = rt.GitService.OpenRemoteRepo(url, "")
++	if err == nil {
++		t.Fatal("metadata replacement fault not exercised")
++	}
++	ws, cur := rt.currentRemoteState()
++	if cur == nil || ws == nil {
++		t.Fatalf("previous workspace not restored, err=%v", err)
++	}
++	raw, err := os.ReadFile(filepath.Join(ws.RootPath(), "source.txt"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Logf("initial=%s restoredMetadata=%s restoredFile=%s", opened.Grounding.CommitSHA, cur.CommitSHA, string(raw))
++	if !strings.HasSuffix(string(raw), fmt.Sprintf(" %s", cur.CommitSHA)) {
++		t.Error("restored metadata and files differ after failed open")
++	}
++}
+diff --git a/internal/gitremote/audit7_https_test.go b/internal/gitremote/audit7_https_test.go
+new file mode 100644
+--- /dev/null
++++ b/internal/gitremote/audit7_https_test.go
+@@ -0,0 +1,69 @@
++package gitremote
++
++import (
++	"context"
++	"encoding/pem"
++	"fmt"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"path/filepath"
++	"strings"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"codementor/internal/secret"
++	"codementor/internal/session"
++)
++
++func TestAudit7HTTPSPackagedPAT(t *testing.T) {
++	release := os.Getenv("CM_AUDIT_RELEASE")
++	if release == "" {
++		t.Skip("set CM_AUDIT_RELEASE")
++	}
++	const marker = "synthetic-audit-value-only"
++	var ok atomic.Int32
++	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		u, p, provided := r.BasicAuth()
++		if !provided || u != "oauth2" || p != marker {
++			w.Header().Set("WWW-Authenticate", `Basic realm="test"`)
++			w.WriteHeader(401)
++			return
++		}
++		ok.Add(1)
++		w.Header().Set("Content-Type", "application/x-git-upload-pack-advertisement")
++		line := strings.Repeat("1", 40) + " refs/heads/main\x00multi_ack\n"
++		fmt.Fprintf(w, "001e# service=git-upload-pack\n0000%04x%s0000", len(line)+4, line)
++	}))
++	defer srv.Close()
++	root := t.TempDir()
++	paths := session.NewPaths(root)
++	if err := paths.EnsureDirs(); err != nil {
++		t.Fatal(err)
++	}
++	ca := filepath.Join(root, "local-ca.pem")
++	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0600); err != nil {
++		t.Fatal(err)
++	}
++	t.Setenv("GIT_SSL_CAINFO", ca)
++	t.Setenv("LC_ALL", "C")
++	t.Setenv("NO_PROXY", "127.0.0.1")
++	vault := secret.NewVault(paths.VaultFile, fakeProtector{})
++	if _, err := vault.SetSlot(secret.GitPATSlot("127.0.0.1"), []byte(marker)); err != nil {
++		t.Fatal(err)
++	}
++	m := NewManager(paths, vault)
++	m.SetTestHooks(nil, nil, nil, nil, func() (string, error) { return release, nil })
++	cfg := session.GitConfig{Hosts: []session.GitHostConfig{{Host: "127.0.0.1", Platform: "custom", AuthMode: "vault_pat"}}}
++	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
++	defer cancel()
++	res, err := m.TestHostConnection(ctx, cfg, "127.0.0.1", srv.URL+"/team/project.git")
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Logf("TLS loopback connected=%t authorizedRequests=%d", res.OK, ok.Load())
++	if !res.OK || ok.Load() == 0 {
++		t.Fatalf("normal registered-host PAT flow failed: %s", res.Message)
++	}
++}
+diff --git a/internal/gitremote/audit7_ssh_test.go b/internal/gitremote/audit7_ssh_test.go
+new file mode 100644
+--- /dev/null
++++ b/internal/gitremote/audit7_ssh_test.go
+@@ -0,0 +1,163 @@
++package gitremote
++
++import (
++	"bytes"
++	"context"
++	"crypto/ed25519"
++	"crypto/rand"
++	"encoding/pem"
++	"fmt"
++	"net"
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++	"time"
++
++	"codementor/internal/secret"
++	"codementor/internal/session"
++	"golang.org/x/crypto/ssh"
++)
++
++// Only the differential control changes the passphrase prompt count. Git and SSH are real.
++type audit7GitRunner struct{ onePrompt bool }
++
++func (r audit7GitRunner) Run(ctx context.Context, exe string, args, env []string, dir string) (CmdResult, error) {
++	env = append([]string(nil), env...)
++	if r.onePrompt {
++		for i, v := range env {
++			if strings.HasPrefix(v, "GIT_SSH_COMMAND=") {
++				env[i] = strings.Replace(v, "NumberOfPasswordPrompts=0", "NumberOfPasswordPrompts=1", 1)
++			}
++		}
++	}
++	return (ExecRunner{}).Run(ctx, exe, args, env, dir)
++}
++
++func TestAudit7EncryptedKeyConnection(t *testing.T) {
++	release := os.Getenv("CM_AUDIT_RELEASE")
++	if release == "" {
++		t.Skip("point CM_AUDIT_RELEASE to the packaged CodeMentor executable")
++	}
++	// One ephemeral user key and one pinned server key, no system account credentials.
++	pub, priv, err := ed25519.GenerateKey(rand.Reader)
++	if err != nil {
++		t.Fatal(err)
++	}
++	fixturePass := []byte("audit-only-private-key-passphrase")
++	block, err := ssh.MarshalPrivateKeyWithPassphrase(priv, "audit", fixturePass)
++	if err != nil {
++		t.Fatal(err)
++	}
++	pk, err := ssh.NewPublicKey(pub)
++	if err != nil {
++		t.Fatal(err)
++	}
++	_, hk, err := ed25519.GenerateKey(rand.Reader)
++	if err != nil {
++		t.Fatal(err)
++	}
++	hostKey, err := ssh.NewSignerFromKey(hk)
++	if err != nil {
++		t.Fatal(err)
++	}
++	conf := &ssh.ServerConfig{PublicKeyCallback: func(c ssh.ConnMetadata, k ssh.PublicKey) (*ssh.Permissions, error) {
++		if c.User() == "git" && bytes.Equal(k.Marshal(), pk.Marshal()) {
++			return nil, nil
++		}
++		return nil, fmt.Errorf("wrong test key")
++	}}
++	conf.AddHostKey(hostKey)
++	listener, err := net.Listen("tcp4", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer listener.Close()
++	go func() {
++		for {
++			c, e := listener.Accept()
++			if e != nil {
++				return
++			}
++			go audit7ServeRefs(c, conf)
++		}
++	}()
++	root := t.TempDir()
++	paths := session.NewPaths(root)
++	if err = paths.EnsureDirs(); err != nil {
++		t.Fatal(err)
++	}
++	port := listener.Addr().(*net.TCPAddr).Port
++	keyPath := filepath.Join(root, "fixture-key")
++	if err = os.WriteFile(keyPath, pem.EncodeToMemory(block), 0600); err != nil {
++		t.Fatal(err)
++	}
++	if err = os.MkdirAll(filepath.Dir(paths.KnownHostsFile), 0700); err != nil {
++		t.Fatal(err)
++	}
++	known := fmt.Sprintf("[127.0.0.1]:%d %s", port, ssh.MarshalAuthorizedKey(hostKey.PublicKey()))
++	if err = os.WriteFile(paths.KnownHostsFile, []byte(known), 0600); err != nil {
++		t.Fatal(err)
++	}
++	vault := secret.NewVault(filepath.Join(root, "fixture-vault"), fakeProtector{})
++	if _, err = vault.SetSlot(secret.GitSSHPassphraseSlot("127.0.0.1"), fixturePass); err != nil {
++		t.Fatal(err)
++	}
++	cfg := session.GitConfig{Hosts: []session.GitHostConfig{{Host: "127.0.0.1", Platform: "custom", AuthMode: "ssh_key", SSHKeyPath: keyPath}}}
++	t.Setenv("SSH_AUTH_SOCK", "")
++	t.Setenv("LC_ALL", "C")
++	m := NewManager(paths, vault)
++	for _, control := range []bool{false, true} {
++		m.SetTestHooks(audit7GitRunner{control}, nil, nil, nil, func() (string, error) { return release, nil })
++		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
++		result, err := m.TestHostConnection(ctx, cfg, "127.0.0.1", fmt.Sprintf("ssh://git@127.0.0.1:%d/team/project.git", port))
++		cancel()
++		if err != nil {
++			t.Fatal(err)
++		}
++		t.Logf("one-prompt control=%t connected=%t detail=%s", control, result.OK, result.Message)
++		if !result.OK {
++			t.Errorf("normal encrypted-key connection failed (control=%t)", control)
++		}
++	}
++}
++
++func audit7ServeRefs(c net.Conn, conf *ssh.ServerConfig) {
++	defer c.Close()
++	_ = c.SetDeadline(time.Now().Add(12 * time.Second))
++	conn, chs, reqs, err := ssh.NewServerConn(c, conf)
++	if err != nil {
++		return
++	}
++	defer conn.Close()
++	go ssh.DiscardRequests(reqs)
++	for ch := range chs {
++		if ch.ChannelType() != "session" {
++			_ = ch.Reject(ssh.UnknownChannelType, "session only")
++			continue
++		}
++		s, rs, e := ch.Accept()
++		if e != nil {
++			return
++		}
++		for req := range rs {
++			if req.Type != "exec" {
++				if req.WantReply {
++					_ = req.Reply(false, nil)
++				}
++				continue
++			}
++			var cmd struct{ Value string }
++			if ssh.Unmarshal(req.Payload, &cmd) != nil || !strings.Contains(cmd.Value, "git-upload-pack") {
++				_ = req.Reply(false, nil)
++				break
++			}
++			_ = req.Reply(true, nil)
++			line := strings.Repeat("1", 40) + " refs/heads/main\x00multi_ack\n"
++			_, _ = fmt.Fprintf(s, "%04x%s0000", len(line)+4, line)
++			_, _ = s.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
++			_ = s.Close()
++			break
++		}
++	}
++}
+diff --git a/audit7-fixture/skill-ui.cjs b/audit7-fixture/skill-ui.cjs
+new file mode 100644
+--- /dev/null
++++ b/audit7-fixture/skill-ui.cjs
+@@ -0,0 +1,28 @@
++const fs=require('node:fs'),path=require('node:path'),cp=require('node:child_process'),http=require('node:http'),net=require('node:net');
++const {chromium}=require(process.env.CM_AUDIT_PLAYWRIGHT || 'playwright-core');
++(async()=>{
++const d=process.argv[2], local=path.join(d,'local-ui-2'), state=path.join(local,'CodeMentor'),ws=path.join(d,'workspace');
++for(const p of [state,ws,path.join(d,'roaming')])fs.mkdirSync(p,{recursive:true});
++const toolLists=[];let app,b;const wire=http.createServer((q,r)=>{let body='';q.on('data',c=>body+=c);q.on('end',()=>{const obj=JSON.parse(body);toolLists.push(obj.tools?.map(t=>t.function?.name)||[]);r.writeHead(200,{'Content-Type':'text/event-stream'});r.end('data: {"choices":[{"finish_reason":"stop","delta":{"content":"Audit summary ready"}}]}\n\ndata: [DONE]\n\n')})});await new Promise(r=>wire.listen(0,'127.0.0.1',r));
++const cfg={schemaVersion:1,lastWorkspace:ws,recentWorkspaces:[ws],activeProvider:'openai_compat',activeModelKey:'openai_compat:fixture',skills:{enabledIds:['audit-block']},endpoints:{openai_compat:'http://127.0.0.1:'+wire.address().port},modelProfiles:{'openai_compat:fixture':{id:'fixture',provider:'openai_compat',displayName:'fixture',inputTokenLimit:32000,outputTokenLimit:4096,supportsTools:true}}};fs.writeFileSync(path.join(state,'config.json'),JSON.stringify(cfg));
++const h=net.createServer();await new Promise(r=>h.listen(0,'127.0.0.1',r));const port=h.address().port;await new Promise(r=>h.close(r));const url='http://127.0.0.1:'+port, delay=ms=>new Promise(r=>setTimeout(r,ms));const out={};
++try{
++app=cp.spawn(path.join(d,'audit-server.exe'),[],{cwd:d,windowsHide:true,env:{...process.env,LOCALAPPDATA:local,APPDATA:path.join(d,'roaming'),WAILS_SERVER_HOST:'127.0.0.1',WAILS_SERVER_PORT:String(port)},stdio:'ignore'});
++let ready=false;for(let i=0;i<55;i++){try{if((await fetch(url)).ok){ready=true;break}}catch{}await delay(150)}if(!ready)throw Error('No app response');
++b=await chromium.launch({channel:'msedge',headless:true});const page=await b.newPage({viewport:{width:404,height:641}});page.setDefaultTimeout(5000);await page.goto(url);await page.getByRole('button',{name:'설정 열기'}).click();await page.getByRole('tab',{name:'스킬',exact:true}).click();
++for(const [name,sw,metadata] of [['audit-direct',false,'metadata: {team: docs}'],['audit-block',true,'metadata:\n  team: docs'],['audit-flow',true,'metadata: {team: docs}']]){
++ await page.getByRole('button',{name:/AI로 스킬 만들기/}).click();const modal=page.getByRole('dialog',{name:'AI 스킬 만들기 및 편집'});await modal.getByRole('button',{name:'SKILL.md 원문',exact:true}).click();
++ const src=['---','name: '+name,'description: Review notes',metadata,'---','','Read the notes.'].join('\n');
++ await modal.locator('.body-ta').fill(src);
++ if(sw){await modal.getByRole('button',{name:'구조 편집',exact:true}).click();await modal.getByRole('button',{name:'SKILL.md 원문',exact:true}).click()}
++ const raw=await modal.locator('.body-ta').inputValue();await modal.getByRole('button',{name:'저장',exact:true}).click();const file=path.join(state,'skills',name,'SKILL.md');
++ for(let i=0;i<40&&!fs.existsSync(file);i++)await delay(100);if(!fs.existsSync(file))throw Error('Save failed for '+name+' '+(await modal.innerText()).slice(-250));
++ const saved=fs.readFileSync(file,'utf8');out[name]={modeSwitch:sw,beforeMetadata:true,afterSwitchMetadata:raw.includes('team'),onDiskMetadata:saved.includes('team'),bodyIntact:saved.includes('Read the notes.')};await delay(300);out[name].closedAfterSave=!(await modal.isVisible());if(!out[name].closedAfterSave)await modal.getByRole('button',{name:'닫기',exact:true}).click();
++}
++const panel=page.getByRole('complementary',{name:'API 및 모델 설정'});await panel.getByRole('button',{name:'닫기',exact:true}).click();
++const ta=page.locator('textarea').first();await ta.fill('/audit-block');await delay(150);await ta.press('Enter');await delay(150);const send=page.getByRole('button',{name:'전송',exact:true});
++out.skillOnly={remainingInput:await ta.inputValue(),enabled:await send.isEnabled()};if(out.skillOnly.enabled){await send.click();await page.getByText('Audit summary ready',{exact:true}).first().waitFor();out.skillOnly.calls=toolLists.length;out.skillOnly.skillTools=toolLists.flat().filter(n=>n.includes('skill'))}
++out.overflow={};for(const w of [404,344]){await page.setViewportSize({width:w,height:w===404?641:501});out.overflow[w]=await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth)}
++console.log(JSON.stringify(out));if(!out['audit-flow'].onDiskMetadata||!out['audit-block'].closedAfterSave||out.skillOnly.calls!==1)throw Error('audit expectations not met');
++} catch(e){console.log(JSON.stringify(out));throw e}finally{fs.writeFileSync(path.join(d,'browser.json'),JSON.stringify(out,null,2)+'\n');if(b)await b.close();if(app)app.kill();wire.closeAllConnections();wire.close()}
++})().catch(e=>{console.error(e.message);process.exitCode=1});

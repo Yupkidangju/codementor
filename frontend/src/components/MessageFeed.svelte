@@ -2,9 +2,14 @@
   import {
     ChatRunState,
     type ChatMessage,
+    type RecentRemoteEntry,
   } from '../../bindings/codementor/internal/session/models.js';
   import type { MediaStatusEvent } from '../../bindings/codementor/internal/app/index.js';
+  import type { SearchCapabilities } from '../../bindings/codementor/internal/search/models.js';
+  import type { SlotStatus } from '../../bindings/codementor/internal/secret/models.js';
+  import type { SkillDraft } from '../../bindings/codementor/internal/skills/models.js';
   import type { VisualZoomPayload } from '../lib/richRender.js';
+  import type { LegacyMigrationWarning } from '../../bindings/codementor/internal/workspace/models.js';
   import MessageItem from './MessageItem.svelte';
 
   interface Props {
@@ -14,14 +19,30 @@
     runDetail: string;
     mediaStatus: MediaStatusEvent | null;
     errorBanner: string;
+    vaultCorruptError?: string;
+    legacyMigrationWarning?: LegacyMigrationWarning | null;
+    legacyMigrationBusy?: boolean;
     hasActiveModel: boolean;
     hasWorkspace: boolean;
     recentWorkspaces: string[];
+    recentRemoteRepos?: RecentRemoteEntry[];
+    searchCaps?: SearchCapabilities[];
+    searchStatuses?: SlotStatus[];
+    skillDraftsByMsg?: Record<string, SkillDraft[]>;
+    onSwitchSearchEngine?: (engineId: string) => void;
     onDismissError: () => void;
+    onRetryLegacyMigration?: () => void;
+    onDismissLegacyMigration?: () => void;
+    onOpenGitSettings?: () => void;
     onOpenSettings: () => void;
     onSelectWorkspace: () => void;
     onOpenRecentWorkspace: (path: string) => void;
+    onOpenRemoteModal?: () => void;
+    onOpenRecentRemote?: (url: string, branch: string) => void;
     onDraftHandoff: (messageId: string) => void;
+    onDraftSkillFromMessage?: (messageId: string) => void;
+    onEditSkillDraft?: (draft: SkillDraft) => void;
+    onApproveSkillDraft?: (draft: SkillDraft) => Promise<void>;
     onOpenHandoffDoc: (docId: string) => void;
     onZoomVisual?: (payload: VisualZoomPayload) => void;
   }
@@ -33,20 +54,42 @@
     runDetail,
     mediaStatus,
     errorBanner,
+    vaultCorruptError = '',
+    legacyMigrationWarning = null,
+    legacyMigrationBusy = false,
     hasActiveModel,
     hasWorkspace,
     recentWorkspaces,
+    recentRemoteRepos = [],
+    searchCaps = [],
+    searchStatuses = [],
+    skillDraftsByMsg = {},
+    onSwitchSearchEngine,
     onDismissError,
+    onRetryLegacyMigration,
+    onDismissLegacyMigration,
+    onOpenGitSettings,
     onOpenSettings,
     onSelectWorkspace,
     onOpenRecentWorkspace,
+    onOpenRemoteModal,
+    onOpenRecentRemote,
     onDraftHandoff,
+    onDraftSkillFromMessage,
+    onEditSkillDraft,
+    onApproveSkillDraft,
     onOpenHandoffDoc,
     onZoomVisual,
   }: Props = $props();
 
   let feedEl: HTMLElement | undefined = $state();
   let userScrolledUp = $state(false);
+
+  function draftsForMessage(m: ChatMessage): SkillDraft[] {
+    const live = skillDraftsByMsg[m.messageId];
+    if (live && live.length > 0) return live;
+    return (m.skillDrafts ?? []) as SkillDraft[];
+  }
 
   let isBusy = $derived(
     runState !== ChatRunState.RunStateIdle && runState !== ChatRunState.RunStateError
@@ -69,7 +112,10 @@
     void streamingMessage?.content;
     void streamingMessage?.thoughtContent;
     void streamingMessage?.toolReads?.length;
+    void streamingMessage?.searchReads?.length;
+    void streamingMessage?.skillReads?.length;
     void streamingMessage?.handoffActions?.length;
+    void Object.keys(skillDraftsByMsg).length;
     if (!userScrolledUp && feedEl) {
       feedEl.scrollTop = feedEl.scrollHeight;
     }
@@ -77,10 +123,68 @@
 </script>
 
 <section class="feed-wrap">
+  {#if vaultCorruptError}
+    <div class="vault-banner" role="alert">
+      <span class="error-text">
+        <strong>보관함 복호화 실패 (ERR_VAULT_UNREADABLE):</strong>
+        {vaultCorruptError}
+      </span>
+      <button type="button" class="vault-cta" onclick={onOpenSettings}>
+        설정에서 복구
+      </button>
+    </div>
+  {/if}
+
   {#if errorBanner}
     <div class="error-banner" role="alert">
       <span class="error-text">{errorBanner}</span>
       <button type="button" class="err-close" onclick={onDismissError} aria-label="오류 닫기">×</button>
+    </div>
+  {/if}
+
+  {#if legacyMigrationWarning}
+    <div class="migration-banner" role="status" data-banner="legacy-migration">
+      <div class="migration-copy">
+        <div class="migration-title">
+          구버전 원격 기록 일부 승계 미완료
+          <span class="migration-counts mono">
+            (남은 대화 {legacyMigrationWarning.remainingSessions}개 · 남은 인계 문서 {legacyMigrationWarning.remainingHandoffs}개)
+          </span>
+        </div>
+        <div class="migration-detail">
+          {#if legacyMigrationWarning.migratedSessions > 0 || legacyMigrationWarning.migratedHandoffs > 0}
+            완료: 대화 {legacyMigrationWarning.migratedSessions}개 · 인계 문서 {legacyMigrationWarning.migratedHandoffs}개.
+          {/if}
+          {legacyMigrationWarning.retryHint}
+        </div>
+      </div>
+      <div class="migration-actions">
+        {#if onRetryLegacyMigration}
+          <button
+            type="button"
+            class="vault-cta"
+            disabled={legacyMigrationBusy || isBusy}
+            onclick={onRetryLegacyMigration}
+          >
+            {legacyMigrationBusy ? '재시도 중...' : '승계 재시도'}
+          </button>
+        {/if}
+        {#if onOpenGitSettings}
+          <button type="button" class="vault-cta" onclick={onOpenGitSettings}>
+            Git 설정
+          </button>
+        {/if}
+        {#if onDismissLegacyMigration}
+          <button
+            type="button"
+            class="warn-close"
+            onclick={onDismissLegacyMigration}
+            aria-label="승계 경고 닫기"
+          >
+            ×
+          </button>
+        {/if}
+      </div>
     </div>
   {/if}
 
@@ -104,16 +208,23 @@
             </div>
             <div class="step-row" class:done={hasWorkspace}>
               <span class="step-num mono">02</span>
-              <span class="step-label">Read-Only 대상 폴더 지정</span>
-              <button type="button" class="step-cta" onclick={onSelectWorkspace}>
-                {hasWorkspace ? '폴더 변경' : '폴더 선택'}
-              </button>
+              <span class="step-label">로컬 폴더 또는 원격 레포 연결</span>
+              <div class="step-ctas">
+                <button type="button" class="step-cta" onclick={onSelectWorkspace}>
+                  {hasWorkspace ? '로컬 변경' : '폴더 선택'}
+                </button>
+                {#if onOpenRemoteModal}
+                  <button type="button" class="step-cta" onclick={onOpenRemoteModal}>
+                    원격 레포
+                  </button>
+                {/if}
+              </div>
             </div>
           </div>
 
-          {#if recentWorkspaces.length > 0}
+          {#if !hasWorkspace && recentWorkspaces.length > 0}
             <div class="recent-box">
-              <div class="recent-title mono">RECENT WORKSPACES</div>
+              <div class="recent-title">최근 사용한 로컬 폴더 (클릭하여 연결)</div>
               {#each recentWorkspaces as rp (rp)}
                 <button
                   type="button"
@@ -127,11 +238,43 @@
               {/each}
             </div>
           {/if}
+
+          {#if !hasWorkspace && recentRemoteRepos.length > 0 && onOpenRecentRemote}
+            <div class="recent-box">
+              <div class="recent-title">최근 연 원격 레포 (GitHub / GitLab)</div>
+              {#each recentRemoteRepos as rr (rr.url + '@' + rr.branch)}
+                <button
+                  type="button"
+                  class="recent-item mono"
+                  disabled={isBusy}
+                  onclick={() => onOpenRecentRemote?.(rr.url, rr.branch)}
+                  title={`${rr.url} (${rr.branch})`}
+                >
+                  [{rr.platform.toUpperCase()}] {rr.repoSlug}{rr.branch ? ` @${rr.branch}` : ''}
+                </button>
+              {/each}
+            </div>
+          {/if}
         </div>
       </div>
     {:else}
       {#each messages as m (m.messageId)}
-        <MessageItem message={m} {hasWorkspace} {onDraftHandoff} {onOpenHandoffDoc} {onZoomVisual} />
+        <MessageItem
+          message={m}
+          {hasWorkspace}
+          {hasActiveModel}
+          {searchCaps}
+          {searchStatuses}
+          skillDrafts={draftsForMessage(m)}
+          {onSwitchSearchEngine}
+          {onOpenSettings}
+          {onDraftHandoff}
+          {onDraftSkillFromMessage}
+          {onEditSkillDraft}
+          {onApproveSkillDraft}
+          {onOpenHandoffDoc}
+          {onZoomVisual}
+        />
       {/each}
 
       {#if streamingMessage}
@@ -139,7 +282,16 @@
           message={streamingMessage}
           isStreaming={streamingMessage.status !== 'error' && isBusy}
           {hasWorkspace}
+          {hasActiveModel}
+          {searchCaps}
+          {searchStatuses}
+          skillDrafts={skillDraftsByMsg[streamingMessage.messageId] ?? []}
+          {onSwitchSearchEngine}
+          {onOpenSettings}
           {onDraftHandoff}
+          {onDraftSkillFromMessage}
+          {onEditSkillDraft}
+          {onApproveSkillDraft}
           {onOpenHandoffDoc}
           {onZoomVisual}
         />
@@ -179,6 +331,33 @@
     background: var(--bg-canvas);
   }
 
+  .vault-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px var(--space-3);
+    background: var(--status-warn-bg);
+    color: var(--status-warn-ink);
+    border-bottom: 1px solid #f0d7a8;
+    font-size: 12px;
+  }
+
+  .vault-cta {
+    height: 24px;
+    padding: 0 8px;
+    font-size: 11px;
+    font-weight: 600;
+    background: var(--bg-surface);
+    border: 1px solid var(--status-warn-ink);
+    color: var(--status-warn-ink);
+    flex-shrink: 0;
+  }
+
+  .vault-cta:hover {
+    background: var(--bg-subtle);
+  }
+
   .error-banner {
     display: flex;
     align-items: flex-start;
@@ -203,6 +382,60 @@
     font-size: 15px;
     line-height: 1;
     padding: 0 4px;
+  }
+
+  .migration-banner {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px var(--space-3);
+    background: var(--status-warn-bg);
+    color: var(--status-warn-ink);
+    border-bottom: 1px solid #f0d7a8;
+    font-size: 11.5px;
+    min-width: 0;
+  }
+
+  .migration-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .migration-title {
+    font-weight: 700;
+    word-break: break-word;
+    overflow-wrap: anywhere;
+  }
+
+  .migration-counts {
+    font-weight: 600;
+    font-size: 10.5px;
+  }
+
+  .migration-detail {
+    font-size: 11px;
+    line-height: 1.4;
+    word-break: break-word;
+    overflow-wrap: anywhere;
+  }
+
+  .migration-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .warn-close {
+    border: 0;
+    background: transparent;
+    color: var(--status-warn-ink);
+    font-size: 15px;
+    line-height: 1;
+    padding: 0 4px;
+    margin-left: auto;
   }
 
   .feed-scroll {
@@ -271,6 +504,13 @@
     flex: 1;
     font-size: 12px;
     font-weight: 500;
+    min-width: 0;
+  }
+
+  .step-ctas {
+    display: flex;
+    gap: 4px;
+    flex-shrink: 0;
   }
 
   .step-cta {

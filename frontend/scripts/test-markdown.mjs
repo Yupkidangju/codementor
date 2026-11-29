@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
 
 // Install real browser DOM globals BEFORE importing DOMPurify/markdown-it helpers
@@ -149,5 +152,26 @@ assert.equal(stageEl.hasAttribute('hidden'), false, 'second toggle must restore 
 blocks[0].querySelector('button[data-visual-action="zoom"]')?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
 assert.deepEqual(zoomed, { kind: 'mermaid', code: mermaidSrc }, 'zoom action must emit exact Mermaid source with -->');
 visualAction.destroy();
+
+// 7. SEC-F006: isSafeHref must allow only #anchors and http/https/mailto, rejecting scheme-less '/' and '//'.
+const linksHtml = renderMarkdown(
+  '[ok-ext](https://example.com/a) [ok-mail](mailto:user@example.com) [ok-anchor](#sec) [bad-rel](/internal) [bad-proto](//evil.example/p) [bad-path](docs/readme.md) [bad-js](javascript:alert(1)) [bad-data](data:text/html,hi)'
+);
+container.innerHTML = linksHtml;
+const hrefs = Array.from(container.querySelectorAll('a')).map((a) => a.getAttribute('href'));
+assert.deepEqual(
+  hrefs,
+  ['https://example.com/a', 'mailto:user@example.com', '#sec'],
+  `SEC-F006 regression: unexpected rendered link hrefs: ${JSON.stringify(hrefs)}`
+);
+const anchorExt = container.querySelector('a[href="https://example.com/a"]');
+const anchorLocal = container.querySelector('a[href="#sec"]');
+assert.equal(anchorExt?.getAttribute('target'), '_blank');
+assert.equal(anchorLocal?.getAttribute('target'), null);
+
+const __dir = path.dirname(fileURLToPath(import.meta.url));
+const richRenderSrc = fs.readFileSync(path.resolve(__dir, '../src/lib/richRender.ts'), 'utf8');
+assert.ok(!richRenderSrc.includes('bindFunctions'), 'SEC-F006: richRender.ts must not invoke Mermaid bindFunctions post-sanitize');
+assert.ok(richRenderSrc.includes('devicePixelRatio'), 'SEC-F006: richRender.ts must clamp Chart.js devicePixelRatio');
 
 console.log(`markdown.ts + DOMPurify(jsdom) verification PASS (${elapsed.toFixed(2)}ms for tricky fences)`);

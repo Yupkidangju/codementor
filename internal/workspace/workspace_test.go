@@ -485,3 +485,212 @@ func TestWorkspaceRulesLargeUTF8AndInvalidBinaryControls(t *testing.T) {
 		}
 	}
 }
+
+func TestVerifyRootAccessibleAndGitIgnoreSafety(t *testing.T) {
+	dir := t.TempDir()
+	otherDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "ignored_head.txt"), []byte("a"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "ignored_tail.txt"), []byte("b"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// SEC-F007: Oversized .gitignore (> 512 KiB) must be bounded cleanly without unbounded read.
+	var gi strings.Builder
+	gi.WriteString("ignored_head.txt\n")
+	gi.WriteString(strings.Repeat("# comment padding line for gitignore limit check\n", 14000)) // > 512 KiB
+	gi.WriteString("\nignored_tail.txt\n")
+	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte(gi.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ws, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+
+	if err := ws.VerifyRootAccessible(); err != nil {
+		t.Fatalf("expected valid root accessible, got: %v", err)
+	}
+	if _, ok := ws.FindEntry("ignored_head.txt"); ok {
+		t.Fatal("expected ignored_head.txt within 512KiB prefix to be ignored")
+	}
+	if _, ok := ws.FindEntry("ignored_tail.txt"); !ok {
+		t.Fatal("expected ignored_tail.txt past 512KiB LimitReader bound not to be matched")
+	}
+
+	// Replacing directory target or pointing to missing path must fail VerifyRootAccessible.
+	origRootPath := ws.rootPath
+	ws.rootPath = otherDir
+	if err := ws.VerifyRootAccessible(); err == nil {
+		t.Fatal("expected VerifyRootAccessible to reject mismatched directory identity")
+	}
+	ws.rootPath = filepath.Join(dir, "missing_subdir")
+	if err := ws.VerifyRootAccessible(); err == nil {
+		t.Fatal("expected VerifyRootAccessible to fail for missing directory")
+	}
+	ws.rootPath = origRootPath
+	_ = ws.Close()
+	if err := ws.VerifyRootAccessible(); err == nil {
+		t.Fatal("expected VerifyRootAccessible to fail after root handle close")
+	}
+
+	// Non-regular directory named .gitignore must be skipped cleanly.
+	dirGi := t.TempDir()
+	_ = os.Mkdir(filepath.Join(dirGi, ".gitignore"), 0o755)
+	_ = os.WriteFile(filepath.Join(dirGi, "keep.go"), []byte("package main\n"), 0o644)
+	ws2, err := Open(dirGi)
+	if err != nil {
+		t.Fatalf("Open with directory .gitignore: %v", err)
+	}
+	_ = ws2.Close()
+}
+
+func TestOpenWithGroundingRemotePreservesMetadataAndRules(t *testing.T) {
+	dir := t.TempDir()
+	remoteHandoffBase := filepath.Join(t.TempDir(), "remote_handoffs")
+	_ = os.MkdirAll(filepath.Join(dir, ".git"), 0o755)
+	_ = os.WriteFile(filepath.Join(dir, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, ".env"), []byte("SECRET=topsecret\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "AGENTS.md"), []byte("Use structured output.\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\nfunc main() {}\n"), 0o644)
+
+	ws, err := OpenWithGrounding(dir, &GroundingContext{
+		Kind:           GroundingGitHub,
+		DisplayLabel:   "GITHUB",
+		TargetPath:     "https://github.com/org/repo.git",
+		GitBranch:      "main",
+		RemoteHost:     "github.com",
+		RemoteRepoSlug: "org/repo",
+		CommitSHA:      "a1b2c3d",
+		SyncedAt:       "2026-11-29T17:00:00+09:00",
+	}, remoteHandoffBase)
+	if err != nil {
+		t.Fatalf("OpenWithGrounding: %v", err)
+	}
+	defer ws.Close()
+
+	if !ws.IsRemote() {
+		t.Fatal("expected IsRemote() to be true")
+	}
+	sum := ws.Summary()
+	if sum.Grounding.Kind != GroundingGitHub || sum.Grounding.DisplayLabel != "GITHUB" || sum.Grounding.CommitSHA != "a1b2c3d" {
+		t.Fatalf("unexpected remote grounding: %+v", sum.Grounding)
+	}
+	if !strings.HasPrefix(sum.HandoffDir, remoteHandoffBase) {
+		t.Fatalf("expected HandoffDir isolated under %q, got %q", remoteHandoffBase, sum.HandoffDir)
+	}
+	if len(sum.Grounding.RuleFiles) != 1 || sum.Grounding.RuleFiles[0].RelPath != "AGENTS.md" {
+		t.Fatalf("expected AGENTS.md recognized in remote mirror, got %+v", sum.Grounding.RuleFiles)
+	}
+	if _, ok := ws.FindEntry(".env"); ok {
+		t.Fatal("expected .env blocked by Hard Denylist in remote workspace")
+	}
+	if _, err := ws.ReadFileLines(".git/HEAD", 1, 10); err == nil {
+		t.Fatal("expected .git/HEAD blocked by Hard Denylist in remote workspace")
+	}
+
+	if err := ws.UpdateRemoteMeta("feature/auth", "deadbee", "2026-11-29T18:00:00+09:00"); err != nil {
+		t.Fatalf("UpdateRemoteMeta: %v", err)
+	}
+	sum2 := ws.Summary()
+	if sum2.Grounding.GitBranch != "feature/auth" || sum2.Grounding.CommitSHA != "deadbee" {
+		t.Fatalf("expected updated remote meta preserved after Rescan, got %+v", sum2.Grounding)
+	}
+}
+
+func TestRemoteBuildProjectMapUTF8SafeAndBranchCaseHash(t *testing.T) {
+	// DBG-F017: branch and slug must be case-sensitive; host must be case-insensitive.
+	hRelease := ComputeRemoteWorkspaceHash("GitHub.COM", "Org/Repo", "Release")
+	hReleaseLowerHost := ComputeRemoteWorkspaceHash("github.com", "Org/Repo", "Release")
+	hLowerBranch := ComputeRemoteWorkspaceHash("github.com", "Org/Repo", "release")
+	if hRelease != hReleaseLowerHost {
+		t.Fatalf("expected host case insensitivity in remote hash: %q vs %q", hRelease, hReleaseLowerHost)
+	}
+	if hRelease == hLowerBranch {
+		t.Fatalf("expected branch case sensitivity in remote hash, both produced %q", hRelease)
+	}
+
+	// SEC-F015 & DBG-F016: Remote BuildProjectMap excludes local cache path and keeps UTF-8 valid across truncations.
+	baseDir := t.TempDir()
+	cacheDir := filepath.Join(baseDir, "repos", "0123456789abcdef")
+	remoteHO := filepath.Join(baseDir, "remote_handoffs")
+	_ = os.MkdirAll(cacheDir, 0o755)
+
+	// Pure 3-byte Korean characters without spaces so byte truncation hits mid-rune unless trimmed safely.
+	korREADME := strings.Repeat("가나다라마바사아자차카타파하", 50)
+	korSearchLine := strings.Repeat("한글안전절단검증", 15) + " NEEDLE_KEY " + strings.Repeat("뒷부분문자열데이터", 15)
+	_ = os.WriteFile(filepath.Join(cacheDir, "README.md"), []byte(korREADME), 0o644)
+	_ = os.WriteFile(filepath.Join(cacheDir, "search_target.txt"), []byte(korSearchLine), 0o644)
+
+	ws, err := OpenWithGrounding(cacheDir, &GroundingContext{
+		Kind:           GroundingGitHub,
+		DisplayLabel:   "GITHUB",
+		TargetPath:     "https://github.com/Org/Repo.git",
+		GitBranch:      "Release",
+		RemoteHost:     "github.com",
+		RemoteRepoSlug: "Org/Repo",
+		CommitSHA:      "1234567",
+	}, remoteHO)
+	if err != nil {
+		t.Fatalf("OpenWithGrounding: %v", err)
+	}
+	defer ws.Close()
+
+	pm, _, err := ws.BuildProjectMap(4, 220)
+	if err != nil {
+		t.Fatalf("BuildProjectMap: %v", err)
+	}
+	if !utf8.ValidString(pm) {
+		t.Fatalf("BuildProjectMap produced invalid UTF-8 string")
+	}
+	if strings.Contains(pm, baseDir) || strings.Contains(pm, "0123456789abcdef") {
+		t.Fatalf("remote ProjectMap leaked local cache path:\n%s", pm)
+	}
+	if !strings.Contains(pm, "https://github.com/Org/Repo.git") || !strings.Contains(pm, "Release") {
+		t.Fatalf("remote ProjectMap missing target remote info:\n%s", pm)
+	}
+
+	hits, _, err := ws.SearchText(context.Background(), "NEEDLE_KEY", "")
+	if err != nil || len(hits) != 1 {
+		t.Fatalf("SearchText failed: hits=%d err=%v", len(hits), err)
+	}
+	if !utf8.ValidString(hits[0].Snippet) {
+		t.Fatalf("SearchText snippet split UTF-8 character: %q", hits[0].Snippet)
+	}
+
+	// IMP-F012: Remote HandoffCount counts .md files inside remote_handoffs/<wsHash>.
+	wsHash := ws.Summary().WorkspaceHash
+	wsRemoteDir := filepath.Join(remoteHO, wsHash)
+	_ = os.MkdirAll(wsRemoteDir, 0o755)
+	_ = os.WriteFile(filepath.Join(wsRemoteDir, "2026-11-29_review.md"), []byte("# Review"), 0o644)
+	_ = os.WriteFile(filepath.Join(wsRemoteDir, "ignore.txt"), []byte("not md"), 0o644)
+	if err := ws.Rescan(); err != nil {
+		t.Fatalf("Rescan: %v", err)
+	}
+	if got := ws.Summary().HandoffCount; got != 1 {
+		t.Fatalf("expected remote HandoffCount=1, got %d", got)
+	}
+}
+
+func TestComputeRemoteWorkspaceHashForURLPortIsolation(t *testing.T) {
+	h8443 := ComputeRemoteWorkspaceHashForURL("https://corp.local:8443/Org/Repo.git", "corp.local:8443", "org/repo", "Main")
+	h9443 := ComputeRemoteWorkspaceHashForURL("https://corp.local:9443/Org/Repo.git", "corp.local:9443", "org/repo", "Main")
+	if h8443 == h9443 {
+		t.Fatalf("IMP-F015: expected distinct workspace hashes for :8443 and :9443, both got %q", h8443)
+	}
+	hMainLower := ComputeRemoteWorkspaceHashForURL("https://corp.local:8443/Org/Repo.git", "corp.local:8443", "org/repo", "main")
+	if hMainLower == h8443 {
+		t.Fatalf("expected branch case preserved in remote workspace hash, both got %q", h8443)
+	}
+	hDefault := ComputeRemoteWorkspaceHashForURL("https://github.com:443/org/repo.git", "github.com", "org/repo", "main")
+	hCanonical := ComputeRemoteWorkspaceHashForURL("https://GITHUB.COM/org/repo", "github.com", "org/repo", "main")
+	if hDefault != hCanonical {
+		t.Fatalf("expected default HTTPS :443 unified with canonical github.com URL, got %q vs %q", hDefault, hCanonical)
+	}
+}

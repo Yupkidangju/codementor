@@ -20,6 +20,10 @@ type Paths struct {
 	HandoffRegistryFile string
 	SessionsDir         string
 	LogsDir             string
+	SkillsDir           string
+	ReposDir            string
+	RemoteHandoffsDir   string
+	KnownHostsFile      string
 }
 
 // DefaultPaths resolves the per-user AppData directory for CodeMentor.
@@ -50,12 +54,16 @@ func NewPaths(baseDir string) Paths {
 		HandoffRegistryFile: filepath.Join(clean, "handoff_registry.json"),
 		SessionsDir:         filepath.Join(clean, "sessions"),
 		LogsDir:             filepath.Join(clean, "logs"),
+		SkillsDir:           filepath.Join(clean, "skills"),
+		ReposDir:            filepath.Join(clean, "repos"),
+		RemoteHandoffsDir:   filepath.Join(clean, "remote_handoffs"),
+		KnownHostsFile:      filepath.Join(clean, "known_hosts"),
 	}
 }
 
 // EnsureDirs creates all application-owned state directories if absent.
 func (p Paths) EnsureDirs() error {
-	for _, dir := range []string{p.BaseDir, p.SessionsDir, p.LogsDir} {
+	for _, dir := range []string{p.BaseDir, p.SessionsDir, p.LogsDir, p.SkillsDir, p.ReposDir, p.RemoteHandoffsDir} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return fmt.Errorf("create dir %s: %w", dir, err)
 		}

@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -19,6 +20,8 @@ const (
 	DefaultProjectMapDepth = 4
 	// DefaultProjectMapTokens caps project map tokens per spec.md §9.1.
 	DefaultProjectMapTokens = 2000
+	// maxGitIgnoreBytes caps root .gitignore reads against oversized files.
+	maxGitIgnoreBytes = 512 * 1024
 )
 
 var priorityMapDocs = []string{
@@ -32,12 +35,14 @@ var priorityMapDocs = []string{
 
 // Rescan walks the workspace via os.Root, applying Hard Denylist and .gitignore filters.
 func (w *Workspace) Rescan() error {
-	var matcher *GitIgnoreMatcher
-	if f, err := w.root.Open(".gitignore"); err == nil {
-		matcher = ParseGitIgnore(f)
-		_ = f.Close()
-	} else {
-		matcher = &GitIgnoreMatcher{}
+	matcher := &GitIgnoreMatcher{}
+	if info, lerr := w.root.Lstat(".gitignore"); lerr == nil && !isReparseOrSymlink(info) && info.Mode().IsRegular() {
+		if f, err := w.root.Open(".gitignore"); err == nil {
+			if fInfo, serr := f.Stat(); serr == nil && !isReparseOrSymlink(fInfo) && fInfo.Mode().IsRegular() && os.SameFile(info, fInfo) {
+				matcher = ParseGitIgnore(io.LimitReader(f, maxGitIgnoreBytes))
+			}
+			_ = f.Close()
+		}
 	}
 
 	var entries []FileEntry
@@ -134,20 +139,38 @@ func (w *Workspace) Rescan() error {
 
 	grounding, rulePrompt, ruleToks, ruleFiles := w.detectGrounding()
 
+	handoffDir := filepath.Join(w.rootPath, HandoffDirName)
+	isRemote := grounding.Kind != "" && grounding.Kind != GroundingLocalFS
+
 	w.mu.Lock()
+	if isRemote {
+		if w.remoteHandoffDir != "" {
+			handoffDir = filepath.Join(w.remoteHandoffDir, w.workspaceHash)
+			handoffCount = countRemoteHandoffDocs(handoffDir)
+		} else {
+			handoffDir = ""
+			handoffCount = 0
+		}
+	}
 	w.rulePrompt = rulePrompt
 	w.ruleTokens = ruleToks
 	w.ruleFiles = ruleFiles
+	var warnCopy *LegacyMigrationWarning
+	if w.legacyMigrationWarning != nil {
+		cp := *w.legacyMigrationWarning
+		warnCopy = &cp
+	}
 	w.summary = WorkspaceSummary{
-		RootPath:      w.rootPath,
-		WorkspaceHash: w.workspaceHash,
-		TotalFiles:    len(entries),
-		SkippedCount:  skipped,
-		Truncated:     truncated,
-		ReadOnly:      true,
-		HandoffDir:    filepath.Join(w.rootPath, HandoffDirName),
-		HandoffCount:  handoffCount,
-		Grounding:     grounding,
+		RootPath:               w.rootPath,
+		WorkspaceHash:          w.workspaceHash,
+		TotalFiles:             len(entries),
+		SkippedCount:           skipped,
+		Truncated:              truncated,
+		ReadOnly:               true,
+		HandoffDir:             handoffDir,
+		HandoffCount:           handoffCount,
+		Grounding:              grounding,
+		LegacyMigrationWarning: warnCopy,
 	}
 	w.mu.Unlock()
 	return nil
@@ -317,8 +340,22 @@ func (w *Workspace) BuildProjectMap(maxDepth int, maxTokens int) (string, int, e
 
 	var b strings.Builder
 	summary := w.Summary()
+	displayWorkspace := summary.RootPath
+	if w.IsRemote() && strings.TrimSpace(summary.Grounding.TargetPath) != "" {
+		displayWorkspace = summary.Grounding.TargetPath
+		var quals []string
+		if strings.TrimSpace(summary.Grounding.GitBranch) != "" {
+			quals = append(quals, "branch="+summary.Grounding.GitBranch)
+		}
+		if strings.TrimSpace(summary.Grounding.CommitSHA) != "" {
+			quals = append(quals, "commit="+summary.Grounding.CommitSHA)
+		}
+		if len(quals) > 0 {
+			displayWorkspace += " (" + strings.Join(quals, ", ") + ")"
+		}
+	}
 	fmt.Fprintf(&b, "Workspace: %s (READ-ONLY, indexed=%d, skipped=%d, truncated=%v)\n\n[Directory Tree (depth<=%d)]\n",
-		summary.RootPath, summary.TotalFiles, summary.SkippedCount, summary.Truncated, maxDepth)
+		displayWorkspace, summary.TotalFiles, summary.SkippedCount, summary.Truncated, maxDepth)
 
 	w.mu.RLock()
 	files := make([]FileEntry, len(w.files))
@@ -355,7 +392,7 @@ func (w *Workspace) BuildProjectMap(maxDepth int, maxTokens int) (string, int, e
 		}
 		snippet := res.Content
 		if len(snippet) > remaining {
-			snippet = snippet[:remaining] + "\n..."
+			snippet = string(TrimTrailingPartialUTF8([]byte(snippet[:remaining]))) + "\n..."
 		}
 		b.WriteString(header)
 		b.WriteString(snippet)
@@ -366,4 +403,38 @@ func (w *Workspace) BuildProjectMap(maxDepth int, maxTokens int) (string, int, e
 
 	out := b.String()
 	return out, EstimateTokens(session.KindText, int64(len(out)), 0), nil
+}
+
+func countRemoteHandoffDocs(dir string) int {
+	cleanDir := filepath.Clean(strings.TrimSpace(dir))
+	if cleanDir == "" || cleanDir == "." {
+		return 0
+	}
+	info, err := os.Lstat(cleanDir)
+	if err != nil || isReparseOrSymlink(info) || !info.IsDir() {
+		return 0
+	}
+	root, err := os.OpenRoot(cleanDir)
+	if err != nil {
+		return 0
+	}
+	defer root.Close()
+
+	entries, err := os.ReadDir(cleanDir)
+	if err != nil {
+		return 0
+	}
+	count := 0
+	for _, ent := range entries {
+		name := ent.Name()
+		if ent.IsDir() || !strings.HasSuffix(strings.ToLower(name), ".md") {
+			continue
+		}
+		fi, lerr := root.Lstat(name)
+		if lerr != nil || isReparseOrSymlink(fi) || !fi.Mode().IsRegular() {
+			continue
+		}
+		count++
+	}
+	return count
 }

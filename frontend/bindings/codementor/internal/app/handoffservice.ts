@@ -19,7 +19,7 @@ import * as handoff$0 from "../handoff/models.js";
 import * as $models from "./models.js";
 
 /**
- * CreateHandoffDoc creates a new YYYY-MM-DD_<slug>.md file in _codementor_handoff/ with O_CREATE|O_EXCL.
+ * CreateHandoffDoc creates a new YYYY-MM-DD_<slug>.md file in _codementor_handoff/ (or remote_handoffs/<wsHash>/) with O_CREATE|O_EXCL.
  */
 export function CreateHandoffDoc(req: $models.CreateHandoffRequest): $CancellablePromise<handoff$0.HandoffDocDetail> {
     return $Call.ByID(2300209368, req);
@@ -51,6 +51,14 @@ export function ForceDeleteHandoffDoc(docID: string): $CancellablePromise<void> 
  */
 export function ListHandoffDocs(workspaceHash: string): $CancellablePromise<handoff$0.HandoffDocMeta[] | null> {
     return $Call.ByID(1277135549, workspaceHash);
+}
+
+/**
+ * OpenHandoffFolder opens the verified local _codementor_handoff/ or isolated remote_handoffs/<wsHash>/ directory in Windows Explorer.
+ * For local workspaces, preserves ADR-003 lazy creation by not creating an empty folder before the first handoff document exists.
+ */
+export function OpenHandoffFolder(): $CancellablePromise<void> {
+    return $Call.ByID(2613823314);
 }
 
 /**

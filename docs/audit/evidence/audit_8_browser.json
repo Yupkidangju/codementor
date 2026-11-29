@@ -1,0 +1,67 @@
+{
+  "version": "0.6.0",
+  "releaseSHA256": "9b31cb7ca7cd8cb53844216df19d30fd8c8cf097755374232701d8a91c8388ab",
+  "surface": "Wails server,production + Microsoft Edge, loopback, synthetic local state",
+  "audit7Replay": {
+    "audit-direct": {
+      "modeSwitch": false,
+      "beforeMetadata": true,
+      "afterSwitchMetadata": true,
+      "onDiskMetadata": true,
+      "bodyIntact": true,
+      "closedAfterSave": true
+    },
+    "audit-block": {
+      "modeSwitch": true,
+      "beforeMetadata": true,
+      "afterSwitchMetadata": true,
+      "onDiskMetadata": true,
+      "bodyIntact": true,
+      "closedAfterSave": true
+    },
+    "audit-flow": {
+      "modeSwitch": true,
+      "beforeMetadata": true,
+      "afterSwitchMetadata": true,
+      "onDiskMetadata": true,
+      "bodyIntact": true,
+      "closedAfterSave": true
+    },
+    "skillOnly": {
+      "remainingInput": "",
+      "enabled": true,
+      "calls": 1,
+      "skillTools": [
+        "read_skill",
+        "read_skill_resource",
+        "propose_skill_draft"
+      ]
+    },
+    "overflow": {
+      "344": false,
+      "404": false
+    }
+  },
+  "audit8RawEditor": {
+    "audit-standard": {
+      "wasOnRawAtSave": true,
+      "rawContainsExpected": true,
+      "blockedFormWarning": false,
+      "diskRetainsExpected": true,
+      "bodySaved": true
+    },
+    "audit-custom": {
+      "wasOnRawAtSave": true,
+      "rawContainsExpected": true,
+      "blockedFormWarning": true,
+      "diskRetainsExpected": false,
+      "bodySaved": true
+    },
+    "existing": {
+      "before": true,
+      "reopened": false,
+      "after": false,
+      "bodyEditSaved": true
+    }
+  }
+}

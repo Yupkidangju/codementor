@@ -8,6 +8,7 @@ export {
 export type {
     FileEntry,
     GroundingContext,
+    LegacyMigrationWarning,
     WorkspaceRuleFile,
     WorkspaceSummary
 } from "./models.js";

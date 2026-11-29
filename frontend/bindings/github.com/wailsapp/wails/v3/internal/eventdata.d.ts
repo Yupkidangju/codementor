@@ -16,11 +16,16 @@ declare module "@wailsio/runtime" {
             "codementor:chat:done": app$0.ChatDoneEvent;
             "codementor:chat:error": app$0.ChatErrorEvent;
             "codementor:chat:handoff_action": app$0.HandoffActionEvent;
+            "codementor:chat:search_read": app$0.SearchReadEvent;
+            "codementor:chat:skill_draft": app$0.SkillDraftEvent;
+            "codementor:chat:skill_read": app$0.SkillReadEvent;
             "codementor:chat:state": app$0.ChatStateEvent;
             "codementor:chat:thought_delta": app$0.ChatThoughtDeltaEvent;
             "codementor:chat:tool_read": app$0.ToolReadEvent;
+            "codementor:git:progress": app$0.GitProgressEvent;
             "codementor:handoff:updated": app$0.HandoffUpdatedEvent;
             "codementor:media:status": app$0.MediaStatusEvent;
+            "codementor:skills:updated": app$0.SkillsUpdatedEvent;
             "codementor:workspace:updated": app$0.WorkspaceUpdatedEvent;
         }
     }

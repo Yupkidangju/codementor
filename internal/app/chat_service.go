@@ -15,9 +15,10 @@ import (
 	"codementor/internal/llm/multimodal"
 	"codementor/internal/secret"
 	"codementor/internal/session"
+	"codementor/internal/skills"
 )
 
-// SendMessageRequest starts one asynchronous advisor turn (supporting per-turn model, reasoning, prompt profile, and handoff write auth).
+// SendMessageRequest starts one asynchronous advisor turn (supporting per-turn model, reasoning, prompt profile, explicit skills, and handoff write auth).
 type SendMessageRequest struct {
 	SessionID         string                 `json:"sessionId"`
 	Mode              session.AdvisorModeID  `json:"mode"`
@@ -28,6 +29,7 @@ type SendMessageRequest struct {
 	AllowHandoffWrite bool                   `json:"allowHandoffWrite,omitempty"`
 	Prompt            string                 `json:"prompt"`
 	AttachPaths       []string               `json:"attachPaths"`
+	ExplicitSkills    []string               `json:"explicitSkills,omitempty"`
 }
 
 // SendMessageAck confirms the async run started and returns its runId.
@@ -44,6 +46,7 @@ type EstimateTurnBudgetRequest struct {
 	PromptProfileID string             `json:"promptProfileId,omitempty"`
 	DraftPrompt     string             `json:"draftPrompt,omitempty"`
 	AttachPaths     []string           `json:"attachPaths,omitempty"`
+	ExplicitSkills  []string           `json:"explicitSkills,omitempty"`
 }
 
 // ChatService orchestrates sessions, streaming advisor turns, cancellation, and remote media cleanup.
@@ -138,6 +141,12 @@ func (s *ChatService) EstimateTurnBudget(req EstimateTurnBudgetRequest) (multimo
 		}
 	}
 
+	skillCat, enabledSkillIDs, explicitSkills := s.rt.resolveSkillsTurnContext(cfg, req.ExplicitSkills)
+	estPrompt := req.DraftPrompt
+	if strings.TrimSpace(estPrompt) == "" && len(explicitSkills) > 0 {
+		estPrompt = formatExplicitSkillsPrompt(explicitSkills)
+	}
+
 	assembly := advisor.AssembleAndEvaluateBudget(advisor.TurnRequest{
 		Workspace:                    ws,
 		ProviderID:                   provID,
@@ -153,8 +162,14 @@ func (s *ChatService) EstimateTurnBudget(req EstimateTurnBudgetRequest) (multimo
 		PinnedWorkspaceRulesToks:     sess.PinnedWorkspaceRulesToks,
 		PinnedWorkspaceRuleFiles:     sess.PinnedWorkspaceRuleFiles,
 		PinnedWorkspaceRulesCaptured: sess.PinnedWorkspaceRulesCaptured,
+		SearchConfig:                 cfg.Search,
+		SearchCaps:                   s.rt.resolveActiveSearchCaps(cfg),
+		SkillStore:                   s.rt.SkillStore,
+		EnabledSkillIDs:              enabledSkillIDs,
+		SkillsCatalog:                skillCat.Text,
+		ExplicitSkills:               explicitSkills,
 		History:                      sess.Messages,
-		UserPrompt:                   req.DraftPrompt,
+		UserPrompt:                   estPrompt,
 	}, attachToks)
 	assembly.Budget.AttachmentError = attachmentErr
 	return assembly.Budget, nil
@@ -383,17 +398,34 @@ func (s *ChatService) CancelRun(sessionID string) error {
 // SendMessage validates the selected model/reasoning & workspace, persists the user turn,
 // and streams the advisor reply + thinking summary + sandboxed handoff actions asynchronously.
 func (s *ChatService) SendMessage(req SendMessageRequest) (SendMessageAck, error) {
+	if s.rt.isWorkspaceTransitioning() {
+		return SendMessageAck{}, errors.New("워크스페이스 전환 또는 원격 동기화가 진행 중입니다")
+	}
 	ws := s.rt.currentWorkspace()
 	if ws == nil {
 		return SendMessageAck{}, errors.New("먼저 로컬 프로젝트 폴더를 선택하세요")
 	}
-	if strings.TrimSpace(req.Prompt) == "" && len(req.AttachPaths) == 0 {
-		return SendMessageAck{}, errors.New("질문 또는 첨부 파일을 입력하세요")
+	if err := ws.VerifyRootAccessible(); err != nil {
+		s.rt.WorkspaceService.disconnectStaleWorkspace(ws.RootPath())
+		return SendMessageAck{}, fmt.Errorf("작업 폴더가 존재하지 않거나 접근할 수 없어 연결이 해제되었습니다: %w", err)
+	}
+	if strings.TrimSpace(req.Prompt) == "" && len(req.AttachPaths) == 0 && len(req.ExplicitSkills) == 0 {
+		return SendMessageAck{}, errors.New("질문, /스킬 또는 첨부 파일을 입력하세요")
 	}
 
 	cfg, err := s.rt.ConfigStore.LoadConfig()
 	if err != nil {
 		return SendMessageAck{}, err
+	}
+
+	_, _, resolvedExplicit := s.rt.resolveSkillsTurnContext(cfg, req.ExplicitSkills)
+	effectivePrompt := req.Prompt
+	if strings.TrimSpace(effectivePrompt) == "" {
+		if len(resolvedExplicit) > 0 {
+			effectivePrompt = formatExplicitSkillsPrompt(resolvedExplicit)
+		} else if len(req.AttachPaths) == 0 {
+			return SendMessageAck{}, errors.New("선택한 스킬이 비활성화되었거나 유효하지 않습니다")
+		}
 	}
 
 	mode := req.Mode
@@ -437,6 +469,14 @@ func (s *ChatService) SendMessage(req SendMessageRequest) (SendMessageAck, error
 	}
 
 	s.rt.runsMu.Lock()
+	if s.rt.wsTransitioning {
+		s.rt.runsMu.Unlock()
+		return SendMessageAck{}, errors.New("워크스페이스 전환 또는 원격 동기화가 진행 중입니다")
+	}
+	if s.rt.currentWorkspace() != ws {
+		s.rt.runsMu.Unlock()
+		return SendMessageAck{}, errors.New("워크스페이스가 변경되어 다시 전송하세요")
+	}
 	if _, busy := s.rt.activeRuns[sessID]; busy {
 		s.rt.runsMu.Unlock()
 		return SendMessageAck{}, errors.New("이미 응답을 생성 중입니다")
@@ -463,8 +503,8 @@ func (s *ChatService) SendMessage(req SendMessageRequest) (SendMessageAck, error
 		}
 	}
 
-	if (len(sess.Messages) == 0 || sess.Title == "새 대화") && strings.TrimSpace(req.Prompt) != "" {
-		title := strings.TrimSpace(req.Prompt)
+	if (len(sess.Messages) == 0 || sess.Title == "새 대화") && strings.TrimSpace(effectivePrompt) != "" {
+		title := strings.TrimSpace(effectivePrompt)
 		if len([]rune(title)) > 36 {
 			title = string([]rune(title)[:36]) + "…"
 		}
@@ -483,7 +523,7 @@ func (s *ChatService) SendMessage(req SendMessageRequest) (SendMessageAck, error
 		ReasoningLevel:    reasoning,
 		PromptProfileID:   promptProfile.ID,
 		PromptProfileName: promptProfile.Name,
-		Content:           req.Prompt,
+		Content:           effectivePrompt,
 		CreatedAt:         now,
 	})
 	sess.UpdatedAt = now
@@ -517,6 +557,8 @@ func (s *ChatService) SendMessage(req SendMessageRequest) (SendMessageAck, error
 			}
 			estAttachToks = estPrep.EstimatedTokens
 		}
+		activeSearchCaps := s.rt.resolveActiveSearchCaps(cfg)
+		skillCat, enabledSkillIDs, explicitSkills := s.rt.resolveSkillsTurnContext(cfg, req.ExplicitSkills)
 		preAssembly := advisor.AssembleAndEvaluateBudget(advisor.TurnRequest{
 			Workspace:                    ws,
 			ProviderID:                   provID,
@@ -532,8 +574,14 @@ func (s *ChatService) SendMessage(req SendMessageRequest) (SendMessageAck, error
 			PinnedWorkspaceRulesToks:     sess.PinnedWorkspaceRulesToks,
 			PinnedWorkspaceRuleFiles:     sess.PinnedWorkspaceRuleFiles,
 			PinnedWorkspaceRulesCaptured: sess.PinnedWorkspaceRulesCaptured,
+			SearchConfig:                 cfg.Search,
+			SearchCaps:                   activeSearchCaps,
+			SkillStore:                   s.rt.SkillStore,
+			EnabledSkillIDs:              enabledSkillIDs,
+			SkillsCatalog:                skillCat.Text,
+			ExplicitSkills:               explicitSkills,
 			History:                      priorHistory,
-			UserPrompt:                   req.Prompt,
+			UserPrompt:                   effectivePrompt,
 		}, estAttachToks)
 		if preAssembly.Budget.IsBudgetBlocked {
 			msg := fmt.Sprintf("프롬프트 예상 토큰(%d)이 모델 가용 예산(%d)의 95%%를 초과했습니다. 첨부를 줄이거나 새 대화를 시작하세요.",
@@ -562,37 +610,47 @@ func (s *ChatService) SendMessage(req SendMessageRequest) (SendMessageAck, error
 		}
 
 		var collectedReads []session.ToolReadRecord
+		var collectedSearchReads []session.SearchReadRecord
+		var collectedSkillReads []session.SkillReadRecord
+		var collectedSkillDrafts []skills.SkillDraft
 		var collectedHandoffs []session.HandoffActionRecord
 
 		turnRes, turnErr := advisor.ExecuteTurn(runCtx, advisor.TurnRequest{
-			Workspace:            ws,
-			HandoffStore:         s.rt.HandoffStore,
-			AllowHandoffWrite:    req.AllowHandoffWrite,
-			Provider:             prov,
-			ProviderID:           provID,
-			BaseURL:              baseURL,
-			Model:                spec,
-			MediaPrefs:           cfg.Media,
-			Vault:                s.rt.Vault,
-			FilesClient:          s.rt.FilesClient,
-			Mode:                     mode,
-			ReasoningLevel:           reasoning,
-			IncludeThoughts:          true,
-			PromptProfileID:          promptProfile.ID,
-			PromptProfileName:        promptProfile.Name,
-			MasterPrompt:             promptProfile.Content,
-			ProfileSwitched:          profileSwitched,
-			AutoLoadWorkspaceRules:   cfg.AutoLoadWorkspaceRules,
+			Workspace:                    ws,
+			HandoffStore:                 s.rt.HandoffStore,
+			AllowHandoffWrite:            req.AllowHandoffWrite,
+			Provider:                     prov,
+			ProviderID:                   provID,
+			BaseURL:                      baseURL,
+			Model:                        spec,
+			MediaPrefs:                   cfg.Media,
+			Vault:                        s.rt.Vault,
+			FilesClient:                  s.rt.FilesClient,
+			Mode:                         mode,
+			ReasoningLevel:               reasoning,
+			IncludeThoughts:              true,
+			PromptProfileID:              promptProfile.ID,
+			PromptProfileName:            promptProfile.Name,
+			MasterPrompt:                 promptProfile.Content,
+			ProfileSwitched:              profileSwitched,
+			AutoLoadWorkspaceRules:       cfg.AutoLoadWorkspaceRules,
 			PinnedProjectMap:             sess.PinnedProjectMap,
 			PinnedProjectMapToks:         sess.PinnedProjectMapToks,
 			PinnedWorkspaceRules:         sess.PinnedWorkspaceRules,
 			PinnedWorkspaceRulesToks:     sess.PinnedWorkspaceRulesToks,
 			PinnedWorkspaceRuleFiles:     sess.PinnedWorkspaceRuleFiles,
 			PinnedWorkspaceRulesCaptured: sess.PinnedWorkspaceRulesCaptured,
+			SearchRouter:                 s.rt.SearchRouter,
+			SearchConfig:                 cfg.Search,
+			SearchCaps:                   activeSearchCaps,
+			SkillStore:                   s.rt.SkillStore,
+			EnabledSkillIDs:              enabledSkillIDs,
+			SkillsCatalog:                skillCat.Text,
+			ExplicitSkills:               explicitSkills,
 			History:                      priorHistory,
-			ExistingRefs:         sess.RemoteFiles,
-			UserPrompt:           req.Prompt,
-			AttachPaths:          req.AttachPaths,
+			ExistingRefs:                 sess.RemoteFiles,
+			UserPrompt:                   effectivePrompt,
+			AttachPaths:                  req.AttachPaths,
 		}, advisor.TurnCallbacks{
 			OnState: func(st session.ChatRunState, detail string) {
 				s.rt.emit(EventChatState, ChatStateEvent{
@@ -627,6 +685,33 @@ func (s *ChatService) SendMessage(req SendMessageRequest) (SendMessageAck, error
 					Record:    rec,
 				})
 			},
+			OnSearchRead: func(rec session.SearchReadRecord) {
+				collectedSearchReads = append(collectedSearchReads, rec)
+				s.rt.emit(EventChatSearchRead, SearchReadEvent{
+					SessionID: sessID,
+					RunID:     runID,
+					MessageID: assistantMsgID,
+					Record:    rec,
+				})
+			},
+			OnSkillRead: func(rec session.SkillReadRecord) {
+				collectedSkillReads = append(collectedSkillReads, rec)
+				s.rt.emit(EventChatSkillRead, SkillReadEvent{
+					SessionID: sessID,
+					RunID:     runID,
+					MessageID: assistantMsgID,
+					Record:    rec,
+				})
+			},
+			OnSkillDraft: func(draft skills.SkillDraft) {
+				collectedSkillDrafts = append(collectedSkillDrafts, draft)
+				s.rt.emit(EventChatSkillDraft, SkillDraftEvent{
+					SessionID: sessID,
+					RunID:     runID,
+					MessageID: assistantMsgID,
+					Draft:     draft,
+				})
+			},
 			OnHandoffAction: func(act session.HandoffActionRecord) {
 				collectedHandoffs = append(collectedHandoffs, act)
 				_ = ws.Rescan()
@@ -636,7 +721,7 @@ func (s *ChatService) SendMessage(req SendMessageRequest) (SendMessageAck, error
 					MessageID: assistantMsgID,
 					Action:    act,
 				})
-				if docs, herr := s.rt.HandoffStore.List(ws.RootPath(), ws.WorkspaceHash()); herr == nil {
+				if docs, herr := s.rt.HandoffStore.ListForTarget(ws.RootPath(), ws.WorkspaceHash(), ws.IsRemote()); herr == nil {
 					s.rt.emit(EventHandoffUpdated, HandoffUpdatedEvent{
 						WorkspaceHash: ws.WorkspaceHash(),
 						Docs:          docs,
@@ -668,6 +753,9 @@ func (s *ChatService) SendMessage(req SendMessageRequest) (SendMessageAck, error
 		hasPartial := strings.TrimSpace(turnRes.AssistantText) != "" ||
 			strings.TrimSpace(turnRes.ThoughtText) != "" ||
 			len(collectedReads) > 0 ||
+			len(collectedSearchReads) > 0 ||
+			len(collectedSkillReads) > 0 ||
+			len(collectedSkillDrafts) > 0 ||
 			len(collectedHandoffs) > 0
 
 		if turnErr != nil {
@@ -683,7 +771,7 @@ func (s *ChatService) SendMessage(req SendMessageRequest) (SendMessageAck, error
 						ws.WorkspaceHash(), sessID, assistantMsgID, mode, spec.ID, reasoning,
 						promptProfile.ID, promptProfile.Name,
 						"cancelled", "", partialBody, turnRes.ThoughtText,
-						collectedReads, collectedHandoffs, turnRes,
+						collectedReads, collectedSearchReads, collectedSkillReads, toSkillDraftRecords(collectedSkillDrafts), collectedHandoffs, turnRes,
 					); saveErr != nil {
 						s.rt.emit(EventChatError, ChatErrorEvent{
 							SessionID: sessID,
@@ -731,7 +819,7 @@ func (s *ChatService) SendMessage(req SendMessageRequest) (SendMessageAck, error
 					ws.WorkspaceHash(), sessID, assistantMsgID, mode, spec.ID, reasoning,
 					promptProfile.ID, promptProfile.Name,
 					"error", sanErr, partialBody, turnRes.ThoughtText,
-					collectedReads, collectedHandoffs, turnRes,
+					collectedReads, collectedSearchReads, collectedSkillReads, toSkillDraftRecords(collectedSkillDrafts), collectedHandoffs, turnRes,
 				); saveErr != nil {
 					saveFailed = true
 					sanErr = secret.Sanitize(fmt.Sprintf("%s (부분 답변 저장 실패 — 화면의 응답을 복사해 보존하세요: %v)", sanErr, saveErr))
@@ -769,7 +857,7 @@ func (s *ChatService) SendMessage(req SendMessageRequest) (SendMessageAck, error
 			ws.WorkspaceHash(), sessID, assistantMsgID, mode, spec.ID, reasoning,
 			promptProfile.ID, promptProfile.Name,
 			"complete", "", turnRes.AssistantText, turnRes.ThoughtText,
-			turnRes.ToolReads, turnRes.HandoffActions, turnRes,
+			turnRes.ToolReads, turnRes.SearchReads, turnRes.SkillReads, toSkillDraftRecords(turnRes.SkillDrafts), turnRes.HandoffActions, turnRes,
 		); saveErr != nil {
 			s.rt.emit(EventChatError, ChatErrorEvent{
 				SessionID: sessID,
@@ -924,6 +1012,9 @@ func (s *ChatService) appendAssistantAndSave(
 	text string,
 	thoughtText string,
 	reads []session.ToolReadRecord,
+	searchReads []session.SearchReadRecord,
+	skillReads []session.SkillReadRecord,
+	skillDrafts []session.SkillDraftRecord,
 	handoffs []session.HandoffActionRecord,
 	res advisor.TurnResult,
 ) error {
@@ -976,12 +1067,63 @@ func (s *ChatService) appendAssistantAndSave(
 		Content:           text,
 		ThoughtContent:    thoughtText,
 		ToolReads:         reads,
+		SearchReads:       searchReads,
+		SkillReads:        skillReads,
+		SkillDrafts:       skillDrafts,
 		HandoffActions:    handoffs,
 		Usage:             &usage,
 		CreatedAt:         now,
 	})
 	sess.UpdatedAt = now
 	return s.rt.SessionStore.Save(sess)
+}
+
+func formatExplicitSkillsPrompt(names []string) string {
+	parts := make([]string, 0, len(names))
+	for _, n := range names {
+		clean := strings.TrimSpace(n)
+		if clean != "" {
+			parts = append(parts, "/"+clean)
+		}
+	}
+	return strings.Join(parts, " ")
+}
+
+func toSkillDraftRecords(drafts []skills.SkillDraft) []session.SkillDraftRecord {
+	if len(drafts) == 0 {
+		return nil
+	}
+	out := make([]session.SkillDraftRecord, 0, len(drafts))
+	for _, d := range drafts {
+		var metaCopy map[string]string
+		if len(d.Metadata) > 0 {
+			metaCopy = make(map[string]string, len(d.Metadata))
+			for k, v := range d.Metadata {
+				metaCopy[k] = v
+			}
+		}
+		var resCopy map[string]string
+		if len(d.Resources) > 0 {
+			resCopy = make(map[string]string, len(d.Resources))
+			for k, v := range d.Resources {
+				resCopy[k] = v
+			}
+		}
+		out = append(out, session.SkillDraftRecord{
+			Name:             d.Name,
+			Description:      d.Description,
+			License:          d.License,
+			Compatibility:    d.Compatibility,
+			Metadata:         metaCopy,
+			AllowedTools:     append([]string(nil), d.AllowedTools...),
+			Body:             d.Body,
+			Resources:        resCopy,
+			RawMarkdown:      d.RawMarkdown,
+			Valid:            d.Valid,
+			ValidationErrors: append([]string(nil), d.ValidationErrors...),
+		})
+	}
+	return out
 }
 
 func (s *ChatService) clearRun(sessionID string) {

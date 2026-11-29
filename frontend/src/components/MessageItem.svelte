@@ -3,6 +3,10 @@
     ReasoningLevel,
     type ChatMessage,
   } from '../../bindings/codementor/internal/session/models.js';
+  import type { SearchCapabilities } from '../../bindings/codementor/internal/search/models.js';
+  import type { SlotStatus } from '../../bindings/codementor/internal/secret/models.js';
+  import type { SkillDraft } from '../../bindings/codementor/internal/skills/models.js';
+  import { extractErrorMessage } from '../lib/bridge.js';
   import { renderMarkdown } from '../lib/markdown.js';
   import { enhanceRichMarkdown, type VisualZoomPayload } from '../lib/richRender.js';
   import {
@@ -16,7 +20,16 @@
     message: ChatMessage;
     isStreaming?: boolean;
     hasWorkspace: boolean;
+    hasActiveModel?: boolean;
+    searchCaps?: SearchCapabilities[];
+    searchStatuses?: SlotStatus[];
+    skillDrafts?: SkillDraft[];
+    onSwitchSearchEngine?: (engineId: string) => void;
+    onOpenSettings?: () => void;
     onDraftHandoff: (messageId: string) => void;
+    onDraftSkillFromMessage?: (messageId: string) => void;
+    onEditSkillDraft?: (draft: SkillDraft) => void;
+    onApproveSkillDraft?: (draft: SkillDraft) => Promise<void>;
     onOpenHandoffDoc: (docId: string) => void;
     onZoomVisual?: (payload: VisualZoomPayload) => void;
   }
@@ -25,15 +38,83 @@
     message,
     isStreaming = false,
     hasWorkspace,
+    hasActiveModel = false,
+    searchCaps = [],
+    searchStatuses = [],
+    skillDrafts = [],
+    onSwitchSearchEngine,
+    onOpenSettings,
     onDraftHandoff,
+    onDraftSkillFromMessage,
+    onEditSkillDraft,
+    onApproveSkillDraft,
     onOpenHandoffDoc,
     onZoomVisual,
   }: Props = $props();
 
   let readsExpanded = $state(false);
+  let searchExpanded = $state(false);
+  let skillsExpanded = $state(false);
   let thoughtExpanded = $state(false);
+  let expandedDraftPreview = $state<Record<number, boolean>>({});
+  let savingDraftIdx = $state<number | null>(null);
+  let savedDraftIdx = $state<Record<number, boolean>>({});
+  let draftErrByIdx = $state<Record<number, string>>({});
   let copied = $state(false);
   let copyTimer: ReturnType<typeof setTimeout> | null = null;
+
+  async function approveDraft(idx: number, draft: SkillDraft) {
+    if (!onApproveSkillDraft || savingDraftIdx !== null) return;
+    savingDraftIdx = idx;
+    draftErrByIdx = { ...draftErrByIdx, [idx]: '' };
+    try {
+      await onApproveSkillDraft(draft);
+      savedDraftIdx = { ...savedDraftIdx, [idx]: true };
+    } catch (err) {
+      draftErrByIdx = { ...draftErrByIdx, [idx]: extractErrorMessage(err) };
+    } finally {
+      savingDraftIdx = null;
+    }
+  }
+
+  function engineDisplayName(id: string): string {
+    const found = searchCaps.find((c) => c.engineId === id);
+    return found?.displayName || id || 'Search';
+  }
+
+  function truncateQuery(q: string, maxLen = 34): string {
+    const clean = (q || '').trim();
+    if (clean.length <= maxLen) return clean;
+    return `${clean.slice(0, maxLen)}…`;
+  }
+
+  function isSafeWebURL(raw: string): boolean {
+    return /^https?:\/\//i.test((raw || '').trim());
+  }
+
+  let searchReads = $derived(message.searchReads ?? []);
+  let skillReads = $derived(message.skillReads ?? []);
+
+  let quotaFailedEngines = $derived.by<string[]>(() => {
+    const set = new Set<string>();
+    for (const r of searchReads) {
+      if (r.errorCode === 'ERR_SEARCH_QUOTA' && r.engineId) {
+        set.add(r.engineId);
+      }
+    }
+    return Array.from(set);
+  });
+
+  let alternativeEngines = $derived.by<SearchCapabilities[]>(() => {
+    if (quotaFailedEngines.length === 0) return [];
+    const failed = new Set(quotaFailedEngines);
+    const configuredIds = new Set(
+      searchStatuses
+        .filter((s) => s.configured && s.slot.startsWith('search:'))
+        .map((s) => s.slot.slice('search:'.length))
+    );
+    return searchCaps.filter((c) => configuredIds.has(c.engineId) && !failed.has(c.engineId));
+  });
 
   function copyText() {
     if (!message.content) return;
@@ -133,6 +214,190 @@
       </div>
     {/if}
 
+    {#if searchReads.length > 0}
+      {@const firstSr = searchReads[0]}
+      <div class="reads-box search-box">
+        <button
+          type="button"
+          class="reads-toggle mono"
+          aria-expanded={searchExpanded}
+          onclick={() => (searchExpanded = !searchExpanded)}
+        >
+          <span class="search-summary">
+            {searchExpanded ? '▾' : '▸'} SEARCH
+            {#if searchReads.length === 1}
+              · {engineDisplayName(firstSr.engineId)}
+              {#if firstSr.fallbackFrom}
+                ({engineDisplayName(firstSr.fallbackFrom)} 폴백)
+              {/if}
+              · "{truncateQuery(firstSr.queryOrUrl)}"
+              {#if firstSr.errorCode}
+                ({firstSr.errorCode})
+              {:else}
+                ({firstSr.resultCount}건)
+              {/if}
+            {:else}
+              · {searchReads.length} web call{searchReads.length > 1 ? 's' : ''}
+            {/if}
+          </span>
+        </button>
+        {#if searchExpanded}
+          <ul class="search-list">
+            {#each searchReads as sr, idx (`${sr.toolName}-${sr.engineId}-${idx}`)}
+              <li class="search-entry">
+                <div class="search-entry-head mono">
+                  <span class="read-tool">{sr.toolName}</span>
+                  <span class="search-eng">{engineDisplayName(sr.engineId)}</span>
+                  {#if sr.fallbackFrom}
+                    <span class="search-fb">← {engineDisplayName(sr.fallbackFrom)} 한도 초과 자동 폴백</span>
+                  {/if}
+                  <span class="read-bytes">{formatBytes(sr.bytesReturned)} · {sr.durationMs}ms</span>
+                </div>
+                <div class="search-query mono">{sr.queryOrUrl}</div>
+                {#if sr.errorCode}
+                  <div class="search-err mono">{sr.errorCode}</div>
+                {:else if sr.sources && sr.sources.length > 0}
+                  <ul class="search-sources">
+                    {#each sr.sources as src, sidx (`${src.url}-${sidx}`)}
+                      <li>
+                        {#if isSafeWebURL(src.url)}
+                          <a href={src.url} target="_blank" rel="noopener noreferrer" class="src-link">
+                            {src.title || src.url}
+                          </a>
+                        {:else}
+                          <span class="src-title">{src.title || src.url}</span>
+                        {/if}
+                        {#if src.snippet}
+                          <div class="src-snippet">{src.snippet}</div>
+                        {/if}
+                      </li>
+                    {/each}
+                  </ul>
+                {/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </div>
+    {/if}
+
+    {#if skillReads.length > 0}
+      {@const firstSk = skillReads[0]}
+      <div class="reads-box">
+        <button
+          type="button"
+          class="reads-toggle mono"
+          aria-expanded={skillsExpanded}
+          onclick={() => (skillsExpanded = !skillsExpanded)}
+        >
+          <span class="search-summary">
+            {skillsExpanded ? '▾' : '▸'} SKILL
+            {#if skillReads.length === 1}
+              · {firstSk.skillName}
+              {#if firstSk.relPath}
+                ({firstSk.relPath})
+              {:else}
+                (Read-Only)
+              {/if}
+            {:else}
+              · {skillReads.length} skill call{skillReads.length > 1 ? 's' : ''}
+            {/if}
+          </span>
+        </button>
+        {#if skillsExpanded}
+          <ul class="reads-list mono">
+            {#each skillReads as sr, sidx (`${sr.toolName}-${sr.skillName}-${sidx}`)}
+              <li>
+                <span class="read-tool">{sr.toolName}</span>
+                <span class="read-path">
+                  {sr.skillName}{sr.relPath ? `/${sr.relPath}` : ''}
+                  {#if sr.errorCode}
+                    <span class="search-err">({sr.errorCode})</span>
+                  {/if}
+                </span>
+                <span class="read-bytes">{formatBytes(sr.bytesRead)} · {sr.durationMs}ms</span>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </div>
+    {/if}
+
+    {#if !isStreaming && quotaFailedEngines.length > 0}
+      <div class="quota-switch-bar" role="status">
+        <span class="quota-msg mono">
+          {quotaFailedEngines.map(engineDisplayName).join(', ')} 한도 초과(ERR_SEARCH_QUOTA)
+        </span>
+        <div class="quota-actions">
+          {#if alternativeEngines.length > 0}
+            <span class="quota-hint">다른 등록된 엔진으로 전환:</span>
+            {#each alternativeEngines as alt (alt.engineId)}
+              <button
+                type="button"
+                class="quota-switch-btn mono"
+                onclick={() => onSwitchSearchEngine?.(alt.engineId)}
+              >
+                {alt.displayName}로 전환
+              </button>
+            {/each}
+          {:else}
+            <button type="button" class="quota-switch-btn" onclick={() => onOpenSettings?.()}>
+              Settings &gt; 검색 열기
+            </button>
+          {/if}
+        </div>
+      </div>
+    {/if}
+
+    {#if skillDrafts.length > 0}
+      <div class="handoff-cards">
+        {#each skillDrafts as sd, sidx (`${sd.name}-${sidx}`)}
+          <div class="skill-draft-card">
+            <div class="ho-main">
+              <span class="ho-badge mono">SKILL DRAFT</span>
+              <span class="ho-file mono" title={sd.name}>{sd.name || 'unnamed-skill'}</span>
+              <span class="draft-valid mono" class:ok={sd.valid} class:warn={!sd.valid}>
+                {sd.valid ? '✓ 규격 통과' : '⚠ 확인 필요'}
+              </span>
+            </div>
+            {#if sd.description}
+              <div class="draft-desc">{sd.description}</div>
+            {/if}
+            {#if expandedDraftPreview[sidx]}
+              <pre class="draft-raw mono">{sd.rawMarkdown}</pre>
+            {/if}
+            {#if draftErrByIdx[sidx]}
+              <div class="search-err mono">{draftErrByIdx[sidx]}</div>
+            {/if}
+            <div class="draft-actions">
+              <button
+                type="button"
+                class="ho-open-btn"
+                onclick={() => (expandedDraftPreview = { ...expandedDraftPreview, [sidx]: !expandedDraftPreview[sidx] })}
+              >
+                {expandedDraftPreview[sidx] ? '미리보기 접기' : '미리보기'}
+              </button>
+              <button type="button" class="ho-open-btn" onclick={() => onEditSkillDraft?.(sd)}>
+                편집 후 저장
+              </button>
+              {#if savedDraftIdx[sidx]}
+                <span class="draft-saved mono">✓ 저장 및 활성화됨</span>
+              {:else}
+                <button
+                  type="button"
+                  class="ho-open-btn primary"
+                  disabled={!sd.valid || savingDraftIdx === sidx}
+                  onclick={() => approveDraft(sidx, sd)}
+                >
+                  {savingDraftIdx === sidx ? '저장 중...' : '저장 후 켜기'}
+                </button>
+              {/if}
+            </div>
+          </div>
+        {/each}
+      </div>
+    {/if}
+
     {#if message.handoffActions && message.handoffActions.length > 0}
       <div class="handoff-cards">
         {#each message.handoffActions as act, i (`${act.docId}-${i}`)}
@@ -176,6 +441,15 @@
             onclick={() => onDraftHandoff(message.messageId)}
           >
             Hand-off 초안 ↗
+          </button>
+          <button
+            type="button"
+            class="act-btn"
+            disabled={!hasWorkspace || !hasActiveModel}
+            onclick={() => onDraftSkillFromMessage?.(message.messageId)}
+            title="이 답변을 재사용 가능한 표준 SKILL.md 초안으로 변환"
+          >
+            스킬 초안 ↗
           </button>
           <button type="button" class="act-btn" onclick={copyText}>
             {copied ? '복사됨' : '복사'}
@@ -451,15 +725,17 @@
     padding-top: 8px;
     border-top: 1px solid var(--border-hairline);
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    gap: 6px;
   }
 
   .action-btns {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
   }
 
   .act-btn {
@@ -491,5 +767,194 @@
   .usage-text {
     font-size: 10.5px;
     color: var(--ink-muted);
+  }
+
+  .search-summary {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .search-list {
+    margin: 0;
+    padding: 6px 8px;
+    list-style: none;
+    border-top: 1px solid var(--border-hairline);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .search-entry {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+  }
+
+  .search-entry-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    font-size: 10.5px;
+  }
+
+  .search-eng {
+    font-weight: 600;
+    color: var(--ink-primary);
+  }
+
+  .search-fb {
+    color: var(--status-warn-ink);
+    font-size: 10px;
+  }
+
+  .search-query {
+    font-size: 11px;
+    color: var(--ink-secondary);
+    word-break: break-word;
+  }
+
+  .search-err {
+    font-size: 10.5px;
+    color: var(--status-err-ink);
+  }
+
+  .search-sources {
+    margin: 2px 0 0;
+    padding-left: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 11.5px;
+  }
+
+  .src-link {
+    color: var(--accent-primary);
+    text-decoration: underline;
+    word-break: break-word;
+  }
+
+  .src-title {
+    color: var(--ink-primary);
+    font-weight: 600;
+    word-break: break-word;
+  }
+
+  .src-snippet {
+    color: var(--ink-secondary);
+    font-size: 11px;
+    line-height: 1.4;
+    word-break: break-word;
+  }
+
+  .quota-switch-bar {
+    margin-bottom: 8px;
+    padding: 6px 8px;
+    background: var(--status-warn-bg);
+    border: 1px solid #f0d7a8;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    font-size: 11px;
+  }
+
+  .quota-msg {
+    color: var(--status-warn-ink);
+    font-weight: 700;
+  }
+
+  .quota-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+  }
+
+  .quota-hint {
+    color: var(--ink-secondary);
+  }
+
+  .quota-switch-btn {
+    height: 22px;
+    padding: 0 7px;
+    font-size: 10.5px;
+    font-weight: 600;
+    background: var(--bg-surface);
+    border: 1px solid var(--status-warn-ink);
+    color: var(--status-warn-ink);
+  }
+
+  .quota-switch-btn:hover {
+    background: var(--accent-primary);
+    border-color: var(--accent-primary);
+    color: var(--ink-on-accent);
+  }
+
+  .skill-draft-card {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding: 6px 8px;
+    background: var(--bg-canvas);
+    border: 1px solid var(--accent-primary);
+    border-radius: var(--radius-xs);
+  }
+
+  .draft-valid {
+    font-size: 9.5px;
+    font-weight: 700;
+    padding: 0 4px;
+    flex-shrink: 0;
+  }
+
+  .draft-valid.ok {
+    background: var(--status-ro-bg);
+    color: var(--status-ro-ink);
+  }
+
+  .draft-valid.warn {
+    background: var(--status-warn-bg);
+    color: var(--status-warn-ink);
+  }
+
+  .draft-desc {
+    font-size: 11px;
+    color: var(--ink-secondary);
+    line-height: 1.4;
+    word-break: break-word;
+  }
+
+  .draft-raw {
+    margin: 0;
+    padding: 6px;
+    max-height: 160px;
+    overflow: auto;
+    font-size: 10.5px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-hairline);
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
+  .draft-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+  }
+
+  .ho-open-btn.primary {
+    background: var(--accent-primary);
+    border-color: var(--accent-primary);
+    color: var(--ink-on-accent);
+  }
+
+  .draft-saved {
+    font-size: 10.5px;
+    font-weight: 700;
+    color: var(--status-ro-ink);
   }
 </style>

@@ -221,7 +221,7 @@ func (w *Workspace) searchOneFile(ctx context.Context, relPath string, qLower st
 		if strings.Contains(strings.ToLower(line), qLower) {
 			snippet := strings.TrimSpace(line)
 			if len(snippet) > 200 {
-				snippet = snippet[:200] + "..."
+				snippet = string(TrimTrailingPartialUTF8([]byte(snippet[:200]))) + "..."
 			}
 			out = append(out, TextMatch{
 				RelPath:    relPath,

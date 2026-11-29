@@ -3,8 +3,10 @@ package main
 import (
 	"embed"
 	"log"
+	"os"
 
 	"codementor/internal/app"
+	"codementor/internal/gitremote"
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
@@ -12,6 +14,10 @@ import (
 var assets embed.FS
 
 func main() {
+	if os.Getenv(gitremote.EnvAskPassMode) == "1" {
+		os.Exit(gitremote.RunAskPassClient(os.Args[1:]))
+	}
+
 	rt, err := app.Bootstrap()
 	if err != nil {
 		log.Fatalf("CodeMentor bootstrap failed: %v", err)
@@ -23,6 +29,9 @@ func main() {
 		Services: []application.Service{
 			application.NewService(rt.WorkspaceService),
 			application.NewService(rt.ConfigSecretService),
+			application.NewService(rt.SearchService),
+			application.NewService(rt.SkillService),
+			application.NewService(rt.GitService),
 			application.NewService(rt.ChatService),
 			application.NewService(rt.HandoffService),
 			application.NewService(rt.WindowService),
@@ -45,7 +54,7 @@ func main() {
 		MinWidth:         360,
 		MinHeight:        540,
 		AlwaysOnTop:      rt.InitialAlwaysOnTop(),
-		EnableFileDrop:   true,
+		EnableFileDrop:   false,
 		BackgroundColour: application.NewRGB(246, 247, 248),
 		URL:              "/",
 	})

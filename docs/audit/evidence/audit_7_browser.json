@@ -1,0 +1,45 @@
+{
+  "host": "Wails server mode, production frontend, headless Microsoft Edge, synthetic app state and loopback provider",
+  "version": "0.6.0",
+  "releaseSHA256": "9fba17a5e5c5139274408532262320b761058a5e909c75dd72f7a28b78414361",
+  "browser": {
+    "audit-direct": {
+      "modeSwitch": false,
+      "beforeMetadata": true,
+      "afterSwitchMetadata": true,
+      "onDiskMetadata": true,
+      "bodyIntact": true,
+      "closedAfterSave": false
+    },
+    "audit-block": {
+      "modeSwitch": true,
+      "beforeMetadata": true,
+      "afterSwitchMetadata": true,
+      "onDiskMetadata": true,
+      "bodyIntact": true,
+      "closedAfterSave": false
+    },
+    "audit-flow": {
+      "modeSwitch": true,
+      "beforeMetadata": true,
+      "afterSwitchMetadata": false,
+      "onDiskMetadata": false,
+      "bodyIntact": true,
+      "closedAfterSave": false
+    },
+    "skillOnly": {
+      "remainingInput": "",
+      "enabled": true,
+      "calls": 1,
+      "skillTools": [
+        "read_skill",
+        "read_skill_resource",
+        "propose_skill_draft"
+      ]
+    },
+    "overflow": {
+      "344": false,
+      "404": false
+    }
+  }
+}

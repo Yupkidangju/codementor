@@ -7,6 +7,7 @@
   } from '../../bindings/codementor/internal/session/models.js';
   import type { FileEntry } from '../../bindings/codementor/internal/workspace/models.js';
   import type { BudgetCheckResult } from '../../bindings/codementor/internal/llm/multimodal/models.js';
+  import type { SkillMeta } from '../../bindings/codementor/internal/skills/models.js';
   import { bridge } from '../lib/bridge.js';
   import { estimateTextTokens, formatBytes, formatTokenCount } from '../lib/tokens.js';
 
@@ -16,6 +17,7 @@
     hasActiveModel: boolean;
     attachedPaths: string[];
     plannedAttachments: AttachmentInput[];
+    enabledSkills?: SkillMeta[];
     budget: BudgetCheckResult;
     attachmentError: string;
     activeRemoteCount: number;
@@ -24,7 +26,7 @@
     onOpenFilesDrawer: () => void;
     onNewSession: () => void;
     onCleanupRemoteFiles: () => void;
-    onSend: (prompt: string, allowHandoffWrite: boolean) => void;
+    onSend: (prompt: string, allowHandoffWrite: boolean, explicitSkills: string[]) => void;
     onCancel: () => void;
   }
 
@@ -34,6 +36,7 @@
     hasActiveModel,
     attachedPaths,
     plannedAttachments,
+    enabledSkills = [],
     budget,
     attachmentError,
     activeRemoteCount,
@@ -48,6 +51,7 @@
 
   let prompt = $state('');
   let allowHandoffWrite = $state(false);
+  let selectedSkills = $state<string[]>([]);
   let textareaEl: HTMLTextAreaElement | undefined = $state();
 
   // '@file' inline autocomplete state
@@ -56,6 +60,31 @@
   let mentionStartIdx = $state(-1);
   let mentionItems = $state<FileEntry[]>([]);
   let mentionIdx = $state(0);
+
+  // '/skill' inline autocomplete state
+  let slashOpen = $state(false);
+  let slashQuery = $state('');
+  let slashStartIdx = $state(-1);
+  let slashIdx = $state(0);
+
+  let slashItems = $derived.by<SkillMeta[]>(() => {
+    const q = slashQuery.trim().toLowerCase();
+    return enabledSkills
+      .filter(
+        (s) =>
+          s.enabled &&
+          s.valid &&
+          (q === '' || s.name.toLowerCase().includes(q) || s.description.toLowerCase().includes(q))
+      )
+      .slice(0, 6);
+  });
+
+  $effect(() => {
+    const validEnabled = new Set(enabledSkills.filter((s) => s.enabled && s.valid).map((s) => s.name));
+    if (selectedSkills.some((name) => !validEnabled.has(name))) {
+      selectedSkills = selectedSkills.filter((name) => validEnabled.has(name));
+    }
+  });
 
   let isIdle = $derived(
     runState === ChatRunState.RunStateIdle || runState === ChatRunState.RunStateError
@@ -84,7 +113,7 @@
       hasActiveModel &&
       !hasAttachmentError &&
       !isBlocked &&
-      (prompt.trim() !== '' || attachedPaths.length > 0)
+      (prompt.trim() !== '' || attachedPaths.length > 0 || selectedSkills.length > 0)
   );
 
   function transportLabel(t: IngestTransport, k: AttachmentKind): string {
@@ -120,6 +149,7 @@
     resizeTextarea();
     if (!textareaEl || !hasWorkspace) {
       mentionOpen = false;
+      slashOpen = false;
       return;
     }
     const pos = textareaEl.selectionStart ?? prompt.length;
@@ -127,12 +157,55 @@
     const match = before.match(/(?:^|\s)@([^\s@]*)$/);
     if (match) {
       mentionOpen = true;
+      slashOpen = false;
       mentionQuery = match[1];
       mentionStartIdx = pos - match[1].length - 1;
       void refreshMentionMatches(mentionQuery);
-    } else {
-      mentionOpen = false;
+      return;
     }
+    mentionOpen = false;
+
+    const slashMatch = before.match(/(?:^|\s)\/([a-z0-9-]*)$/i);
+    if (slashMatch && enabledSkills.length > 0) {
+      slashOpen = true;
+      slashQuery = slashMatch[1];
+      slashStartIdx = pos - slashMatch[1].length - 1;
+      slashIdx = 0;
+    } else {
+      slashOpen = false;
+    }
+  }
+
+  function pickSlashSkill(sk: SkillMeta) {
+    if (!selectedSkills.includes(sk.name)) {
+      selectedSkills = [...selectedSkills, sk.name];
+    }
+    if (slashStartIdx >= 0 && textareaEl) {
+      const pos = textareaEl.selectionStart ?? prompt.length;
+      const before = prompt.slice(0, slashStartIdx);
+      const after = prompt.slice(pos);
+      prompt = before + after;
+    }
+    slashOpen = false;
+    slashQuery = '';
+    slashStartIdx = -1;
+    requestAnimationFrame(() => {
+      resizeTextarea();
+      textareaEl?.focus();
+    });
+  }
+
+  function removeSelectedSkill(name: string) {
+    selectedSkills = selectedSkills.filter((n) => n !== name);
+  }
+
+  function triggerSlashButton() {
+    if (!hasWorkspace || isRunning || enabledSkills.length === 0) return;
+    slashOpen = !slashOpen;
+    slashQuery = '';
+    slashStartIdx = -1;
+    slashIdx = 0;
+    mentionOpen = false;
   }
 
   function pickMention(entry: FileEntry) {
@@ -170,11 +243,14 @@
     if (!canSend) return;
     const text = prompt;
     const handoffWrite = allowHandoffWrite;
+    const skillsList = [...selectedSkills];
     prompt = '';
     allowHandoffWrite = false;
+    selectedSkills = [];
     mentionOpen = false;
+    slashOpen = false;
     requestAnimationFrame(resizeTextarea);
-    onSend(text, handoffWrite);
+    onSend(text, handoffWrite, skillsList);
   }
 
   function handleKeyDown(ev: KeyboardEvent) {
@@ -197,6 +273,29 @@
       if (ev.key === 'Escape') {
         ev.preventDefault();
         mentionOpen = false;
+        return;
+      }
+    }
+
+    if (slashOpen && slashItems.length > 0) {
+      if (ev.key === 'ArrowDown') {
+        ev.preventDefault();
+        slashIdx = (slashIdx + 1) % slashItems.length;
+        return;
+      }
+      if (ev.key === 'ArrowUp') {
+        ev.preventDefault();
+        slashIdx = (slashIdx - 1 + slashItems.length) % slashItems.length;
+        return;
+      }
+      if (ev.key === 'Enter' || ev.key === 'Tab') {
+        ev.preventDefault();
+        pickSlashSkill(slashItems[slashIdx]);
+        return;
+      }
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        slashOpen = false;
         return;
       }
     }
@@ -227,8 +326,45 @@
     </div>
   {/if}
 
-  {#if attachedPaths.length > 0}
+  {#if slashOpen}
+    <div class="mention-popover" role="listbox" aria-label="스킬 자동완성">
+      {#if slashItems.length === 0}
+        <div class="slash-empty mono">활성화된 스킬이 없습니다 (상단 SKILLS에서 켜세요)</div>
+      {:else}
+        {#each slashItems as sk, idx (sk.name)}
+          <button
+            type="button"
+            role="option"
+            aria-selected={idx === slashIdx}
+            class="mention-item mono"
+            class:selected={idx === slashIdx}
+            onclick={() => pickSlashSkill(sk)}
+          >
+            <span class="m-path">/{sk.name}</span>
+            <span class="m-meta slash-desc">{sk.description}</span>
+          </button>
+        {/each}
+      {/if}
+    </div>
+  {/if}
+
+  {#if attachedPaths.length > 0 || selectedSkills.length > 0}
     <div class="chips-row">
+      {#each selectedSkills as skName (skName)}
+        <span class="file-chip skill-chip mono">
+          <span class="chip-tag">SKILL</span>
+          <span class="chip-name" title={skName}>/{skName}</span>
+          <button
+            type="button"
+            class="chip-rm"
+            disabled={isRunning}
+            onclick={() => removeSelectedSkill(skName)}
+            aria-label={`${skName} 스킬 제거`}
+          >
+            ×
+          </button>
+        </span>
+      {/each}
       {#each attachedPaths as rp (rp)}
         {@const meta = plannedAttachments.find((a) => a.relPath === rp)}
         <span class="file-chip mono">
@@ -276,6 +412,16 @@
       <button
         type="button"
         class="meta-btn"
+        class:active={slashOpen || selectedSkills.length > 0}
+        disabled={!hasWorkspace || isRunning || enabledSkills.length === 0}
+        onclick={triggerSlashButton}
+        title="활성 스킬을 이번 턴에 명시적으로 적용 (/스킬명)"
+      >
+        / 스킬
+      </button>
+      <button
+        type="button"
+        class="meta-btn"
         disabled={!hasWorkspace || isRunning}
         onclick={onOpenFilesDrawer}
       >
@@ -315,7 +461,7 @@
       >
         {formatTokenCount(totalProjectedTokens)} / {formatTokenCount(budget.usableInputBudget)}
       </span>
-      <button type="button" class="meta-btn" disabled={isRunning} onclick={onNewSession}>
+      <button type="button" class="meta-btn" disabled={isRunning || !hasWorkspace} onclick={onNewSession}>
         새 대화
       </button>
     </div>
@@ -326,7 +472,7 @@
       bind:this={textareaEl}
       bind:value={prompt}
       rows="1"
-      disabled={isRunning}
+      disabled={isRunning || !hasWorkspace}
       placeholder={hasWorkspace
         ? hasActiveModel
           ? '질문을 입력하세요 (@파일명, Enter 전송)'
@@ -552,6 +698,11 @@
     background: var(--bg-surface);
   }
 
+  textarea:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+  }
+
   .send-btn {
     height: 40px;
     min-width: 56px;
@@ -571,5 +722,24 @@
   .send-btn.stop {
     background: var(--status-err-ink);
     border-color: var(--status-err-ink);
+  }
+
+  .slash-empty {
+    padding: 6px 8px;
+    font-size: 11px;
+    color: var(--ink-muted);
+  }
+
+  .slash-desc {
+    max-width: 170px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 10px;
+  }
+
+  .skill-chip {
+    border-color: var(--accent-primary);
+    background: var(--accent-tint);
   }
 </style>

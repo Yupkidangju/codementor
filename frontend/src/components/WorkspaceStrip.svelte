@@ -1,41 +1,86 @@
 <script lang="ts">
-  import type {
-    WorkspaceRuleFile,
-    WorkspaceSummary,
+  import {
+    GroundingKind,
+    type WorkspaceRuleFile,
+    type WorkspaceSummary,
   } from '../../bindings/codementor/internal/workspace/models.js';
+  import { bridge, extractErrorMessage } from '../lib/bridge.js';
   import { formatBytes } from '../lib/tokens.js';
 
   interface Props {
     workspace: WorkspaceSummary | null;
     disabled?: boolean;
+    syncing?: boolean;
     autoLoadWorkspaceRules?: boolean;
     onSelectWorkspace: () => void;
+    onOpenRemoteModal?: () => void;
+    onSyncRemoteRepo?: () => void;
+    onSwitchRemoteBranch?: (branch: string) => void;
+    onCloseWorkspace?: () => void;
     onOpenSettings?: () => void;
   }
 
   let {
     workspace,
     disabled = false,
+    syncing = false,
     autoLoadWorkspaceRules = true,
     onSelectWorkspace,
+    onOpenRemoteModal,
+    onSyncRemoteRepo,
+    onSwitchRemoteBranch,
+    onCloseWorkspace,
     onOpenSettings,
   }: Props = $props();
 
   let copied = $state(false);
   let copyTimer: ReturnType<typeof setTimeout> | null = null;
   let rulesOpen = $state(false);
+  let openMenu = $state(false);
+  let branchMenuOpen = $state(false);
+  let branchesLoading = $state(false);
+  let branchList = $state<string[]>([]);
+  let branchError = $state('');
+  let lastResetHash = '';
+  let branchReqSeq = 0;
+
+  $effect(() => {
+    const hash = workspace?.workspaceHash ?? '';
+    if (hash !== lastResetHash) {
+      lastResetHash = hash;
+      branchReqSeq += 1;
+      rulesOpen = false;
+      openMenu = false;
+      branchMenuOpen = false;
+      branchesLoading = false;
+      branchList = [];
+      branchError = '';
+      copied = false;
+    }
+  });
 
   let grounding = $derived(workspace?.grounding ?? null);
+  let isRemote = $derived(
+    grounding !== null &&
+      grounding.kind !== GroundingKind.GroundingLocalFS &&
+      grounding.kind !== GroundingKind.$zero
+  );
   let targetPath = $derived(grounding?.targetPath || workspace?.rootPath || '');
   let displayLabel = $derived(grounding?.displayLabel || 'LOCAL');
   let gitBranch = $derived(grounding?.gitBranch || '');
+  let commitSha = $derived(grounding?.commitSha || '');
+  let remoteSlug = $derived(grounding?.remoteRepoSlug || '');
   let ruleFiles = $derived<WorkspaceRuleFile[]>(grounding?.ruleFiles ?? []);
 
   let compactPath = $derived.by(() => {
+    if (isRemote && remoteSlug) {
+      if (remoteSlug.length <= 26) return remoteSlug;
+      return `…${remoteSlug.slice(-24)}`;
+    }
     const p = targetPath;
     if (!p) return '';
-    if (p.length <= 34) return p;
-    return `${p.slice(0, 14)}…${p.slice(-17)}`;
+    if (p.length <= 32) return p;
+    return `${p.slice(0, 12)}…${p.slice(-17)}`;
   });
 
   function copyTargetPath() {
@@ -47,29 +92,93 @@
       copied = false;
     }, 900);
   }
+
+  async function toggleBranchPopover() {
+    openMenu = false;
+    rulesOpen = false;
+    if (branchMenuOpen) {
+      branchReqSeq += 1;
+      branchMenuOpen = false;
+      branchesLoading = false;
+      return;
+    }
+    const reqSeq = ++branchReqSeq;
+    const targetHash = workspace?.workspaceHash ?? '';
+    branchMenuOpen = true;
+    branchesLoading = true;
+    branchError = '';
+    try {
+      const list = await bridge.git.ListRemoteBranches();
+      if (reqSeq !== branchReqSeq || (workspace?.workspaceHash ?? '') !== targetHash) {
+        return;
+      }
+      branchList = list ?? [];
+    } catch (err) {
+      if (reqSeq !== branchReqSeq || (workspace?.workspaceHash ?? '') !== targetHash) {
+        return;
+      }
+      branchError = extractErrorMessage(err);
+    } finally {
+      if (reqSeq === branchReqSeq) {
+        branchesLoading = false;
+      }
+    }
+  }
 </script>
 
 <div class="ws-strip">
   {#if workspace}
     <div class="ws-info">
+      <span
+        class="ws-conn-dot"
+        class:is-remote={isRemote}
+        aria-hidden="true"
+        title={isRemote ? '원격 Read-Only 미러 연결됨' : '로컬 작업 폴더 연결됨'}
+      ></span>
       <span class="ground-badge mono" title={`현재 그라운딩 대상 (${grounding?.kind || 'local_fs'})`}>
         {displayLabel}
       </span>
       <button
         type="button"
         class="ws-path-btn mono"
-        title={`그라운딩 경로: ${targetPath} (클릭하여 전체 경로 복사)`}
+        title={`그라운딩 경로: ${targetPath} (클릭하여 전체 경로/URL 복사)`}
         onclick={copyTargetPath}
       >
-        {copied ? '경로 복사됨' : compactPath}
+        {copied ? '복사됨' : compactPath}
       </button>
-      {#if gitBranch}
+      {#if isRemote && (gitBranch || commitSha)}
+        <button
+          type="button"
+          class="branch-btn mono"
+          aria-expanded={branchMenuOpen}
+          disabled={disabled || syncing}
+          title={`브랜치 ${gitBranch}${commitSha ? ` (${commitSha})` : ''} — 클릭하여 원격 브랜치 전환`}
+          onclick={toggleBranchPopover}
+        >
+          ⎇ {gitBranch}{commitSha ? `@${commitSha}` : ''} ▾
+        </button>
+      {:else if gitBranch}
         <span
           class="branch-badge mono"
           title=".git/HEAD 읽기 전용 브랜치 힌트 (AI 도구 및 인덱싱에서 .git/은 여전히 차단됨)"
         >
           ⎇ {gitBranch}
         </span>
+      {/if}
+      {#if isRemote && onSyncRemoteRepo}
+        <button
+          type="button"
+          class="sync-btn mono"
+          disabled={disabled || syncing}
+          title="원격 저장소 최신 커밋 동기화 (fetch --depth 1)"
+          onclick={() => {
+            openMenu = false;
+            branchMenuOpen = false;
+            onSyncRemoteRepo?.();
+          }}
+        >
+          {syncing ? '…' : '↻'}
+        </button>
       {/if}
       {#if ruleFiles.length > 0 || !autoLoadWorkspaceRules}
         <button
@@ -80,7 +189,11 @@
           title={autoLoadWorkspaceRules
             ? `감지된 로컬 규칙 파일 ${ruleFiles.length}개 보기`
             : '로컬 규칙 자동 인식 꺼짐 (클릭하여 상세 보기)'}
-          onclick={() => (rulesOpen = !rulesOpen)}
+          onclick={() => {
+            openMenu = false;
+            branchMenuOpen = false;
+            rulesOpen = !rulesOpen;
+          }}
         >
           RULES {autoLoadWorkspaceRules ? ruleFiles.length : 'OFF'}
         </button>
@@ -90,9 +203,104 @@
         {workspace.totalFiles}{workspace.truncated ? '+' : ''}
       </span>
     </div>
-    <button type="button" class="ws-btn" {disabled} onclick={onSelectWorkspace}>
-      변경
-    </button>
+    <div class="ws-actions">
+      <button
+        type="button"
+        class="ws-btn"
+        aria-expanded={openMenu}
+        {disabled}
+        onclick={() => {
+          rulesOpen = false;
+          branchMenuOpen = false;
+          openMenu = !openMenu;
+        }}
+      >
+        열기 ▾
+      </button>
+    </div>
+
+    {#if openMenu}
+      <div class="action-popover" role="menu" aria-label="워크스페이스 열기 메뉴">
+        <button
+          type="button"
+          role="menuitem"
+          class="menu-item"
+          {disabled}
+          onclick={() => {
+            openMenu = false;
+            onSelectWorkspace();
+          }}
+        >
+          로컬 폴더 열기…
+        </button>
+        {#if onOpenRemoteModal}
+          <button
+            type="button"
+            role="menuitem"
+            class="menu-item"
+            {disabled}
+            onclick={() => {
+              openMenu = false;
+              onOpenRemoteModal?.();
+            }}
+          >
+            원격 레포 열기 (GitHub/GitLab)…
+          </button>
+        {/if}
+        {#if onCloseWorkspace}
+          <button
+            type="button"
+            role="menuitem"
+            class="menu-item danger"
+            {disabled}
+            onclick={() => {
+              openMenu = false;
+              onCloseWorkspace?.();
+            }}
+          >
+            현재 연결 해제
+          </button>
+        {/if}
+      </div>
+    {/if}
+
+    {#if branchMenuOpen && isRemote}
+      <div class="branch-popover" role="region" aria-label="원격 브랜치 전환">
+        <div class="rules-pop-head">
+          <span class="mono">원격 브랜치 선택</span>
+          <button type="button" class="pop-link" onclick={() => (branchMenuOpen = false)}>닫기</button>
+        </div>
+        {#if branchesLoading}
+          <div class="rules-empty mono">git ls-remote 조회 중...</div>
+        {:else if branchError}
+          <div class="branch-err">{branchError}</div>
+        {:else if branchList.length === 0}
+          <div class="rules-empty">조회된 원격 브랜치가 없습니다.</div>
+        {:else}
+          <div class="branch-list">
+            {#each branchList as br (br)}
+              <button
+                type="button"
+                class="branch-opt mono"
+                class:current={br === gitBranch}
+                disabled={disabled || syncing}
+                onclick={() => {
+                  branchMenuOpen = false;
+                  if (br !== gitBranch) {
+                    onSwitchRemoteBranch?.(br);
+                  }
+                }}
+              >
+                <span>{br}</span>
+                {#if br === gitBranch}
+                  <span class="cur-mark">현재</span>
+                {/if}
+              </button>
+            {/each}
+          </div>
+        {/if}
+      </div>
+    {/if}
 
     {#if rulesOpen}
       <div class="rules-popover" role="region" aria-label="로컬 프로젝트 규칙 파일 상세">
@@ -142,12 +350,19 @@
     {/if}
   {:else}
     <div class="ws-info">
-      <span class="ws-empty">대상 로컬 폴더를 선택하세요</span>
+      <span class="ws-empty">연결된 폴더 없음</span>
       <span class="ro-badge mono">READ-ONLY</span>
     </div>
-    <button type="button" class="ws-btn primary" {disabled} onclick={onSelectWorkspace}>
-      폴더 선택
-    </button>
+    <div class="ws-actions">
+      <button type="button" class="ws-btn" {disabled} onclick={onSelectWorkspace}>
+        로컬 폴더
+      </button>
+      {#if onOpenRemoteModal}
+        <button type="button" class="ws-btn primary" {disabled} onclick={onOpenRemoteModal}>
+          원격 레포
+        </button>
+      {/if}
+    </div>
   {/if}
 </div>
 
@@ -170,6 +385,18 @@
     gap: 5px;
     min-width: 0;
     flex: 1;
+  }
+
+  .ws-conn-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--status-ro-ink);
+    flex-shrink: 0;
+  }
+
+  .ws-conn-dot.is-remote {
+    background: var(--accent-primary);
   }
 
   .ground-badge {
@@ -217,6 +444,45 @@
     flex-shrink: 0;
   }
 
+  .branch-btn {
+    height: 17px;
+    padding: 0 4px;
+    font-size: 9.5px;
+    font-weight: 600;
+    color: var(--ink-primary);
+    background: var(--bg-surface);
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--radius-xs);
+    max-width: 112px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .branch-btn:hover:not(:disabled) {
+    border-color: var(--accent-primary);
+    color: var(--accent-primary);
+  }
+
+  .sync-btn {
+    height: 17px;
+    min-width: 18px;
+    padding: 0 3px;
+    font-size: 10px;
+    font-weight: 700;
+    color: var(--accent-primary);
+    background: var(--bg-surface);
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--radius-xs);
+    flex-shrink: 0;
+  }
+
+  .sync-btn:hover:not(:disabled) {
+    background: var(--accent-tint);
+    border-color: var(--accent-primary);
+  }
+
   .rules-badge {
     height: 17px;
     padding: 0 5px;
@@ -259,9 +525,16 @@
     flex-shrink: 0;
   }
 
+  .ws-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+
   .ws-btn {
     height: 22px;
-    padding: 0 8px;
+    padding: 0 6px;
     font-size: 11px;
     background: var(--bg-surface);
     border: 1px solid var(--border-hairline);
@@ -378,5 +651,109 @@
     word-break: break-word;
     max-height: 84px;
     overflow-y: auto;
+  }
+
+  .action-popover {
+    position: absolute;
+    right: var(--space-3);
+    top: calc(100% + 2px);
+    z-index: 35;
+    width: 210px;
+    max-width: calc(100% - 24px);
+    background: var(--bg-surface);
+    border: 1px solid var(--border-strong);
+    box-shadow: var(--shadow-elevated);
+    display: flex;
+    flex-direction: column;
+  }
+
+  .menu-item {
+    border: 0;
+    border-bottom: 1px solid var(--border-hairline);
+    border-radius: 0;
+    background: transparent;
+    padding: 7px 10px;
+    text-align: left;
+    font-size: 11.5px;
+    color: var(--ink-primary);
+  }
+
+  .menu-item:last-child {
+    border-bottom: 0;
+  }
+
+  .menu-item:hover:not(:disabled) {
+    background: var(--accent-tint);
+    color: var(--accent-primary);
+  }
+
+  .menu-item.danger {
+    color: var(--status-err-ink);
+  }
+
+  .branch-popover {
+    position: absolute;
+    left: var(--space-3);
+    right: var(--space-3);
+    top: calc(100% + 2px);
+    z-index: 35;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-strong);
+    box-shadow: var(--shadow-elevated);
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 220px;
+    overflow-y: auto;
+  }
+
+  .branch-list {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .branch-opt {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 4px 6px;
+    font-size: 11px;
+    background: var(--bg-canvas);
+    border: 1px solid var(--border-hairline);
+    color: var(--ink-primary);
+    text-align: left;
+  }
+
+  .branch-opt.current {
+    background: var(--accent-tint);
+    border-color: var(--accent-primary);
+    color: var(--accent-primary);
+    font-weight: 700;
+  }
+
+  .cur-mark {
+    font-size: 9.5px;
+    color: var(--accent-primary);
+  }
+
+  .branch-err {
+    font-size: 11px;
+    color: var(--status-err-ink);
+    word-break: break-word;
+  }
+
+  @media (max-width: 390px) {
+    .file-count,
+    .ro-badge {
+      display: none;
+    }
+
+    .branch-btn,
+    .branch-badge {
+      max-width: 78px;
+    }
   }
 </style>

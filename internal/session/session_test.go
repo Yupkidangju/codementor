@@ -2,6 +2,7 @@ package session
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -255,5 +256,318 @@ func TestLegacyConfigAutoLoadWorkspaceRulesDefault(t *testing.T) {
 	}
 	if cfg.ActivePromptProfileID != DefaultPromptProfileID {
 		t.Fatalf("expected legacy config ActivePromptProfileID=%q, got %q", DefaultPromptProfileID, cfg.ActivePromptProfileID)
+	}
+}
+
+func TestLastWorkspacePersistenceAndLegacyMigration(t *testing.T) {
+	paths := NewPaths(t.TempDir())
+	if err := paths.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	store := NewConfigStore(paths)
+
+	ws1 := filepath.Join(t.TempDir(), "proj-one")
+	ws2 := filepath.Join(t.TempDir(), "proj-two")
+
+	// 1. AddRecentWorkspace sets LastWorkspace and RecentWorkspaces.
+	cfg, err := store.AddRecentWorkspace(ws1)
+	if err != nil {
+		t.Fatalf("AddRecentWorkspace: %v", err)
+	}
+	if cfg.LastWorkspace != filepath.Clean(ws1) || len(cfg.RecentWorkspaces) != 1 {
+		t.Fatalf("unexpected config after AddRecentWorkspace: %+v", cfg)
+	}
+
+	// 2. Explicit SetLastWorkspace("") keeps empty lastWorkspace even on reload (no legacy re-migration).
+	if _, err := store.SetLastWorkspace(""); err != nil {
+		t.Fatalf("SetLastWorkspace empty: %v", err)
+	}
+	raw, err := os.ReadFile(paths.ConfigFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"lastWorkspace": ""`) {
+		t.Fatalf("expected explicit empty lastWorkspace in JSON, got:\n%s", string(raw))
+	}
+	reloaded, err := store.LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.LastWorkspace != "" || len(reloaded.RecentWorkspaces) != 1 {
+		t.Fatalf("expected explicit close state preserved without re-migration, got %+v", reloaded)
+	}
+
+	// 3. RemoveWorkspacePath & PruneInvalidWorkspaces clean dead entries cleanly.
+	_, _ = store.AddRecentWorkspace(ws2)
+	_, err = store.RemoveWorkspacePath(ws2)
+	if err != nil {
+		t.Fatalf("RemoveWorkspacePath: %v", err)
+	}
+	afterRemove, _ := store.LoadConfig()
+	if afterRemove.LastWorkspace != "" || len(afterRemove.RecentWorkspaces) != 1 || afterRemove.RecentWorkspaces[0] != filepath.Clean(ws1) {
+		t.Fatalf("unexpected state after RemoveWorkspacePath: %+v", afterRemove)
+	}
+	_, _ = store.AddRecentWorkspace(ws2)
+	pruned, changed, err := store.PruneInvalidWorkspaces(func(p string) bool { return p == filepath.Clean(ws1) })
+	if err != nil || !changed {
+		t.Fatalf("PruneInvalidWorkspaces: changed=%v err=%v", changed, err)
+	}
+	if pruned.LastWorkspace != "" || len(pruned.RecentWorkspaces) != 1 || pruned.RecentWorkspaces[0] != filepath.Clean(ws1) {
+		t.Fatalf("unexpected pruned config: %+v", pruned)
+	}
+
+	// 4. Legacy JSON missing "lastWorkspace" key migrates once from recentWorkspaces[0].
+	legacyPaths := NewPaths(t.TempDir())
+	_ = legacyPaths.EnsureDirs()
+	legacyJSON := `{"schemaVersion":1,"recentWorkspaces":["` + strings.ReplaceAll(ws1, `\`, `\\`) + `"]}`
+	if err := os.WriteFile(legacyPaths.ConfigFile, []byte(legacyJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	legacyStore := NewConfigStore(legacyPaths)
+	migrated, err := legacyStore.LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if migrated.LastWorkspace != filepath.Clean(ws1) {
+		t.Fatalf("expected 1-time legacy migration of LastWorkspace=%q, got %q", filepath.Clean(ws1), migrated.LastWorkspace)
+	}
+}
+
+func TestPhase1PathsSearchConfigAndSearchReads(t *testing.T) {
+	paths := NewPaths(t.TempDir())
+	if err := paths.EnsureDirs(); err != nil {
+		t.Fatalf("EnsureDirs: %v", err)
+	}
+	for _, dir := range []string{paths.SkillsDir, paths.ReposDir, paths.RemoteHandoffsDir} {
+		info, err := os.Stat(dir)
+		if err != nil || !info.IsDir() {
+			t.Fatalf("expected dir %s created: err=%v", dir, err)
+		}
+	}
+	if !strings.HasSuffix(paths.KnownHostsFile, "known_hosts") {
+		t.Fatalf("unexpected KnownHostsFile: %q", paths.KnownHostsFile)
+	}
+
+	// Legacy config missing search field gets safe defaults.
+	if err := os.WriteFile(paths.ConfigFile, []byte(`{"schemaVersion":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgStore := NewConfigStore(paths)
+	cfg, err := cfgStore.LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Search.ActiveEngine != "" || cfg.Search.AutoFallback || cfg.Search.MaxResults != 5 || len(cfg.Search.FallbackOrder) != 5 {
+		t.Fatalf("unexpected default SearchConfig: %+v", cfg.Search)
+	}
+
+	// Normalization clamps MaxResults and rejects unknown engine IDs.
+	norm := NormalizeSearchConfig(SearchConfig{
+		ActiveEngine:  "unknown",
+		AutoFallback:  true,
+		FallbackOrder: []string{"tavily", "bad", "tavily"},
+		MaxResults:    99,
+	})
+	if norm.ActiveEngine != "" || !norm.AutoFallback || norm.MaxResults != 8 || len(norm.FallbackOrder) != 5 || norm.FallbackOrder[0] != "tavily" {
+		t.Fatalf("unexpected normalized SearchConfig: %+v", norm)
+	}
+
+	// Session SearchReads round-trip.
+	ss := NewSessionStore(paths)
+	if err := ss.Save(ChatSession{
+		SessionID:     "sess_search_1",
+		WorkspaceHash: "ws_1234",
+		Title:         "Search Test",
+		Mode:          ModeReview,
+		Messages: []ChatMessage{
+			{
+				MessageID: "m_a",
+				Role:      "assistant",
+				Mode:      ModeReview,
+				Content:   "Found doc",
+				SearchReads: []SearchReadRecord{
+					{
+						ToolName:      "web_search",
+						EngineID:      "tavily",
+						FallbackFrom:  "exa",
+						QueryOrURL:    "wails v3 events",
+						ResultCount:   1,
+						BytesReturned: 512,
+						DurationMs:    42,
+						Sources: []SearchSourceItem{
+							{Title: "Wails v3", URL: "https://v3.wails.io", Snippet: "Events docs"},
+						},
+					},
+				},
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := ss.Load("ws_1234", "sess_search_1")
+	if err != nil || len(loaded.Messages) != 1 || len(loaded.Messages[0].SearchReads) != 1 {
+		t.Fatalf("unexpected reloaded session SearchReads: %+v err=%v", loaded, err)
+	}
+	if loaded.Messages[0].SearchReads[0].FallbackFrom != "exa" || loaded.Messages[0].SearchReads[0].Sources[0].URL != "https://v3.wails.io" {
+		t.Fatalf("unexpected SearchReadRecord fields: %+v", loaded.Messages[0].SearchReads[0])
+	}
+}
+
+func TestPhase2SkillsConfigAndSkillReads(t *testing.T) {
+	paths := NewPaths(t.TempDir())
+	if err := paths.EnsureDirs(); err != nil {
+		t.Fatalf("EnsureDirs: %v", err)
+	}
+	if err := os.WriteFile(paths.ConfigFile, []byte(`{"schemaVersion":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgStore := NewConfigStore(paths)
+	cfg, err := cfgStore.LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Skills.EnabledIDs == nil || len(cfg.Skills.EnabledIDs) != 0 {
+		t.Fatalf("expected non-nil empty Skills.EnabledIDs, got %+v", cfg.Skills)
+	}
+
+	norm := NormalizeSkillsConfig(SkillsConfig{
+		EnabledIDs: []string{"Go-Review", "../escape", "bad--slug", "go-review", "api-audit", "-leading", "trailing-", ""},
+	})
+	if len(norm.EnabledIDs) != 2 || norm.EnabledIDs[0] != "api-audit" || norm.EnabledIDs[1] != "go-review" {
+		t.Fatalf("unexpected NormalizeSkillsConfig: %+v", norm)
+	}
+
+	cfg.Skills = norm
+	if err := cfgStore.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	reloadedCfg, err := cfgStore.LoadConfig()
+	if err != nil || len(reloadedCfg.Skills.EnabledIDs) != 2 || reloadedCfg.Skills.EnabledIDs[1] != "go-review" {
+		t.Fatalf("unexpected reloaded Skills config: %+v err=%v", reloadedCfg.Skills, err)
+	}
+
+	ss := NewSessionStore(paths)
+	if err := ss.Save(ChatSession{
+		SessionID:     "sess_skill_1",
+		WorkspaceHash: "ws_skill_1",
+		Title:         "Skill Test",
+		Mode:          ModeReview,
+		Messages: []ChatMessage{
+			{
+				MessageID: "m_sk",
+				Role:      "assistant",
+				Mode:      ModeReview,
+				Content:   "Applied skill",
+				SkillReads: []SkillReadRecord{
+					{
+						ToolName:   "read_skill_resource",
+						SkillName:  "go-review",
+						RelPath:    "references/checklist.md",
+						BytesRead:  1024,
+						DurationMs: 2,
+					},
+				},
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	loadedSess, err := ss.Load("ws_skill_1", "sess_skill_1")
+	if err != nil || len(loadedSess.Messages) != 1 || len(loadedSess.Messages[0].SkillReads) != 1 {
+		t.Fatalf("unexpected reloaded SkillReads: %+v err=%v", loadedSess, err)
+	}
+	if loadedSess.Messages[0].SkillReads[0].RelPath != "references/checklist.md" {
+		t.Fatalf("unexpected SkillReadRecord: %+v", loadedSess.Messages[0].SkillReads[0])
+	}
+}
+
+func TestPhase3GitConfigAndRecentRemoteRepos(t *testing.T) {
+	paths := NewPaths(t.TempDir())
+	if err := paths.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.ConfigFile, []byte(`{"schemaVersion":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store := NewConfigStore(paths)
+	cfg, err := store.LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Git.MaxRepoSizeMiB != 500 || len(cfg.Git.Hosts) != 2 || cfg.Git.Hosts[0].Host != "github.com" || cfg.Git.Hosts[1].Host != "gitlab.com" {
+		t.Fatalf("unexpected default GitConfig: %+v", cfg.Git)
+	}
+	if cfg.RecentRemoteRepos == nil || len(cfg.RecentRemoteRepos) != 0 {
+		t.Fatalf("expected non-nil empty RecentRemoteRepos, got %+v", cfg.RecentRemoteRepos)
+	}
+
+	norm := NormalizeGitConfig(GitConfig{
+		CustomGitPath:  `C:\Git\cmd\git.exe`,
+		MaxRepoSizeMiB: 9999,
+		Hosts: []GitHostConfig{
+			{Host: "GITLAB.INTERNAL.CORP", Platform: "gitlab", AuthMode: "vault_pat"},
+			{Host: "../bad", Platform: "gitlab", AuthMode: "cli"},
+			{Host: "gitlab.internal.corp", Platform: "custom", AuthMode: "invalid"},
+		},
+	})
+	if norm.MaxRepoSizeMiB != 2048 || len(norm.Hosts) != 3 || norm.Hosts[0].Host != "gitlab.internal.corp" || norm.Hosts[0].AuthMode != "vault_pat" {
+		t.Fatalf("unexpected normalized GitConfig: %+v", norm)
+	}
+
+	cfg.Git = norm
+	if err := store.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := store.LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Git.MaxRepoSizeMiB != 2048 || len(reloaded.Git.Hosts) != 3 {
+		t.Fatalf("unexpected reloaded GitConfig: %+v", reloaded.Git)
+	}
+
+	for i := 0; i < 6; i++ {
+		_, err = store.AddRecentRemoteRepo(RecentRemoteEntry{
+			URL:          fmt.Sprintf("https://github.com/org/repo-%d.git", i),
+			Host:         "github.com",
+			RepoSlug:     fmt.Sprintf("org/repo-%d", i),
+			Branch:       "main",
+			Platform:     "github",
+			LastOpenedAt: "2026-11-29T17:00:00+09:00",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	afterRecents, _ := store.LoadConfig()
+	if len(afterRecents.RecentRemoteRepos) != 5 || afterRecents.RecentRemoteRepos[0].RepoSlug != "org/repo-5" {
+		t.Fatalf("expected capped 5 recent remotes newest first, got %+v", afterRecents.RecentRemoteRepos)
+	}
+
+	// IMP-F015: Keep separate port entries (:8443 vs :9443) in recent remotes while deduping trailing .git variance.
+	portPaths := NewPaths(t.TempDir())
+	if err := portPaths.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	portStore := NewConfigStore(portPaths)
+	if _, err := portStore.AddRecentRemoteRepo(RecentRemoteEntry{
+		URL: "https://corp.local:8443/org/repo.git", Host: "corp.local", RepoSlug: "org/repo", Branch: "main", Platform: "gitlab", LastOpenedAt: "2026-11-29T18:00:00+09:00",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := portStore.AddRecentRemoteRepo(RecentRemoteEntry{
+		URL: "https://corp.local:9443/org/repo.git", Host: "corp.local", RepoSlug: "org/repo", Branch: "main", Platform: "gitlab", LastOpenedAt: "2026-11-29T18:01:00+09:00",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	updatedCfg, err := portStore.AddRecentRemoteRepo(RecentRemoteEntry{
+		URL: "https://corp.local:8443/org/repo", Host: "corp.local", RepoSlug: "org/repo", Branch: "main", Platform: "gitlab", LastOpenedAt: "2026-11-29T18:02:00+09:00",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := updatedCfg.RecentRemoteRepos
+	if len(list) != 2 || list[0].URL != "https://corp.local:8443/org/repo" || list[1].URL != "https://corp.local:9443/org/repo.git" {
+		t.Fatalf("IMP-F015: expected :8443 and :9443 recent entries isolated & normalized dedupe, got %+v", list)
 	}
 }

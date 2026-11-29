@@ -141,6 +141,8 @@ func CheckSafeRedirect(req *http.Request, via []*http.Request) error {
 		req.Header.Del("Authorization")
 		req.Header.Del("x-api-key")
 		req.Header.Del("x-goog-api-key")
+		req.Header.Del("X-Subscription-Token")
+		req.Header.Del("Private-Token")
 	}
 	return nil
 }

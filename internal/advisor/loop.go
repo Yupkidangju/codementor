@@ -11,24 +11,43 @@ import (
 	"codementor/internal/handoff"
 	"codementor/internal/llm"
 	"codementor/internal/llm/multimodal"
+	"codementor/internal/search"
 	"codementor/internal/secret"
 	"codementor/internal/session"
+	"codementor/internal/skills"
 	"codementor/internal/workspace"
 )
 
 const (
-	// MaxToolCallsPerTurn caps read-only/handoff tool calls per turn (spec.md §10.1).
+	// MaxToolCallsPerTurn caps read-only/handoff tool calls per turn when web search and skills are OFF (spec.md §10.1).
 	MaxToolCallsPerTurn = 8
-	// MaxToolOutputBytesPerTurn caps cumulative tool output bytes per turn (spec.md §10.1).
+	// MaxToolOutputBytesPerTurn caps cumulative tool output bytes per turn when web search and skills are OFF (spec.md §10.1).
 	MaxToolOutputBytesPerTurn = 48000
+	// MaxWebToolCallsPerTurn caps web_search + web_extract calls per turn when web search is ON (spec.md §10.5).
+	MaxWebToolCallsPerTurn = 4
+	// MaxToolCallsPerTurnWithWeb caps combined tool calls per turn when web search (or skills alone) is ON.
+	MaxToolCallsPerTurnWithWeb = 10
+	// MaxToolOutputBytesPerTurnWithWeb caps cumulative tool output bytes per turn when web search (or skills alone) is ON.
+	MaxToolOutputBytesPerTurnWithWeb = 64000
+	// MaxToolCallsPerTurnWithSkills caps combined tool calls per turn when skills are ON.
+	MaxToolCallsPerTurnWithSkills = 10
+	// MaxToolOutputBytesPerTurnWithSkills caps cumulative tool output bytes per turn when skills are ON.
+	MaxToolOutputBytesPerTurnWithSkills = 64000
+	// MaxToolCallsPerTurnWithWebAndSkills caps combined tool calls per turn when both web search and skills are ON.
+	MaxToolCallsPerTurnWithWebAndSkills = 12
+	// MaxToolOutputBytesPerTurnWithWebAndSkills caps cumulative tool output bytes per turn when both web search and skills are ON.
+	MaxToolOutputBytesPerTurnWithWebAndSkills = 80000
 )
 
-// TurnCallbacks surfaces live state, streaming text/thoughts, media uploads, reads, handoff writes, and created remote refs.
+// TurnCallbacks surfaces live state, streaming text/thoughts, media uploads, reads, web searches, skill reads/drafts, handoff writes, and created remote refs.
 type TurnCallbacks struct {
 	OnState             func(state session.ChatRunState, detail string)
 	OnDelta             func(textDelta string)
 	OnThoughtDelta      func(thoughtDelta string)
 	OnToolRead          func(rec session.ToolReadRecord)
+	OnSearchRead        func(rec session.SearchReadRecord)
+	OnSkillRead         func(rec session.SkillReadRecord)
+	OnSkillDraft        func(draft skills.SkillDraft)
 	OnHandoffAction     func(act session.HandoffActionRecord)
 	OnRemoteRefUpdate   func(ref session.RemoteFileRef) error
 	OnRemoteRefsCreated func(refs []session.RemoteFileRef)
@@ -37,37 +56,44 @@ type TurnCallbacks struct {
 
 // TurnRequest defines all inputs required to execute one advisor turn.
 type TurnRequest struct {
-	Workspace            *workspace.Workspace
-	HandoffStore         *handoff.Store
-	AllowHandoffWrite    bool
-	Provider             llm.Provider
-	ProviderID           session.ProviderID
-	BaseURL              string
-	Model                session.ModelSpec
-	MediaPrefs           session.MediaPreferences
-	Vault                *secret.Vault
-	FilesClient          *multimodal.GeminiFilesClient
-	Mode                 session.AdvisorModeID
-	ReasoningLevel           session.ReasoningLevel
-	IncludeThoughts          bool
-	PromptProfileID          string
-	PromptProfileName        string
-	MasterPrompt             string
-	ProfileSwitched          bool
-	AutoLoadWorkspaceRules   bool
+	Workspace                    *workspace.Workspace
+	HandoffStore                 *handoff.Store
+	AllowHandoffWrite            bool
+	Provider                     llm.Provider
+	ProviderID                   session.ProviderID
+	BaseURL                      string
+	Model                        session.ModelSpec
+	MediaPrefs                   session.MediaPreferences
+	Vault                        *secret.Vault
+	FilesClient                  *multimodal.GeminiFilesClient
+	Mode                         session.AdvisorModeID
+	ReasoningLevel               session.ReasoningLevel
+	IncludeThoughts              bool
+	PromptProfileID              string
+	PromptProfileName            string
+	MasterPrompt                 string
+	ProfileSwitched              bool
+	AutoLoadWorkspaceRules       bool
 	PinnedProjectMap             string
 	PinnedProjectMapToks         int
 	PinnedWorkspaceRules         string
 	PinnedWorkspaceRulesToks     int
 	PinnedWorkspaceRuleFiles     []string
 	PinnedWorkspaceRulesCaptured bool
+	SearchRouter                 *search.Router
+	SearchConfig                 session.SearchConfig
+	SearchCaps                   *search.SearchCapabilities
+	SkillStore                   *skills.Store
+	EnabledSkillIDs              []string
+	SkillsCatalog                string
+	ExplicitSkills               []string
 	History                      []session.ChatMessage
 	ExistingRefs                 []session.RemoteFileRef
 	UserPrompt                   string
 	AttachPaths                  []string
 }
 
-// TurnResult returns the completed assistant reply, thinking summary, tool records, handoff actions,
+// TurnResult returns the completed assistant reply, thinking summary, tool records, web search records, skill reads/drafts, handoff actions,
 // pinned prefix map & workspace rules (if newly generated), learned reasoning param mode, and token telemetry.
 type TurnResult struct {
 	AssistantText                string
@@ -75,6 +101,9 @@ type TurnResult struct {
 	Attachments                  []session.AttachmentInput
 	NewRemoteRefs                []session.RemoteFileRef
 	ToolReads                    []session.ToolReadRecord
+	SearchReads                  []session.SearchReadRecord
+	SkillReads                   []session.SkillReadRecord
+	SkillDrafts                  []skills.SkillDraft
 	HandoffActions               []session.HandoffActionRecord
 	PinnedProjectMap             string
 	PinnedProjectMapToks         int
@@ -146,7 +175,16 @@ func AssembleAndEvaluateBudget(req TurnRequest, attachmentEstTokens int) PromptA
 		injectedRulesToks = pinnedRulesToks
 	}
 
-	sysPrompt := BuildLayeredSystemPrompt(projectMap, injectedRules, req.MasterPrompt, req.PromptProfileName, req.ProfileSwitched)
+	sysPrompt := BuildLayeredSystemPromptFull(LayeredPromptInput{
+		ProjectMap:      projectMap,
+		WorkspaceRules:  injectedRules,
+		MasterPrompt:    req.MasterPrompt,
+		ProfileName:     req.PromptProfileName,
+		ProfileSwitched: req.ProfileSwitched,
+		SearchCaps:      req.SearchCaps,
+		SkillsCatalog:   req.SkillsCatalog,
+		ExplicitSkills:  req.ExplicitSkills,
+	})
 
 	historyTokens := 0
 	for _, h := range req.History {
@@ -309,9 +347,47 @@ func runChatAndToolLoop(
 	caps := multimodal.ResolveCapabilities(req.Model)
 	// SEC-F001: Authorize handoff write tools solely from trusted user turn request/prompt, never from model or repo content.
 	allowHandoffWrite := req.HandoffStore != nil && (req.AllowHandoffWrite || PromptRequestsHandoffWrite(req.UserPrompt))
+	searchEnabled := req.SearchRouter != nil && req.SearchCaps != nil && strings.TrimSpace(req.SearchConfig.ActiveEngine) != ""
+	var activeSearchCaps *search.SearchCapabilities
+	if searchEnabled {
+		activeSearchCaps = req.SearchCaps
+	}
+	enabledSkillSet := make(map[string]bool, len(req.EnabledSkillIDs))
+	for _, id := range req.EnabledSkillIDs {
+		norm := strings.ToLower(strings.TrimSpace(id))
+		if norm != "" {
+			enabledSkillSet[norm] = true
+		}
+	}
+	skillsEnabled := req.SkillStore != nil && len(enabledSkillSet) > 0
+	skillProposalEnabled := req.SkillStore != nil
+
+	maxCalls := MaxToolCallsPerTurn
+	maxTotalBytes := MaxToolOutputBytesPerTurn
+	switch {
+	case searchEnabled && skillsEnabled:
+		maxCalls = MaxToolCallsPerTurnWithWebAndSkills
+		maxTotalBytes = MaxToolOutputBytesPerTurnWithWebAndSkills
+	case searchEnabled:
+		maxCalls = MaxToolCallsPerTurnWithWeb
+		maxTotalBytes = MaxToolOutputBytesPerTurnWithWeb
+	case skillsEnabled:
+		maxCalls = MaxToolCallsPerTurnWithSkills
+		maxTotalBytes = MaxToolOutputBytesPerTurnWithSkills
+	}
+
 	var tools []llm.ToolDef
 	if req.Workspace != nil && caps.SupportsTools {
-		tools = AdvisorToolDefs(allowHandoffWrite)
+		tools = AdvisorToolDefsWithOptions(AdvisorToolOptions{
+			EnableHandoff:       allowHandoffWrite,
+			SearchCaps:          activeSearchCaps,
+			EnableSkillRead:     skillsEnabled,
+			EnableSkillProposal: skillProposalEnabled,
+		})
+	}
+	currentToolNames := make([]string, 0, len(tools))
+	for _, td := range tools {
+		currentToolNames = append(currentToolNames, td.Name)
 	}
 
 	reasoningLevel := req.ReasoningLevel
@@ -338,16 +414,27 @@ func runChatAndToolLoop(
 	}()
 	totalToolBytes := 0
 	toolCallsCount := 0
+	webCallsCount := 0
+	failedSearchEngines := map[search.EngineID]bool{}
 
-	for iteration := 0; iteration <= MaxToolCallsPerTurn; iteration++ {
+	for iteration := 0; iteration <= maxCalls; iteration++ {
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
 		emitState(session.RunStateStreaming, "응답 생성 중")
 
 		activeTools := tools
-		if toolCallsCount >= MaxToolCallsPerTurn || totalToolBytes >= MaxToolOutputBytesPerTurn {
+		if toolCallsCount >= maxCalls || totalToolBytes >= maxTotalBytes {
 			activeTools = nil
+		} else if searchEnabled && webCallsCount >= MaxWebToolCallsPerTurn && len(tools) > 0 {
+			filtered := make([]llm.ToolDef, 0, len(tools))
+			for _, td := range tools {
+				if td.Name == "web_search" || td.Name == "web_extract" {
+					continue
+				}
+				filtered = append(filtered, td)
+			}
+			activeTools = filtered
 		}
 
 		var turnDelta strings.Builder
@@ -412,14 +499,130 @@ func runChatAndToolLoop(
 		})
 
 		for _, tc := range chatResp.ToolCalls {
-			if toolCallsCount >= MaxToolCallsPerTurn || totalToolBytes >= MaxToolOutputBytesPerTurn {
+			if toolCallsCount >= maxCalls || totalToolBytes >= maxTotalBytes {
 				msgs = append(msgs, llm.Message{
 					Role: "tool",
 					ToolResult: &llm.ToolResult{
 						CallID:  tc.ID,
 						Name:    tc.Name,
-						Content: "Tool budget exhausted (max 8 calls or 48 KiB reached); provide final answer using already gathered facts.",
+						Content: fmt.Sprintf("Tool budget exhausted (max %d calls or %d bytes reached); provide final answer using already gathered facts.", maxCalls, maxTotalBytes),
 						IsError: true,
+					},
+				})
+				continue
+			}
+
+			if tc.Name == "web_search" || tc.Name == "web_extract" {
+				if !searchEnabled {
+					msgs = append(msgs, llm.Message{
+						Role: "tool",
+						ToolResult: &llm.ToolResult{
+							CallID:  tc.ID,
+							Name:    tc.Name,
+							Content: "web search is disabled for this turn",
+							IsError: true,
+						},
+					})
+					continue
+				}
+				if webCallsCount >= MaxWebToolCallsPerTurn {
+					msgs = append(msgs, llm.Message{
+						Role: "tool",
+						ToolResult: &llm.ToolResult{
+							CallID:  tc.ID,
+							Name:    tc.Name,
+							Content: fmt.Sprintf("Web search budget exhausted (max %d web tool calls per turn); answer using already gathered facts.", MaxWebToolCallsPerTurn),
+							IsError: true,
+						},
+					})
+					continue
+				}
+
+				toolCallsCount++
+				webCallsCount++
+				emitState(session.RunStateToolReading, fmt.Sprintf("WEB SEARCH · %s", req.SearchCaps.DisplayName))
+
+				output, sRec, isErr := executeSearchTool(ctx, req.SearchRouter, req.SearchConfig, tc, failedSearchEngines)
+				output = boundTurnToolOutput(output, &totalToolBytes, maxTotalBytes)
+
+				result.SearchReads = append(result.SearchReads, sRec)
+				if cb.OnSearchRead != nil {
+					cb.OnSearchRead(sRec)
+				}
+				msgs = append(msgs, llm.Message{
+					Role: "tool",
+					ToolResult: &llm.ToolResult{
+						CallID:  tc.ID,
+						Name:    tc.Name,
+						Content: output,
+						IsError: isErr,
+					},
+				})
+				continue
+			}
+
+			if tc.Name == "read_skill" || tc.Name == "read_skill_resource" {
+				if !skillsEnabled {
+					msgs = append(msgs, llm.Message{
+						Role: "tool",
+						ToolResult: &llm.ToolResult{
+							CallID:  tc.ID,
+							Name:    tc.Name,
+							Content: "skills are disabled for this turn",
+							IsError: true,
+						},
+					})
+					continue
+				}
+				toolCallsCount++
+				output, skRec, isErr := executeSkillReadTool(req.SkillStore, enabledSkillSet, currentToolNames, tc, emitState)
+				output = boundTurnToolOutput(output, &totalToolBytes, maxTotalBytes)
+
+				result.SkillReads = append(result.SkillReads, skRec)
+				if cb.OnSkillRead != nil {
+					cb.OnSkillRead(skRec)
+				}
+				msgs = append(msgs, llm.Message{
+					Role: "tool",
+					ToolResult: &llm.ToolResult{
+						CallID:  tc.ID,
+						Name:    tc.Name,
+						Content: output,
+						IsError: isErr,
+					},
+				})
+				continue
+			}
+
+			if tc.Name == "propose_skill_draft" {
+				if !skillProposalEnabled {
+					msgs = append(msgs, llm.Message{
+						Role: "tool",
+						ToolResult: &llm.ToolResult{
+							CallID:  tc.ID,
+							Name:    tc.Name,
+							Content: "skill draft proposals are unavailable without a SkillStore",
+							IsError: true,
+						},
+					})
+					continue
+				}
+				toolCallsCount++
+				output, draft, isErr := executeProposeSkillDraftTool(tc, emitState)
+				output = boundTurnToolOutput(output, &totalToolBytes, maxTotalBytes)
+				if draft != nil {
+					result.SkillDrafts = append(result.SkillDrafts, *draft)
+					if cb.OnSkillDraft != nil {
+						cb.OnSkillDraft(*draft)
+					}
+				}
+				msgs = append(msgs, llm.Message{
+					Role: "tool",
+					ToolResult: &llm.ToolResult{
+						CallID:  tc.ID,
+						Name:    tc.Name,
+						Content: output,
+						IsError: isErr,
 					},
 				})
 				continue
@@ -429,15 +632,7 @@ func runChatAndToolLoop(
 			emitState(session.RunStateToolReading, fmt.Sprintf("도구 실행: %s", tc.Name))
 			output, rec, hAct, isErr := executeAdvisorTool(ctx, req.Workspace, req.HandoffStore, allowHandoffWrite, tc)
 
-			remaining := MaxToolOutputBytesPerTurn - totalToolBytes
-			if len(output) > remaining {
-				if remaining <= 0 {
-					output = "[truncated by 48 KiB per-turn tool output cap]"
-				} else {
-					output = output[:remaining] + "\n[truncated by 48 KiB per-turn tool output cap]"
-				}
-			}
-			totalToolBytes += len(output)
+			output = boundTurnToolOutput(output, &totalToolBytes, maxTotalBytes)
 
 			if rec != nil {
 				result.ToolReads = append(result.ToolReads, *rec)
@@ -525,6 +720,209 @@ func streamWithAdaptiveReasoning(
 	return llm.ChatResponse{}, llm.ErrUnsupportedReasoningParam
 }
 
+func executeSearchTool(
+	ctx context.Context,
+	router *search.Router,
+	cfg session.SearchConfig,
+	tc llm.ToolCall,
+	failed map[search.EngineID]bool,
+) (string, session.SearchReadRecord, bool) {
+	switch tc.Name {
+	case "web_search":
+		var args struct {
+			Query          string   `json:"query"`
+			MaxResults     int      `json:"max_results"`
+			TimeRange      string   `json:"time_range"`
+			IncludeDomains []string `json:"include_domains"`
+			ExcludeDomains []string `json:"exclude_domains"`
+			Category       string   `json:"category"`
+			SearchDepth    string   `json:"search_depth"`
+			Vertical       string   `json:"vertical"`
+			Country        string   `json:"country"`
+			Language       string   `json:"language"`
+		}
+		if err := json.Unmarshal([]byte(tc.ArgsJSON), &args); err != nil {
+			return "invalid JSON arguments: " + err.Error(), session.SearchReadRecord{
+				ToolName:  "web_search",
+				EngineID:  cfg.ActiveEngine,
+				ErrorCode: search.ErrCodeSearchUpstream,
+			}, true
+		}
+		return router.ExecuteSearch(ctx, cfg, search.SearchRequest{
+			Query:          args.Query,
+			MaxResults:     args.MaxResults,
+			TimeRange:      args.TimeRange,
+			IncludeDomains: args.IncludeDomains,
+			ExcludeDomains: args.ExcludeDomains,
+			Category:       args.Category,
+			SearchDepth:    args.SearchDepth,
+			Vertical:       args.Vertical,
+			Country:        args.Country,
+			Language:       args.Language,
+		}, failed)
+
+	case "web_extract":
+		var args struct {
+			URL string `json:"url"`
+		}
+		if err := json.Unmarshal([]byte(tc.ArgsJSON), &args); err != nil {
+			return "invalid JSON arguments: " + err.Error(), session.SearchReadRecord{
+				ToolName:  "web_extract",
+				EngineID:  cfg.ActiveEngine,
+				ErrorCode: search.ErrCodeSearchUpstream,
+			}, true
+		}
+		return router.ExecuteExtract(ctx, cfg, args.URL, failed)
+
+	default:
+		return "unsupported web tool", session.SearchReadRecord{ToolName: tc.Name, ErrorCode: search.ErrCodeSearchUpstream}, true
+	}
+}
+
+func boundTurnToolOutput(output string, totalToolBytes *int, maxTotalBytes int) string {
+	remaining := maxTotalBytes - *totalToolBytes
+	if len(output) > remaining {
+		if remaining <= 0 {
+			output = "[truncated by per-turn tool output cap]"
+		} else {
+			cut, _ := search.TruncateUTF8Bytes(output, remaining)
+			output = cut + "\n[truncated by per-turn tool output cap]"
+		}
+	}
+	*totalToolBytes += len(output)
+	return output
+}
+
+func executeSkillReadTool(
+	store *skills.Store,
+	enabledSet map[string]bool,
+	currentToolNames []string,
+	tc llm.ToolCall,
+	emitState func(session.ChatRunState, string),
+) (string, session.SkillReadRecord, bool) {
+	start := time.Now()
+	rec := session.SkillReadRecord{ToolName: tc.Name}
+	switch tc.Name {
+	case "read_skill":
+		var args struct {
+			Name string `json:"name"`
+		}
+		if err := json.Unmarshal([]byte(tc.ArgsJSON), &args); err != nil {
+			rec.DurationMs = time.Since(start).Milliseconds()
+			rec.ErrorCode = skills.ErrSkillInvalid.Error()
+			return "invalid JSON arguments: " + err.Error(), rec, true
+		}
+		name := strings.ToLower(strings.TrimSpace(args.Name))
+		rec.SkillName = name
+		emitState(session.RunStateToolReading, "SKILL · "+name)
+
+		detail, bytesRead, truncated, err := store.ReadSkillBody(name, enabledSet)
+		rec.DurationMs = time.Since(start).Milliseconds()
+		if err != nil {
+			rec.ErrorCode = classifySkillError(err)
+			return fmt.Sprintf("read_skill error: %v", err), rec, true
+		}
+		rec.BytesRead = bytesRead
+
+		var b strings.Builder
+		fmt.Fprintf(&b, "[Skill: %s (Read-Only · scripts/ execution disabled, truncated=%v)]\n", detail.Meta.Name, truncated)
+		if len(detail.Meta.AllowedTools) > 0 {
+			narrowed := skills.IntersectAllowedTools(detail.Meta.AllowedTools, currentToolNames)
+			fmt.Fprintf(&b, "[Allowed Read-Only Tools (advisory narrowed intersection; write/shell escalation blocked): %s]\n", strings.Join(narrowed, ", "))
+		}
+		var availRes []string
+		for _, r := range detail.Resources {
+			if r.Kind == "reference" || r.Kind == "asset" {
+				availRes = append(availRes, r.RelPath)
+			}
+		}
+		if len(availRes) > 0 {
+			fmt.Fprintf(&b, "[Available Resources (via read_skill_resource): %s]\n", strings.Join(availRes, ", "))
+		}
+		if detail.Meta.HasScripts {
+			b.WriteString("[Note: skill contains scripts/ which are strictly disabled and non-executable in CodeMentor]\n")
+		}
+		b.WriteByte('\n')
+		b.WriteString(detail.Body)
+		return b.String(), rec, false
+
+	case "read_skill_resource":
+		var args struct {
+			Name    string `json:"name"`
+			RelPath string `json:"rel_path"`
+		}
+		if err := json.Unmarshal([]byte(tc.ArgsJSON), &args); err != nil {
+			rec.DurationMs = time.Since(start).Milliseconds()
+			rec.ErrorCode = skills.ErrSkillInvalid.Error()
+			return "invalid JSON arguments: " + err.Error(), rec, true
+		}
+		name := strings.ToLower(strings.TrimSpace(args.Name))
+		rec.SkillName = name
+		rec.RelPath = strings.TrimSpace(args.RelPath)
+		emitState(session.RunStateToolReading, fmt.Sprintf("SKILL · %s/%s", name, rec.RelPath))
+
+		content, bytesRead, truncated, err := store.ReadSkillResource(name, args.RelPath, enabledSet)
+		rec.DurationMs = time.Since(start).Milliseconds()
+		if err != nil {
+			rec.ErrorCode = classifySkillError(err)
+			return fmt.Sprintf("read_skill_resource error: %v", err), rec, true
+		}
+		rec.BytesRead = bytesRead
+		return fmt.Sprintf("[Skill Resource: %s/%s (truncated=%v)]\n%s", name, rec.RelPath, truncated, content), rec, false
+
+	default:
+		rec.DurationMs = time.Since(start).Milliseconds()
+		rec.ErrorCode = skills.ErrSkillInvalid.Error()
+		return "unsupported skill tool", rec, true
+	}
+}
+
+func executeProposeSkillDraftTool(
+	tc llm.ToolCall,
+	emitState func(session.ChatRunState, string),
+) (string, *skills.SkillDraft, bool) {
+	var args struct {
+		Name          string            `json:"name"`
+		Description   string            `json:"description"`
+		License       string            `json:"license"`
+		Compatibility string            `json:"compatibility"`
+		AllowedTools  []string          `json:"allowed_tools"`
+		Body          string            `json:"body"`
+		Resources     map[string]string `json:"resources"`
+	}
+	if err := json.Unmarshal([]byte(tc.ArgsJSON), &args); err != nil {
+		return "invalid JSON arguments for propose_skill_draft: " + err.Error(), nil, true
+	}
+	emitState(session.RunStateToolReading, "SKILL DRAFT · "+strings.TrimSpace(args.Name))
+
+	validated := skills.ValidateSkillDraft(skills.SkillDraft{
+		Name:          args.Name,
+		Description:   args.Description,
+		License:       args.License,
+		Compatibility: args.Compatibility,
+		AllowedTools:  args.AllowedTools,
+		Body:          args.Body,
+		Resources:     args.Resources,
+	})
+	if !validated.Valid {
+		return fmt.Sprintf("Skill draft presented for user editing with validation warnings (%s). NOT written to disk.", strings.Join(validated.ValidationErrors, "; ")), &validated, false
+	}
+	return fmt.Sprintf("Skill draft %q passed agentskills.io validation and was presented to the user as an in-chat approval card. NOT written to disk until the user clicks Save.", validated.Name), &validated, false
+}
+
+func classifySkillError(err error) string {
+	switch {
+	case errors.Is(err, skills.ErrPathEscape):
+		return skills.ErrPathEscape.Error()
+	case errors.Is(err, skills.ErrSkillExists):
+		return skills.ErrSkillExists.Error()
+	case errors.Is(err, skills.ErrSkillNotFound):
+		return skills.ErrSkillNotFound.Error()
+	default:
+		return skills.ErrSkillInvalid.Error()
+	}
+}
+
 func executeAdvisorTool(
 	ctx context.Context,
 	ws *workspace.Workspace,
@@ -549,7 +947,7 @@ func executeAdvisorTool(
 			return "invalid JSON arguments: " + err.Error(), nil, nil, true
 		}
 		slug := sanitizeHandoffSlug(args.Slug)
-		detail, err := createUniqueHandoff(hs, ws.RootPath(), ws.WorkspaceHash(), slug, args.Title, args.Content)
+		detail, err := createUniqueHandoff(hs, ws.RootPath(), ws.WorkspaceHash(), ws.IsRemote(), slug, args.Title, args.Content)
 		if err != nil {
 			return fmt.Sprintf("create_handoff_doc error: %v", err), nil, nil, true
 		}
@@ -577,13 +975,14 @@ func executeAdvisorTool(
 		if err := json.Unmarshal([]byte(tc.ArgsJSON), &args); err != nil {
 			return "invalid JSON arguments: " + err.Error(), nil, nil, true
 		}
-		cur, err := hs.Read(ws.RootPath(), ws.WorkspaceHash(), args.DocID)
+		cur, err := hs.ReadForTarget(ws.RootPath(), ws.WorkspaceHash(), args.DocID, ws.IsRemote())
 		if err != nil {
 			return fmt.Sprintf("update_handoff_doc error: %v", err), nil, nil, true
 		}
 		detail, err := hs.Update(handoff.UpdateRequest{
 			WorkspaceRoot:      ws.RootPath(),
 			WorkspaceHash:      ws.WorkspaceHash(),
+			IsRemote:           ws.IsRemote(),
 			DocID:              args.DocID,
 			Title:              args.Title,
 			Content:            args.Content,
@@ -608,10 +1007,11 @@ func executeAdvisorTool(
 	}
 }
 
-func createUniqueHandoff(hs *handoff.Store, rootPath, wsHash, baseSlug, title, content string) (handoff.HandoffDocDetail, error) {
+func createUniqueHandoff(hs *handoff.Store, rootPath, wsHash string, isRemote bool, baseSlug, title, content string) (handoff.HandoffDocDetail, error) {
 	detail, err := hs.Create(handoff.CreateRequest{
 		WorkspaceRoot: rootPath,
 		WorkspaceHash: wsHash,
+		IsRemote:      isRemote,
 		Slug:          baseSlug,
 		Title:         title,
 		Content:       content,
@@ -629,6 +1029,7 @@ func createUniqueHandoff(hs *handoff.Store, rootPath, wsHash, baseSlug, title, c
 		detail, err = hs.Create(handoff.CreateRequest{
 			WorkspaceRoot: rootPath,
 			WorkspaceHash: wsHash,
+			IsRemote:      isRemote,
 			Slug:          suffixed,
 			Title:         title,
 			Content:       content,

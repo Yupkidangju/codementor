@@ -6,7 +6,7 @@
 
 작업창(IDE·문서 편집기) 옆에 작은 세로 창(`420 × 680 px`, 항상 위 고정 지원)으로 띄워두고, 로컬 프로젝트 폴더를 **Read-Only**로 읽어 코드 리뷰·설계 검토·산출물 평가·Hand-off 문서 정리를 받는 **Windows용 Go + Wails v3 단일 실행 파일 AI 조언자 앱**입니다.
 
-> 현재 버전: **v0.3.0** (Windows 10 / 11 `amd64` · `arm64` 타깃)
+> 현재 버전: **v0.6.0** (Windows 10 / 11 `amd64` · `arm64` 타깃)
 
 ---
 
@@ -32,7 +32,19 @@
    - Layer 1 내장 시스템 하네스에 사용 가능한 Read-Only/Hand-off 도구와 오프라인 렌더러 규격이 명시되어 있어 별도 지시 없이도 모델이 정확히 활용합니다.
 7. **그라운딩 경로 스트립, 로컬 규칙(`AGENTS.md`/`CLAUDE.md`) 자동 인식 & 마스터 프롬프트 프로파일 (`v0.3.0`)**
    - 상단 바에서 현재 그라운딩 중인 로컬 경로(`LOCAL`, 클릭 복사), `.git/HEAD` 읽기 전용 브랜치 힌트(`.git/` AI 접근 차단은 유지), 감지된 프로젝트 규칙(`AGENTS.md`, `CLAUDE.md`, `.claude/CLAUDE.md`, 최대 `24 KiB`)을 바로 확인할 수 있습니다.
-   - `Settings`에서 사용자 마스터 프롬프트·페르소나 프로파일을 생성·저장·삭제하고, 상단 `PROMPT` 드롭다운에서 **새 세션을 열지 않고도 현재 열린 대화의 다음 턴부터 즉시 전환**할 수 있습니다. (우선순위: **Core 보안 > 마스터 프롬프트 > 로컬 `AGENTS.md`/`CLAUDE.md`**)
+   - `Settings`에서 사용자 마스터 프롬프트·페르소나 프로파일을 생성·저장·삭제하고, 상단 `PROMPT` 드롭다운에서 **새 세션을 열지 않고도 현재 열린 대화의 다음 턴부터 즉시 전환**할 수 있습니다. (우선순위: **Core 보안 > 마스터 프롬프트 > 활성 전역 스킬 > 로컬 `AGENTS.md`/`CLAUDE.md` > `[UNTRUSTED WEB RESULT]`**)
+8. **무료 티어 웹 검색엔진 5종 & 열린 대화 즉시 전환 (`v0.4.0`)**
+   - `Exa`, `Tavily`, `Brave`, `Serper`, `Firecrawl` 5종의 무료 티어 웹 검색 API를 외부 SDK 없이 공식 REST HTTP(`15s` 타임아웃, 크레딧 절약 기본값)로 지원하며, 키는 DPAPI Vault v2(`search:<engine>`)에 암호화 보관합니다.
+   - 상단 `SEARCH` 드롭다운에서 검색엔진을 전환하면 **새 세션을 열지 않고도 다음 턴부터 앞단 KV 캐시 Prefix를 유지한 채 Layer 5 하네스와 동적 `web_search`/조건부 `web_extract` 도구가 즉시 반영**됩니다.
+   - 검색 쿼리는 `SecretRedactor` 정화 + `400`자 상한이 적용되며, `web_extract`는 비-HTTPS·사설/루프백/링크로컬(`169.254.169.254`)·리다이렉트 우회를 차단(SSRF 방어)하고 결과는 `[UNTRUSTED WEB RESULT]`로 격리합니다. 한도 초과(`429`/`402`) 시에는 인라인 **원클릭 타 엔진 전환 바**(및 설정 Opt-in 자동 폴백)를 제공합니다.
+9. **`agentskills.io` 표준 `SKILL.md` Read-Only 스킬 & AI 바이브 제작 (`v0.5.0`)**
+   - 외부 리포지토리의 미검증 스크립트 실행을 막기 위해 `%LOCALAPPDATA%\CodeMentor\skills\<slug>\SKILL.md` 앱 전용 보관함만 `os.OpenRoot`·리파스 포인트 차단으로 로드하며 `scripts/` 실행은 영구 비활성(`Read-Only · 스크립트 실행 비활성`)입니다.
+   - **3단계 점진적 로딩(Progressive Disclosure)**: 활성화된 전역 스킬 메타데이터만 Layer 6 카탈로그(`8 KiB` 권장)로 노출하고, 필요 시 `read_skill`/`read_skill_resource`(`references/`·`assets/` 전용 `32 KiB` 상한)로 본문·참조 문서를 온디맨드 조회하며 상단 `SKILLS` 팝오버 ON/OFF 또는 `/<slug>` 칩이 다음 턴부터 즉시 반영됩니다.
+   - **2종 AI 바이브 생성·승인 저장 플로우**: `Settings > 스킬`의 `[+ AI로 스킬 만들기]` 또는 채팅 중 모델의 `propose_skill_draft` 카드(`[편집 후 저장]`/`[저장+켜기]`)로 표준 규격 초안을 생성하되, 사용자가 명시적으로 **`[저장]`**을 클릭하기 전에는 디스크에 어떤 파일도 쓰지 않습니다.
+10. **GitHub / GitLab 원격 레포 패시브 그라운딩 (`v0.6.0`)**
+    - 로컬에 미리 클론해 두지 않은 GitHub, GitLab(다단계 서브그룹 포함), 사내 Self-hosted Git 저장소 URL(`https://` 또는 `git@`·`ssh://`)을 **`원격 레포 열기`** 모달에 입력하면 `%LOCALAPPDATA%\CodeMentor\repos\`에 `--depth 1 --single-branch --no-recurse-submodules` 얕은 미러(`500 MiB` 기본 상한, `100~2048` 조정)로 가져와 기존 `os.OpenRoot`·Hard Denylist·`AGENTS.md`/`CLAUDE.md` 규칙 인식 위에서 **Read-Only**로 분석합니다(원격 commit/push 기능 없음).
+    - **3단 환경 진단 & 안전 인증 분기 (`Settings > Git`)**: 시스템 `git.exe`, `gh`/`glab` CLI(토큰 평문 조회 없이 인증 상태만 진단), Vault v2 DPAPI 자체 PAT(`git:pat:<host>`) 및 지정 SSH 개인키를 3단 신호등으로 진단하며, 자체 PAT는 URL/명령줄/임시 파일에 남기지 않고 일회성 `GIT_ASKPASS` Loopback IPC로만 전달합니다.
+    - **SSH TOFU & 원격 Hand-off 분리**: `StrictHostKeyChecking=yes` + `known_hosts` TOFU 공개키 지문 확인 모달을 제공하며, 원격 저장소에서 생성한 Hand-off 문서는 클론 레포를 오염시키지 않고 `%LOCALAPPDATA%\CodeMentor\remote_handoffs\<workspaceHash>\`에 분리 보관됩니다(`HandoffDrawer` `[폴더 열기]` 지원). 상단 스트립에서 `[↻]` 수동 동기화(열린 세션 Prefix 캐시 유지) 및 원격 브랜치 팝오버 전환이 가능합니다.
 
 ---
 
@@ -86,8 +98,8 @@ wails3 dev
 
 ## 빠른 시작 가이드
 
-1. **API 키 등록 및 모델 선택**: 우측 상단 `Settings`를 열어 Gemini, Anthropic 또는 OpenAI 호환(로컬 서버 포함) API 키를 입력·저장한 뒤 **모델 불러오기**를 눌러 사용할 모델과 기본 추론 수준을 저장합니다.
-2. **로컬 폴더 열기**: 상단 폴더 선택 버튼을 눌러 리뷰하거나 검토할 프로젝트 폴더를 엽니다(기존 파일은 절대 수정되지 않습니다).
+1. **API 키 등록 및 모델·검색·스킬 선택**: 우측 상단 `Settings`(`모델` / `검색` / `스킬` / `Git` / `일반` 탭)를 열어 Gemini, Anthropic 또는 OpenAI 호환(로컬 서버 포함) API 키를 입력·저장한 뒤 **모델 불러오기**를 눌러 사용할 모델과 기본 추론 수준을 저장합니다. 최신 공식 문서·라이브러리 검색이 필요할 때는 `검색` 탭에서 `Exa`·`Tavily`·`Brave`·`Serper`·`Firecrawl` 중 원하는 무료 티어 엔진 키를 등록(`연결 테스트` 지원)하고 상단 `SEARCH` 드롭다운으로 언제든 켜고 전환할 수 있습니다. 반복 코드 리뷰/감사 절차는 `스킬` 탭에서 `[+ AI로 스킬 만들기]` 또는 기존 `SKILL.md` 불러오기로 등록한 뒤 `SKILLS` 팝오버나 `/스킬` 자동완성으로 턴에 즉시 반영할 수 있으며, 원격 GitHub/GitLab 저장소를 열려면 `Git` 탭에서 환경 진단·호스트별 CLI/자체 PAT·SSH 설정을 확인하세요.
+2. **로컬 폴더 또는 원격 레포 열기**: 상단 `로컬 폴더` / `원격 레포` (또는 연결 후 `[열기 ▾]`) 메뉴에서 로컬 디렉터리나 원격 Git 저장소 URL을 열 수 있습니다(기존 파일과 원격 저장소는 절대 수정되지 않음). 로컬 폴더를 열면 이후 재실행 시 유효할 때 자동 재연결되며, 폴더가 소실되거나 연결 `해제`를 누르면 `"연결된 폴더 없음"` 빈 상태로 깔끔하게 시작합니다. 원격 레포는 상단 `⎇ branch@sha ▾` 팝오버와 `[↻]` 버튼으로 브랜치 전환 및 수동 동기화를 할 수 있습니다.
 3. **대화 및 Hand-off 정리**:
    - 일반 질문·설계 검토를 진행하고, 특정 파일을 집중 점검하려면 입력창에 `@`를 입력하거나 `Files` 드로어에서 파일(코드·문서·이미지·미디어)을 첨부하세요.
    - 대화 내용을 정리해 남기고 싶을 때는 *"이 내용을 handoff 문서로 저장해줘"*라고 요청하거나, 입력창의 `Hand-off 쓰기` 토글(해당 1턴 전용 명시 승인, 전송 후 자동 해제) 또는 답변 하단 `Hand-off 초안 ↗` 버튼을 이용해 `<폴더>\_codementor_handoff\`에 저장하세요.
@@ -96,8 +108,8 @@ wails3 dev
 
 ## 로컬 데이터 저장 경로
 
-- **앱 설정·암호화 키·프롬프트 프로파일·세션·로그**: `%LOCALAPPDATA%\CodeMentor\` (`vault.bin`, `config.json`, `prompt_profiles.json`, `model_cache.json`, `handoff_registry.json`, `sessions/`, `logs/`)
-- **Hand-off 문서 출력**: `<선택한 폴더>\_codementor_handoff\YYYY-MM-DD_<slug>.md` (문서를 처음 생성할 때만 폴더 생성)
+- **앱 설정·암호화 키·프롬프트·스킬·원격 캐시·세션·로그**: `%LOCALAPPDATA%\CodeMentor\` (`vault.bin`, `config.json`, `prompt_profiles.json`, `model_cache.json`, `handoff_registry.json`, `known_hosts`, `skills/`, `repos/`, `remote_handoffs/`, `sessions/`, `logs/`)
+- **Hand-off 문서 출력**: 로컬 폴더는 `<선택한 폴더>\_codementor_handoff\YYYY-MM-DD_<slug>.md`, 원격 레포는 `%LOCALAPPDATA%\CodeMentor\remote_handoffs\<workspaceHash>\YYYY-MM-DD_<slug>.md` (원격 클론 캐시 무오염)
 
 ---
 
@@ -108,12 +120,13 @@ wails3 dev
 | [BUILD_GUIDE.md](BUILD_GUIDE.md) | Windows 개발 환경 구성, `build.ps1` 옵션, 패키징 절차 상세 |
 | [spec.md](spec.md) | 마스터 시스템 명세 (보안 경계, Wails 바인딩 계약, 토큰/예산 수식) |
 | [designs.md](designs.md) | 컴팩트 스위스 UI 디자인 토큰 및 드로어 UX 규격 |
-| [DESIGN_DECISIONS.md](DESIGN_DECISIONS.md) | 아키텍처 및 보안 결정 기록 (`ADR-001` ~ `ADR-012`) |
+| [DESIGN_DECISIONS.md](DESIGN_DECISIONS.md) | 아키텍처 및 보안 결정 기록 (`ADR-001` ~ `ADR-015`) |
 | [IMPLEMENTATION_SUMMARY.md](IMPLEMENTATION_SUMMARY.md) | 모듈 구조, 알고리즘 요약, 검증 증빙 |
 | [docs/audit/remediation_1.md](docs/audit/remediation_1.md) | 제1차 독립 감사 시정 및 재감사 보고서 |
 | [docs/audit/remediation_2.md](docs/audit/remediation_2.md) | 제2차 독립 감사(`0.3.0`) 시정 및 WebView2 재감사 보고서 |
 | [docs/audit/remediation_3.md](docs/audit/remediation_3.md) | 제3차 독립 감사(`0.3.0`) 시정 및 14개 반례·WebView2 재감사 보고서 |
 | [docs/audit/remediation_4.md](docs/audit/remediation_4.md) | 제4차 독립 감사(`0.3.0`) 시정(Option A 포함) 및 17개 반례·WebView2 재감사 보고서 |
+| [docs/audit/remediation_5.md](docs/audit/remediation_5.md) | 제5차 전체 감사·작업 폴더 자동 복원/명료화 시정 및 17개 반례·`-race` 재검증 보고서 |
 | [CHANGELOG.md](CHANGELOG.md) | 버전별 변경 이력 |
 | [LICENSE](LICENSE) | Apache License 2.0 전문 |
 

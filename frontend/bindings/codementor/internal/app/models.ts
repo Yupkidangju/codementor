@@ -12,6 +12,9 @@ import * as multimodal$0 from "../llm/multimodal/models.js";
 import * as session$0 from "../session/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as skills$0 from "../skills/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as workspace$0 from "../workspace/models.js";
 
 export interface ChatDeltaEvent {
@@ -71,6 +74,13 @@ export interface EstimateTurnBudgetRequest {
     "promptProfileId"?: string;
     "draftPrompt"?: string;
     "attachPaths"?: string[] | null;
+    "explicitSkills"?: string[] | null;
+}
+
+export interface GitProgressEvent {
+    "stage": string;
+    "message": string;
+    "percent": number;
 }
 
 export interface HandoffActionEvent {
@@ -95,6 +105,19 @@ export interface HandoffUpdatedEvent {
     "docs": handoff$0.HandoffDocMeta[] | null;
 }
 
+/**
+ * LegacyRemoteHistoryCandidate describes pre-v0.6.0-port-isolation remote chat/handoff buckets
+ * that could not be automatically verified or remain orphaned for explicit user recovery (IMP-F016).
+ */
+export interface LegacyRemoteHistoryCandidate {
+    "legacyHash": string;
+    "sessionCount": number;
+    "handoffCount": number;
+    "recordedUrl"?: string;
+    "recordedBranch"?: string;
+    "ambiguous": boolean;
+}
+
 export interface MediaStatusEvent {
     "sessionId": string;
     "runId": string;
@@ -113,6 +136,13 @@ export interface PreviewMetaResult {
     "budget": multimodal$0.BudgetCheckResult;
 }
 
+export interface SearchReadEvent {
+    "sessionId": string;
+    "runId": string;
+    "messageId": string;
+    "record": session$0.SearchReadRecord;
+}
+
 /**
  * SendMessageAck confirms the async run started and returns its runId.
  */
@@ -122,7 +152,7 @@ export interface SendMessageAck {
 }
 
 /**
- * SendMessageRequest starts one asynchronous advisor turn (supporting per-turn model, reasoning, prompt profile, and handoff write auth).
+ * SendMessageRequest starts one asynchronous advisor turn (supporting per-turn model, reasoning, prompt profile, explicit skills, and handoff write auth).
  */
 export interface SendMessageRequest {
     "sessionId": string;
@@ -134,6 +164,27 @@ export interface SendMessageRequest {
     "allowHandoffWrite"?: boolean;
     "prompt": string;
     "attachPaths": string[] | null;
+    "explicitSkills"?: string[] | null;
+}
+
+export interface SkillDraftEvent {
+    "sessionId": string;
+    "runId": string;
+    "messageId": string;
+    "draft": skills$0.SkillDraft;
+}
+
+export interface SkillReadEvent {
+    "sessionId": string;
+    "runId": string;
+    "messageId": string;
+    "record": session$0.SkillReadRecord;
+}
+
+export interface SkillsUpdatedEvent {
+    "skills": skills$0.SkillMeta[] | null;
+    "catalogBytes": number;
+    "exceedsRecommended": boolean;
 }
 
 export interface ToolReadEvent {
@@ -171,6 +222,16 @@ export interface WindowState {
     "width": number;
     "height": number;
     "alwaysOnTop": boolean;
+}
+
+/**
+ * WorkspaceRestoreResult reports the startup validation and auto-restore outcome.
+ */
+export interface WorkspaceRestoreResult {
+    "connected": boolean;
+    "restoredFrom"?: string;
+    "clearedReason"?: string;
+    "summary"?: workspace$0.WorkspaceSummary | null;
 }
 
 export interface WorkspaceUpdatedEvent {

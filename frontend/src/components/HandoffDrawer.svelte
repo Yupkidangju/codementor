@@ -7,6 +7,8 @@
 
   interface Props {
     open: boolean;
+    workspaceHash?: string;
+    isRemote?: boolean;
     docs: HandoffDocMeta[];
     incomingDraft: HandoffDraft | null;
     openDocId?: string;
@@ -19,6 +21,8 @@
 
   let {
     open,
+    workspaceHash = '',
+    isRemote = false,
     docs,
     incomingDraft,
     openDocId = '',
@@ -48,6 +52,31 @@
   let conflictModalOpen = $state(false);
   let deleteModalOpen = $state(false);
   let deleteConflictModalOpen = $state(false);
+  let lastResetHash = '';
+
+  $effect(() => {
+    const hash = workspaceHash;
+    if (hash !== lastResetHash) {
+      lastResetHash = hash;
+      mode = 'list';
+      slug = '';
+      title = '';
+      content = '';
+      selectedDocId = '';
+      selectedRelPath = '';
+      expectedSha = '';
+      savedContent = '';
+      savedTitle = '';
+      externalDrift = false;
+      previewMode = false;
+      saving = false;
+      statusMsg = '';
+      errorMsg = '';
+      conflictModalOpen = false;
+      deleteModalOpen = false;
+      deleteConflictModalOpen = false;
+    }
+  });
 
   let slugValid = $derived(SLUG_REGEX.test(slug));
   let isDirty = $derived(content !== savedContent || title !== savedTitle);
@@ -220,6 +249,15 @@
       saving = false;
     }
   }
+
+  async function openHandoffFolder() {
+    errorMsg = '';
+    try {
+      await bridge.handoff.OpenHandoffFolder();
+    } catch (err) {
+      errorMsg = extractErrorMessage(err);
+    }
+  }
 </script>
 
 {#if open}
@@ -228,7 +266,7 @@
     <header class="drawer-head">
       <div class="head-title">
         <span class="title-main">Hand-off</span>
-        <span class="dir-chip mono">_codementor_handoff/</span>
+        <span class="dir-chip mono">{isRemote ? 'remote_handoffs/' : '_codementor_handoff/'}</span>
       </div>
       <div class="head-actions">
         {#if mode !== 'list'}
@@ -238,6 +276,13 @@
         <button type="button" class="sm-btn" onclick={onClose}>닫기</button>
       </div>
     </header>
+
+    {#if isRemote}
+      <div class="remote-ho-banner">
+        <span class="remote-ho-text">로컬 앱 보관함 저장 (레포 무오염)</span>
+        <button type="button" class="sm-btn" onclick={openHandoffFolder}>폴더 열기</button>
+      </div>
+    {/if}
 
     {#if errorMsg}
       <div class="banner err" role="alert">{errorMsg}</div>
@@ -528,6 +573,26 @@
   .sm-btn.danger-outline:hover:not(:disabled) {
     background: var(--status-err-bg);
     border-color: var(--status-err-ink);
+  }
+
+  .remote-ho-banner {
+    padding: 6px var(--space-3);
+    background: var(--accent-tint);
+    border-bottom: 1px solid var(--border-hairline);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 11px;
+    color: var(--accent-primary);
+    font-weight: 600;
+  }
+
+  .remote-ho-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
   }
 
   .toolbar-actions {

@@ -1,0 +1,198 @@
+diff --git a/internal/app/audit9_recovery_test.go b/internal/app/audit9_recovery_test.go
+new file mode 100644
+--- /dev/null
++++ b/internal/app/audit9_recovery_test.go
+@@ -0,0 +1,193 @@
++//go:build windows
++
++package app
++
++import (
++	"context"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++
++	"codementor/internal/gitremote"
++	"codementor/internal/handoff"
++	"codementor/internal/session"
++	"codementor/internal/workspace"
++)
++
++const audit9URL = "https://code.example.test:8443/team/project.git"
++
++// Git operations use a revision marker; mounting, OS locks, reads, and persistence use real files.
++type audit9Git struct {
++	head         string
++	failRead     bool
++	failRollback bool
++}
++
++func (g *audit9Git) Run(_ context.Context, _ string, args, _ []string, _ string) (gitremote.CmdResult, error) {
++	dir := ""
++	for i, arg := range args {
++		if arg == "-C" && i+1 < len(args) {
++			dir = args[i+1]
++		}
++		if arg == "clone" {
++			dir = args[len(args)-1]
++			if err := os.MkdirAll(dir, 0700); err != nil {
++				return gitremote.CmdResult{}, err
++			}
++			g.head = "1111111"
++			return gitremote.CmdResult{}, os.WriteFile(filepath.Join(dir, "source.txt"), []byte(g.head), 0600)
++		}
++	}
++	last := args[len(args)-1]
++	for _, arg := range args {
++		switch arg {
++		case "reset":
++			if last == "FETCH_HEAD" {
++				g.head = "2222222"
++			} else {
++				if g.failRollback {
++					return gitremote.CmdResult{ExitCode: 1}, errors.New("fixture rollback failure")
++				}
++				g.head = last
++			}
++			return gitremote.CmdResult{}, os.WriteFile(filepath.Join(dir, "source.txt"), []byte(g.head), 0600)
++		case "rev-parse":
++			if g.failRead && g.head == "2222222" {
++				return gitremote.CmdResult{ExitCode: 1}, errors.New("fixture lookup failure")
++			}
++			return gitremote.CmdResult{Stdout: g.head + "\n"}, nil
++		}
++	}
++	return gitremote.CmdResult{}, nil
++}
++func newAudit9Runtime(t *testing.T) (*Runtime, *audit9Git) {
++	t.Helper()
++	rt, err := NewRuntime(session.NewPaths(t.TempDir()), testProtector{})
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(rt.Shutdown)
++	g := &audit9Git{}
++	rt.GitManager.SetTestHooks(g, nil, nil, nil, nil)
++	_, err = rt.GitService.SaveGitConfig(session.GitConfig{MaxRepoSizeMiB: 100, Hosts: []session.GitHostConfig{{Host: "code.example.test", Platform: "custom", AuthMode: "anonymous"}}})
++	if err != nil {
++		t.Fatal(err)
++	}
++	return rt, g
++}
++func TestAudit9ReopenAfterFailedRollback(t *testing.T) {
++	for _, fail := range []bool{false, true} {
++		t.Run(fmt.Sprintf("rollbackFailure=%t", fail), func(t *testing.T) {
++			rt, g := newAudit9Runtime(t)
++			if _, err := rt.GitService.OpenRemoteRepo(audit9URL, "main"); err != nil {
++				t.Fatal(err)
++			}
++			g.failRead = true
++			g.failRollback = fail
++			_, syncErr := rt.GitService.SyncCurrentRemoteRepo()
++			if syncErr == nil {
++				t.Fatal("sync must report failed commit lookup")
++			}
++			w, _ := rt.currentRemoteState()
++			disconnected := w == nil
++			if fail && !errors.Is(syncErr, gitremote.ErrCacheRollbackFailed) {
++				t.Fatal("rollback failure was not observed")
++			}
++			g.failRead = false
++			g.failRollback = false
++			opened, err := rt.GitService.OpenRemoteRepo(audit9URL, "main")
++			if err != nil {
++				if !fail {
++					t.Fatal(err)
++				}
++				if ws, _ := rt.currentRemoteState(); ws != nil {
++					t.Error("rejected reopen retained an unverified mount")
++				}
++				t.Logf("disconnected=%v, explicit reopen refused", disconnected)
++				return
++			}
++			marker, err := os.ReadFile(filepath.Join(opened.RootPath, "source.txt"))
++			if err != nil {
++				t.Fatal(err)
++			}
++			t.Logf("disconnectedAfterSync=%t reopened=%t displayed=%s mounted=%s", disconnected, true, opened.Grounding.CommitSHA, marker)
++			if !fail && (disconnected || opened.Grounding.CommitSHA != "1111111") {
++				t.Error("healthy rollback did not restore original mount")
++			}
++			if opened.Grounding.CommitSHA != strings.TrimSpace(string(marker)) {
++				t.Error("reopened cache identifies different revision from mounted content")
++			}
++		})
++	}
++}
++func TestAudit9MigrationRegistryFailure(t *testing.T) {
++	for _, locked := range []bool{false, true} {
++		t.Run(fmt.Sprintf("registryLocked=%t", locked), func(t *testing.T) {
++			rt, _ := newAudit9Runtime(t)
++			p := rt.Paths
++			host, slug, branch := "code.example.test", "team/project", "main"
++			oldHash := workspace.ComputeRemoteWorkspaceHash(host, slug, branch)
++			oldKey := gitremote.ComputeRepoKey(host, slug, branch)
++			oldDir := filepath.Join(p.ReposDir, oldKey)
++			if err := os.MkdirAll(oldDir, 0700); err != nil {
++				t.Fatal(err)
++			}
++			meta := gitremote.CachedRepoMeta{RepoKey: oldKey, Host: host, RepoSlug: slug, Branch: branch, CleanURL: audit9URL, CachePath: oldDir, Platform: "custom", GroundingKind: workspace.GroundingGitCustom, CommitSHA: "1111111"}
++			raw, err := json.Marshal(meta)
++			if err != nil {
++				t.Fatal(err)
++			}
++			if err = os.WriteFile(filepath.Join(p.ReposDir, oldKey+".meta.json"), raw, 0600); err != nil {
++				t.Fatal(err)
++			}
++			if _, err = rt.ChatService.CreateSession(oldHash, session.ModeReview); err != nil {
++				t.Fatal(err)
++			}
++			if _, err = rt.HandoffStore.Create(handoff.CreateRequest{WorkspaceRoot: oldDir, WorkspaceHash: oldHash, IsRemote: true, Slug: "original-notes", Title: "Notes", Content: "original text"}); err != nil {
++				t.Fatal(err)
++			}
++			unlock := func() {}
++			if locked {
++				unlock = lockMetaFileForTest(t, p.HandoffRegistryFile)
++				defer unlock()
++			}
++			opened, openErr := rt.GitService.OpenRemoteRepo(audit9URL, branch)
++			newHash := workspace.ComputeRemoteWorkspaceHashForURL(audit9URL, host, slug, branch)
++			count := func(h string) (int, int) {
++				t.Helper()
++				sessions, e := rt.ChatService.ListSessions(h)
++				if e != nil {
++					t.Fatal(e)
++				}
++				docs, e := rt.HandoffStore.ListForTarget("", h, true)
++				if e != nil {
++					t.Fatal(e)
++				}
++				return len(sessions), len(docs)
++			}
++			ns, nd := count(newHash)
++			osess, od := count(oldHash)
++			t.Logf("openSuccess=%t mounted=%t currentSession/Doc=%d/%d oldSession/Doc=%d/%d", openErr == nil, opened.WorkspaceHash != "", ns, nd, osess, od)
++			if openErr == nil && (ns != 1 || nd != 1) {
++				t.Error("known legacy handoff missing while automatic adoption reported success")
++			}
++			if ns+osess != 1 || nd+od != 1 {
++				t.Fatal("original data not accounted for")
++			}
++			unlock()
++			if _, err = rt.GitService.OpenRemoteRepo(audit9URL, branch); err != nil {
++				t.Fatal(err)
++			}
++			ns, nd = count(newHash)
++			osess, od = count(oldHash)
++			t.Logf("retry currentSession/Doc=%d/%d oldSession/Doc=%d/%d", ns, nd, osess, od)
++			if ns != 1 || nd != 1 || osess != 0 || od != 0 {
++				t.Error("retry did not finish cleanly")
++			}
++		})
++	}
++}

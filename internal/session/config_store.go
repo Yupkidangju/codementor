@@ -4,11 +4,69 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"sort"
 	"strings"
 	"sync"
 )
+
+var reSCPLikeEndpoint = regexp.MustCompile(`^([a-zA-Z0-9._-]+)@([a-zA-Z0-9.-]+):(.+)$`)
+
+// CanonicalRemoteEndpoint normalizes a remote Git repository URL so scheme and hostname are
+// lowercase, default ports (443 for https, 22 for ssh) are omitted while non-default ports are
+// preserved, SCP-like git@host:path unifies with ssh://git@host/path.git, and path case stays intact.
+func CanonicalRemoteEndpoint(rawOrCleanURL string) string {
+	trimmed := strings.TrimSpace(rawOrCleanURL)
+	if trimmed == "" {
+		return ""
+	}
+	if !strings.Contains(trimmed, "://") {
+		if m := reSCPLikeEndpoint.FindStringSubmatch(trimmed); len(m) == 4 {
+			user := m[1]
+			host := strings.ToLower(strings.TrimSpace(m[2]))
+			pathClean := strings.TrimSuffix(strings.Trim(m[3], "/"), ".git")
+			if pathClean == "" {
+				return ""
+			}
+			return fmt.Sprintf("ssh://%s@%s/%s.git", user, host, pathClean)
+		}
+		return trimmed
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return trimmed
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if scheme == "" || host == "" {
+		return trimmed
+	}
+	port := u.Port()
+	if (scheme == "https" && port == "443") || (scheme == "ssh" && port == "22") {
+		port = ""
+	}
+	hostPort := host
+	if port != "" {
+		hostPort = fmt.Sprintf("%s:%s", host, port)
+	}
+	pathClean := strings.TrimSuffix(strings.Trim(u.Path, "/"), ".git")
+	userPart := ""
+	if u.User != nil && u.User.Username() != "" {
+		userPart = u.User.Username() + "@"
+	}
+	return fmt.Sprintf("%s://%s%s/%s.git", scheme, userPart, hostPort, pathClean)
+}
+
+func recentRemoteEntryKey(e RecentRemoteEntry) string {
+	branch := strings.TrimSpace(e.Branch)
+	if canon := CanonicalRemoteEndpoint(e.URL); canon != "" {
+		return canon + "@" + branch
+	}
+	return strings.ToLower(strings.TrimSpace(e.Host)) + "/" + strings.TrimSpace(e.RepoSlug) + "@" + branch
+}
 
 // ProviderID identifies a supported LLM API adapter.
 type ProviderID string
@@ -185,6 +243,241 @@ type MediaPreferences struct {
 	AutoDeleteRemoteOnSessionClose bool `json:"autoDeleteRemoteOnSessionClose"`
 }
 
+// SearchConfig configures the active free-tier web search engine and opt-in fallback behavior.
+type SearchConfig struct {
+	ActiveEngine  string   `json:"activeEngine"`            // "" (OFF) | "exa" | "tavily" | "brave" | "serper" | "firecrawl"
+	AutoFallback  bool     `json:"autoFallback"`            // default false (opt-in)
+	FallbackOrder []string `json:"fallbackOrder,omitempty"` // default ["exa","tavily","serper","firecrawl","brave"]
+	MaxResults    int      `json:"maxResults"`              // default 5 (1..8)
+}
+
+var defaultSearchFallbackOrder = []string{"exa", "tavily", "serper", "firecrawl", "brave"}
+
+// IsValidSearchEngine reports whether id is empty (OFF) or one of the 5 supported web search engines.
+func IsValidSearchEngine(id string) bool {
+	switch strings.ToLower(strings.TrimSpace(id)) {
+	case "", "exa", "tavily", "brave", "serper", "firecrawl":
+		return true
+	default:
+		return false
+	}
+}
+
+// DefaultSearchFallbackOrder returns a copy of the default engine fallback priority order.
+func DefaultSearchFallbackOrder() []string {
+	out := make([]string, len(defaultSearchFallbackOrder))
+	copy(out, defaultSearchFallbackOrder)
+	return out
+}
+
+// DefaultSearchConfig returns safe initial search settings (web search OFF, AutoFallback false, MaxResults 5).
+func DefaultSearchConfig() SearchConfig {
+	return SearchConfig{
+		ActiveEngine:  "",
+		AutoFallback:  false,
+		FallbackOrder: DefaultSearchFallbackOrder(),
+		MaxResults:    5,
+	}
+}
+
+// NormalizeSearchConfig canonicalizes engine IDs, clamps MaxResults to 1..8, and completes FallbackOrder.
+func NormalizeSearchConfig(sc SearchConfig) SearchConfig {
+	active := strings.ToLower(strings.TrimSpace(sc.ActiveEngine))
+	if !IsValidSearchEngine(active) {
+		active = ""
+	}
+	maxRes := sc.MaxResults
+	if maxRes <= 0 {
+		maxRes = 5
+	}
+	if maxRes > 8 {
+		maxRes = 8
+	}
+
+	seen := make(map[string]bool, len(defaultSearchFallbackOrder))
+	order := make([]string, 0, len(defaultSearchFallbackOrder))
+	for _, item := range sc.FallbackOrder {
+		norm := strings.ToLower(strings.TrimSpace(item))
+		if norm == "" || !IsValidSearchEngine(norm) || seen[norm] {
+			continue
+		}
+		seen[norm] = true
+		order = append(order, norm)
+	}
+	for _, def := range defaultSearchFallbackOrder {
+		if !seen[def] {
+			seen[def] = true
+			order = append(order, def)
+		}
+	}
+
+	return SearchConfig{
+		ActiveEngine:  active,
+		AutoFallback:  sc.AutoFallback,
+		FallbackOrder: order,
+		MaxResults:    maxRes,
+	}
+}
+
+var skillSlugRegex = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
+
+// SkillsConfig configures globally enabled SKILL.md skill identifiers.
+type SkillsConfig struct {
+	EnabledIDs []string `json:"enabledIds"`
+}
+
+// DefaultSkillsConfig returns an empty initialized SkillsConfig.
+func DefaultSkillsConfig() SkillsConfig {
+	return SkillsConfig{
+		EnabledIDs: []string{},
+	}
+}
+
+// NormalizeSkillsConfig trims, validates (agentskills.io slug 1..64), deduplicates, and sorts EnabledIDs.
+func NormalizeSkillsConfig(sc SkillsConfig) SkillsConfig {
+	seen := make(map[string]bool, len(sc.EnabledIDs))
+	ids := make([]string, 0, len(sc.EnabledIDs))
+	for _, raw := range sc.EnabledIDs {
+		norm := strings.ToLower(strings.TrimSpace(raw))
+		if norm == "" || len(norm) > 64 || !skillSlugRegex.MatchString(norm) || seen[norm] {
+			continue
+		}
+		seen[norm] = true
+		ids = append(ids, norm)
+	}
+	sort.Strings(ids)
+	return SkillsConfig{
+		EnabledIDs: ids,
+	}
+}
+
+// GitHostConfig configures per-host platform type, auth preference, and optional SSH key path.
+type GitHostConfig struct {
+	Host       string `json:"host"`
+	Platform   string `json:"platform"`             // "github" | "gitlab" | "custom"
+	AuthMode   string `json:"authMode"`             // "auto" | "cli" | "vault_pat" | "ssh_key" | "anonymous"
+	SSHKeyPath string `json:"sshKeyPath,omitempty"` // optional private key path
+}
+
+// GitConfig configures external git/gh/glab integration, size limits, and hosts.
+type GitConfig struct {
+	CustomGitPath  string          `json:"customGitPath,omitempty"`
+	MaxRepoSizeMiB int             `json:"maxRepoSizeMiB"` // default 500 (100..2048)
+	Hosts          []GitHostConfig `json:"hosts"`
+}
+
+// RecentRemoteEntry tracks recently opened remote repositories for quick reconnect.
+type RecentRemoteEntry struct {
+	URL          string `json:"url"`
+	Host         string `json:"host"`
+	RepoSlug     string `json:"repoSlug"`
+	Branch       string `json:"branch"`
+	Platform     string `json:"platform"`
+	LastOpenedAt string `json:"lastOpenedAt"`
+}
+
+var gitHostRegex = regexp.MustCompile(`^[a-z0-9][a-z0-9.\-:]{0,254}$`)
+
+// IsValidGitPlatform reports whether p is a canonical Git platform tag.
+func IsValidGitPlatform(p string) bool {
+	switch strings.ToLower(strings.TrimSpace(p)) {
+	case "github", "gitlab", "custom":
+		return true
+	default:
+		return false
+	}
+}
+
+// IsValidGitAuthMode reports whether m is a canonical Git authentication mode.
+func IsValidGitAuthMode(m string) bool {
+	switch strings.ToLower(strings.TrimSpace(m)) {
+	case "auto", "cli", "vault_pat", "ssh_key", "anonymous":
+		return true
+	default:
+		return false
+	}
+}
+
+// DefaultGitConfig returns safe defaults with preset github.com & gitlab.com hosts and 500 MiB size cap.
+func DefaultGitConfig() GitConfig {
+	return GitConfig{
+		CustomGitPath:  "",
+		MaxRepoSizeMiB: 500,
+		Hosts: []GitHostConfig{
+			{Host: "github.com", Platform: "github", AuthMode: "auto"},
+			{Host: "gitlab.com", Platform: "gitlab", AuthMode: "auto"},
+		},
+	}
+}
+
+// NormalizeGitConfig validates, canonicalizes, clamps size limits (100..2048 MiB), and preserves preset hosts.
+func NormalizeGitConfig(gc GitConfig) GitConfig {
+	maxMiB := gc.MaxRepoSizeMiB
+	if maxMiB <= 0 {
+		maxMiB = 500
+	}
+	if maxMiB < 100 {
+		maxMiB = 100
+	}
+	if maxMiB > 2048 {
+		maxMiB = 2048
+	}
+
+	seen := make(map[string]bool, len(gc.Hosts)+2)
+	hosts := make([]GitHostConfig, 0, len(gc.Hosts)+2)
+	appendHost := func(h GitHostConfig) {
+		hostNorm := strings.ToLower(strings.TrimSpace(h.Host))
+		if hostNorm == "" || strings.Contains(hostNorm, "..") || !gitHostRegex.MatchString(hostNorm) || seen[hostNorm] {
+			return
+		}
+		plat := strings.ToLower(strings.TrimSpace(h.Platform))
+		if !IsValidGitPlatform(plat) {
+			switch hostNorm {
+			case "github.com":
+				plat = "github"
+			case "gitlab.com":
+				plat = "gitlab"
+			default:
+				plat = "custom"
+			}
+		}
+		auth := strings.ToLower(strings.TrimSpace(h.AuthMode))
+		if !IsValidGitAuthMode(auth) {
+			auth = "auto"
+		}
+		sshPath := strings.TrimSpace(h.SSHKeyPath)
+		if sshPath != "" {
+			sshPath = filepath.Clean(sshPath)
+		}
+		seen[hostNorm] = true
+		hosts = append(hosts, GitHostConfig{
+			Host:       hostNorm,
+			Platform:   plat,
+			AuthMode:   auth,
+			SSHKeyPath: sshPath,
+		})
+	}
+
+	for _, h := range gc.Hosts {
+		appendHost(h)
+	}
+	for _, def := range DefaultGitConfig().Hosts {
+		if !seen[def.Host] {
+			appendHost(def)
+		}
+	}
+
+	customGit := strings.TrimSpace(gc.CustomGitPath)
+	if customGit != "" {
+		customGit = filepath.Clean(customGit)
+	}
+	return GitConfig{
+		CustomGitPath:  customGit,
+		MaxRepoSizeMiB: maxMiB,
+		Hosts:          hosts,
+	}
+}
+
 // AppConfig holds all non-secret application settings persisted to config.json.
 type AppConfig struct {
 	SchemaVersion          int                   `json:"schemaVersion"`
@@ -197,7 +490,12 @@ type AppConfig struct {
 	ModelProfiles          map[string]ModelSpec  `json:"modelProfiles"`
 	Window                 WindowPreferences     `json:"window"`
 	Media                  MediaPreferences      `json:"media"`
+	Search                 SearchConfig          `json:"search"`
+	Skills                 SkillsConfig          `json:"skills"`
+	Git                    GitConfig             `json:"git"`
+	LastWorkspace          string                `json:"lastWorkspace"`
 	RecentWorkspaces       []string              `json:"recentWorkspaces"`
+	RecentRemoteRepos      []RecentRemoteEntry   `json:"recentRemoteRepos"`
 }
 
 // ProviderModelCache stores the latest dynamically fetched models for one provider.
@@ -238,7 +536,12 @@ func DefaultConfig() AppConfig {
 			EnableGeminiNativeOffice:       false,
 			AutoDeleteRemoteOnSessionClose: false,
 		},
-		RecentWorkspaces: []string{},
+		Search:            DefaultSearchConfig(),
+		Skills:            DefaultSkillsConfig(),
+		Git:               DefaultGitConfig(),
+		LastWorkspace:     "",
+		RecentWorkspaces:  []string{},
+		RecentRemoteRepos: []RecentRemoteEntry{},
 	}
 }
 
@@ -257,7 +560,10 @@ func NewConfigStore(paths Paths) *ConfigStore {
 func (s *ConfigStore) LoadConfig() (AppConfig, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.loadConfigUnlocked()
+}
 
+func (s *ConfigStore) loadConfigUnlocked() (AppConfig, error) {
 	raw, err := os.ReadFile(s.paths.ConfigFile)
 	if errors.Is(err, os.ErrNotExist) {
 		return DefaultConfig(), nil
@@ -270,7 +576,13 @@ func (s *ConfigStore) LoadConfig() (AppConfig, error) {
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return AppConfig{}, fmt.Errorf("parse config.json: %w", err)
 	}
+	var rawKeys map[string]json.RawMessage
+	_ = json.Unmarshal(raw, &rawKeys)
 	normalizeConfig(&cfg)
+	// One-time legacy migration: configs written before LastWorkspace existed infer the most recent workspace.
+	if _, hasLast := rawKeys["lastWorkspace"]; !hasLast && len(cfg.RecentWorkspaces) > 0 {
+		cfg.LastWorkspace = cfg.RecentWorkspaces[0]
+	}
 	return cfg, nil
 }
 
@@ -278,7 +590,10 @@ func (s *ConfigStore) LoadConfig() (AppConfig, error) {
 func (s *ConfigStore) SaveConfig(cfg AppConfig) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.saveConfigUnlocked(cfg)
+}
 
+func (s *ConfigStore) saveConfigUnlocked(cfg AppConfig) error {
 	normalizeConfig(&cfg)
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
@@ -287,18 +602,163 @@ func (s *ConfigStore) SaveConfig(cfg AppConfig) error {
 	return AtomicWriteFile(s.paths.ConfigFile, data, 0o600)
 }
 
-// AddRecentWorkspace prepends path to RecentWorkspaces (deduped, max 5) and saves config.json.
+// AddRecentWorkspace sets LastWorkspace and prepends path to RecentWorkspaces (deduped, max 5) in config.json.
 func (s *ConfigStore) AddRecentWorkspace(workspacePath string) (AppConfig, error) {
-	cfg, err := s.LoadConfig()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	cfg, err := s.loadConfigUnlocked()
 	if err != nil {
 		return AppConfig{}, err
 	}
+	trimmed := strings.TrimSpace(workspacePath)
+	if trimmed == "" {
+		return AppConfig{}, errors.New("workspace path is empty")
+	}
 
-	clean := filepath.Clean(workspacePath)
+	clean := filepath.Clean(trimmed)
+	cfg.LastWorkspace = clean
 	next := make([]string, 0, maxRecentWorkspaces)
 	next = append(next, clean)
 	for _, existing := range cfg.RecentWorkspaces {
-		if strings.EqualFold(filepath.Clean(existing), clean) {
+		cleanedExisting := filepath.Clean(strings.TrimSpace(existing))
+		if cleanedExisting == "" || cleanedExisting == "." || strings.EqualFold(cleanedExisting, clean) {
+			continue
+		}
+		next = append(next, cleanedExisting)
+		if len(next) >= maxRecentWorkspaces {
+			break
+		}
+	}
+	cfg.RecentWorkspaces = next
+	normalizeConfig(&cfg)
+	if err := s.saveConfigUnlocked(cfg); err != nil {
+		return AppConfig{}, err
+	}
+	return cfg, nil
+}
+
+// SetLastWorkspace explicitly updates LastWorkspace (empty clears auto-restore) without altering recent history.
+func (s *ConfigStore) SetLastWorkspace(workspacePath string) (AppConfig, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	cfg, err := s.loadConfigUnlocked()
+	if err != nil {
+		return AppConfig{}, err
+	}
+	trimmed := strings.TrimSpace(workspacePath)
+	if trimmed == "" {
+		cfg.LastWorkspace = ""
+	} else {
+		cfg.LastWorkspace = filepath.Clean(trimmed)
+	}
+	normalizeConfig(&cfg)
+	if err := s.saveConfigUnlocked(cfg); err != nil {
+		return AppConfig{}, err
+	}
+	return cfg, nil
+}
+
+// RemoveWorkspacePath removes workspacePath from RecentWorkspaces and clears LastWorkspace if it matches.
+func (s *ConfigStore) RemoveWorkspacePath(workspacePath string) (AppConfig, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	cfg, err := s.loadConfigUnlocked()
+	if err != nil {
+		return AppConfig{}, err
+	}
+	trimmed := strings.TrimSpace(workspacePath)
+	if trimmed == "" {
+		return cfg, nil
+	}
+	clean := filepath.Clean(trimmed)
+	changed := false
+	if cfg.LastWorkspace != "" && strings.EqualFold(filepath.Clean(cfg.LastWorkspace), clean) {
+		cfg.LastWorkspace = ""
+		changed = true
+	}
+	next := make([]string, 0, len(cfg.RecentWorkspaces))
+	for _, existing := range cfg.RecentWorkspaces {
+		if strings.EqualFold(filepath.Clean(strings.TrimSpace(existing)), clean) {
+			changed = true
+			continue
+		}
+		next = append(next, existing)
+	}
+	if changed {
+		cfg.RecentWorkspaces = next
+		normalizeConfig(&cfg)
+		if err := s.saveConfigUnlocked(cfg); err != nil {
+			return AppConfig{}, err
+		}
+	}
+	return cfg, nil
+}
+
+// PruneInvalidWorkspaces removes LastWorkspace and RecentWorkspaces entries for which isValid returns false.
+func (s *ConfigStore) PruneInvalidWorkspaces(isValid func(string) bool) (AppConfig, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	cfg, err := s.loadConfigUnlocked()
+	if err != nil {
+		return AppConfig{}, false, err
+	}
+	if isValid == nil {
+		return cfg, false, nil
+	}
+
+	changed := false
+	if cfg.LastWorkspace != "" && !isValid(cfg.LastWorkspace) {
+		cfg.LastWorkspace = ""
+		changed = true
+	}
+	next := make([]string, 0, len(cfg.RecentWorkspaces))
+	for _, existing := range cfg.RecentWorkspaces {
+		if !isValid(existing) {
+			changed = true
+			continue
+		}
+		next = append(next, existing)
+	}
+	if changed {
+		cfg.RecentWorkspaces = next
+		normalizeConfig(&cfg)
+		if err := s.saveConfigUnlocked(cfg); err != nil {
+			return AppConfig{}, false, err
+		}
+	}
+	return cfg, changed, nil
+}
+
+// AddRecentRemoteRepo prepends entry to RecentRemoteRepos (deduped, max 5) in config.json.
+func (s *ConfigStore) AddRecentRemoteRepo(entry RecentRemoteEntry) (AppConfig, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	cfg, err := s.loadConfigUnlocked()
+	if err != nil {
+		return AppConfig{}, err
+	}
+	cleanURL := strings.TrimSpace(entry.URL)
+	if cleanURL == "" {
+		return AppConfig{}, errors.New("remote repository URL is empty")
+	}
+	entry.URL = cleanURL
+	entry.Host = strings.ToLower(strings.TrimSpace(entry.Host))
+	entry.RepoSlug = strings.TrimSpace(entry.RepoSlug)
+	entry.Branch = strings.TrimSpace(entry.Branch)
+	if !IsValidGitPlatform(entry.Platform) {
+		entry.Platform = "custom"
+	}
+
+	next := make([]RecentRemoteEntry, 0, maxRecentWorkspaces)
+	next = append(next, entry)
+	newKey := recentRemoteEntryKey(entry)
+	for _, existing := range cfg.RecentRemoteRepos {
+		if strings.TrimSpace(existing.URL) == "" || recentRemoteEntryKey(existing) == newKey {
 			continue
 		}
 		next = append(next, existing)
@@ -306,9 +766,42 @@ func (s *ConfigStore) AddRecentWorkspace(workspacePath string) (AppConfig, error
 			break
 		}
 	}
-	cfg.RecentWorkspaces = next
-	if err := s.SaveConfig(cfg); err != nil {
+	cfg.RecentRemoteRepos = next
+	normalizeConfig(&cfg)
+	if err := s.saveConfigUnlocked(cfg); err != nil {
 		return AppConfig{}, err
+	}
+	return cfg, nil
+}
+
+// RemoveRecentRemoteRepo removes entries matching rawURL or host+repoSlug from RecentRemoteRepos.
+func (s *ConfigStore) RemoveRecentRemoteRepo(rawURL string) (AppConfig, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	cfg, err := s.loadConfigUnlocked()
+	if err != nil {
+		return AppConfig{}, err
+	}
+	target := strings.TrimSpace(rawURL)
+	if target == "" {
+		return cfg, nil
+	}
+	next := make([]RecentRemoteEntry, 0, len(cfg.RecentRemoteRepos))
+	changed := false
+	for _, existing := range cfg.RecentRemoteRepos {
+		if strings.EqualFold(strings.TrimSpace(existing.URL), target) {
+			changed = true
+			continue
+		}
+		next = append(next, existing)
+	}
+	if changed {
+		cfg.RecentRemoteRepos = next
+		normalizeConfig(&cfg)
+		if err := s.saveConfigUnlocked(cfg); err != nil {
+			return AppConfig{}, err
+		}
 	}
 	return cfg, nil
 }
@@ -382,10 +875,58 @@ func normalizeConfig(cfg *AppConfig) {
 	if cfg.Media.InlineThresholdMiB <= 0 {
 		cfg.Media.InlineThresholdMiB = defaults.Media.InlineThresholdMiB
 	}
-	if cfg.RecentWorkspaces == nil {
-		cfg.RecentWorkspaces = []string{}
+	cfg.Search = NormalizeSearchConfig(cfg.Search)
+	cfg.Skills = NormalizeSkillsConfig(cfg.Skills)
+	cfg.Git = NormalizeGitConfig(cfg.Git)
+	cfg.LastWorkspace = strings.TrimSpace(cfg.LastWorkspace)
+	if cfg.LastWorkspace != "" {
+		cfg.LastWorkspace = filepath.Clean(cfg.LastWorkspace)
 	}
-	if len(cfg.RecentWorkspaces) > maxRecentWorkspaces {
-		cfg.RecentWorkspaces = cfg.RecentWorkspaces[:maxRecentWorkspaces]
+	cleanedRemote := make([]RecentRemoteEntry, 0, maxRecentWorkspaces)
+	seenRemote := make(map[string]bool, maxRecentWorkspaces)
+	for _, rr := range cfg.RecentRemoteRepos {
+		urlTrim := strings.TrimSpace(rr.URL)
+		if urlTrim == "" {
+			continue
+		}
+		rr.URL = urlTrim
+		rr.Host = strings.ToLower(strings.TrimSpace(rr.Host))
+		rr.RepoSlug = strings.TrimSpace(rr.RepoSlug)
+		rr.Branch = strings.TrimSpace(rr.Branch)
+		if !IsValidGitPlatform(rr.Platform) {
+			rr.Platform = "custom"
+		}
+		k := recentRemoteEntryKey(rr)
+		if seenRemote[k] {
+			continue
+		}
+		seenRemote[k] = true
+		cleanedRemote = append(cleanedRemote, rr)
+		if len(cleanedRemote) >= maxRecentWorkspaces {
+			break
+		}
 	}
+	cfg.RecentRemoteRepos = cleanedRemote
+	cleanedRecents := make([]string, 0, len(cfg.RecentWorkspaces))
+	for _, p := range cfg.RecentWorkspaces {
+		trimmed := strings.TrimSpace(p)
+		if trimmed == "" {
+			continue
+		}
+		clean := filepath.Clean(trimmed)
+		dup := false
+		for _, prev := range cleanedRecents {
+			if strings.EqualFold(prev, clean) {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			cleanedRecents = append(cleanedRecents, clean)
+			if len(cleanedRecents) >= maxRecentWorkspaces {
+				break
+			}
+		}
+	}
+	cfg.RecentWorkspaces = cleanedRecents
 }

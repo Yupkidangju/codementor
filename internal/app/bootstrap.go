@@ -9,12 +9,15 @@ import (
 	"sync"
 	"time"
 
+	"codementor/internal/gitremote"
 	"codementor/internal/handoff"
 	"codementor/internal/llm"
 	"codementor/internal/llm/multimodal"
 	"codementor/internal/llm/providers"
+	"codementor/internal/search"
 	"codementor/internal/secret"
 	"codementor/internal/session"
+	"codementor/internal/skills"
 	"codementor/internal/workspace"
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
@@ -27,20 +30,28 @@ type Runtime struct {
 	PromptStore  *session.PromptProfileStore
 	Vault        *secret.Vault
 	HandoffStore *handoff.Store
+	SearchRouter *search.Router
+	SkillStore   *skills.Store
+	GitManager   *gitremote.Manager
 	HTTPClient   *http.Client
 	StreamClient *http.Client
 	FilesClient  *multimodal.GeminiFilesClient
 
 	WorkspaceService    *WorkspaceService
 	ConfigSecretService *ConfigSecretService
+	SearchService       *SearchService
+	SkillService        *SkillService
+	GitService          *GitService
 	ChatService         *ChatService
 	HandoffService      *HandoffService
 	WindowService       *WindowService
 
-	wsMu       sync.RWMutex
-	ws         *workspace.Workspace
-	runsMu     sync.Mutex
-	activeRuns map[string]context.CancelFunc
+	wsMu            sync.RWMutex
+	ws              *workspace.Workspace
+	remoteMeta      *gitremote.CachedRepoMeta
+	runsMu          sync.Mutex
+	wsTransitioning bool
+	activeRuns      map[string]context.CancelFunc
 
 	appMu      sync.RWMutex
 	wailsApp   *application.App
@@ -69,13 +80,17 @@ func NewRuntime(paths session.Paths, protector secret.Protector) (*Runtime, erro
 	httpClient := llm.NewSecureHTTPClient(60 * time.Second)
 	streamClient := llm.NewStreamingHTTPClient()
 
+	vault := secret.NewVault(paths.VaultFile, protector)
 	rt := &Runtime{
 		Paths:        paths,
 		ConfigStore:  session.NewConfigStore(paths),
 		SessionStore: session.NewSessionStore(paths),
 		PromptStore:  session.NewPromptProfileStore(paths),
-		Vault:        secret.NewVault(paths.VaultFile, protector),
-		HandoffStore: handoff.NewStore(paths.HandoffRegistryFile),
+		Vault:        vault,
+		HandoffStore: handoff.NewStoreWithRemoteDir(paths.HandoffRegistryFile, paths.RemoteHandoffsDir),
+		SearchRouter: search.NewRouter(vault),
+		SkillStore:   skills.NewStore(paths.SkillsDir),
+		GitManager:   gitremote.NewManager(paths, vault),
 		HTTPClient:   httpClient,
 		StreamClient: streamClient,
 		FilesClient:  multimodal.NewGeminiFilesClient(httpClient),
@@ -84,6 +99,9 @@ func NewRuntime(paths session.Paths, protector secret.Protector) (*Runtime, erro
 
 	rt.WorkspaceService = &WorkspaceService{rt: rt}
 	rt.ConfigSecretService = &ConfigSecretService{rt: rt}
+	rt.SearchService = &SearchService{rt: rt}
+	rt.SkillService = &SkillService{rt: rt}
+	rt.GitService = &GitService{rt: rt}
 	rt.ChatService = &ChatService{rt: rt}
 	rt.HandoffService = &HandoffService{rt: rt}
 	rt.WindowService = &WindowService{rt: rt}
@@ -121,6 +139,7 @@ func (r *Runtime) Shutdown() {
 		_ = r.ws.Close()
 		r.ws = nil
 	}
+	r.remoteMeta = nil
 	r.wsMu.Unlock()
 }
 
@@ -134,10 +153,66 @@ func (r *Runtime) setWorkspace(ws *workspace.Workspace) {
 	r.wsMu.Lock()
 	old := r.ws
 	r.ws = ws
+	r.remoteMeta = nil
 	r.wsMu.Unlock()
-	if old != nil {
+	if old != nil && old != ws {
 		_ = old.Close()
 	}
+}
+
+func (r *Runtime) setRemoteWorkspace(ws *workspace.Workspace, meta gitremote.CachedRepoMeta) {
+	c := meta
+	r.wsMu.Lock()
+	old := r.ws
+	r.ws = ws
+	r.remoteMeta = &c
+	r.wsMu.Unlock()
+	if old != nil && old != ws {
+		_ = old.Close()
+	}
+}
+
+func (r *Runtime) currentRemoteState() (*workspace.Workspace, *gitremote.CachedRepoMeta) {
+	r.wsMu.RLock()
+	defer r.wsMu.RUnlock()
+	var copied *gitremote.CachedRepoMeta
+	if r.remoteMeta != nil {
+		c := *r.remoteMeta
+		copied = &c
+	}
+	return r.ws, copied
+}
+
+func (r *Runtime) hasActiveRuns() bool {
+	r.runsMu.Lock()
+	defer r.runsMu.Unlock()
+	return len(r.activeRuns) > 0
+}
+
+func (r *Runtime) isWorkspaceTransitioning() bool {
+	r.runsMu.Lock()
+	defer r.runsMu.Unlock()
+	return r.wsTransitioning
+}
+
+func (r *Runtime) tryBeginWorkspaceTransition(activeErrMsg, transErrMsg string) (func(), error) {
+	r.runsMu.Lock()
+	defer r.runsMu.Unlock()
+	if len(r.activeRuns) > 0 {
+		return nil, errors.New(activeErrMsg)
+	}
+	if r.wsTransitioning {
+		return nil, errors.New(transErrMsg)
+	}
+	r.wsTransitioning = true
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			r.runsMu.Lock()
+			r.wsTransitioning = false
+			r.runsMu.Unlock()
+		})
+	}, nil
 }
 
 func (r *Runtime) emit(name string, payload any) {
@@ -171,6 +246,57 @@ func (r *Runtime) resolveActiveModel(cfg session.AppConfig) (session.ModelSpec, 
 	}
 	spec, ok := cfg.ModelProfiles[cfg.ActiveModelKey]
 	return spec, ok
+}
+
+func (r *Runtime) resolveActiveSearchCaps(cfg session.AppConfig) *search.SearchCapabilities {
+	if r.SearchRouter == nil {
+		return nil
+	}
+	eng := search.EngineID(strings.ToLower(strings.TrimSpace(cfg.Search.ActiveEngine)))
+	if eng == "" || !search.IsValidEngine(eng) || !r.SearchRouter.IsConfigured(eng) {
+		return nil
+	}
+	caps, ok := r.SearchRouter.CapabilityFor(eng)
+	if !ok {
+		return nil
+	}
+	return &caps
+}
+
+func (r *Runtime) resolveSkillsTurnContext(cfg session.AppConfig, requestedExplicit []string) (skills.SkillCatalogResult, []string, []string) {
+	if r.SkillStore == nil || len(cfg.Skills.EnabledIDs) == 0 {
+		return skills.SkillCatalogResult{}, nil, nil
+	}
+	all, err := r.SkillStore.List(cfg.Skills.EnabledIDs)
+	if err != nil {
+		return skills.SkillCatalogResult{}, nil, nil
+	}
+	validEnabled := make([]string, 0, len(cfg.Skills.EnabledIDs))
+	validSet := make(map[string]bool, len(cfg.Skills.EnabledIDs))
+	for _, sk := range all {
+		if sk.Enabled && sk.Valid {
+			validEnabled = append(validEnabled, sk.Name)
+			validSet[sk.Name] = true
+		}
+	}
+	if len(validEnabled) == 0 {
+		return skills.SkillCatalogResult{}, nil, nil
+	}
+	cat, err := r.SkillStore.BuildDiscoveryCatalog(validEnabled)
+	if err != nil {
+		return skills.SkillCatalogResult{}, validEnabled, nil
+	}
+	var explicit []string
+	seenExp := make(map[string]bool, len(requestedExplicit))
+	for _, raw := range requestedExplicit {
+		norm := strings.ToLower(strings.TrimSpace(raw))
+		if norm == "" || !validSet[norm] || seenExp[norm] {
+			continue
+		}
+		seenExp[norm] = true
+		explicit = append(explicit, norm)
+	}
+	return cat, validEnabled, explicit
 }
 
 // resolveModelTarget unifies model/override lookup between attachment preview (WorkspaceService)

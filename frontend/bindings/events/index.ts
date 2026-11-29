@@ -29,6 +29,21 @@ export const CodementorChatError = "codementor:chat:error";
 export const CodementorChatHandoffAction = "codementor:chat:handoff_action";
 
 /**
+ * Name of the custom event "codementor:chat:search_read".
+ */
+export const CodementorChatSearchRead = "codementor:chat:search_read";
+
+/**
+ * Name of the custom event "codementor:chat:skill_draft".
+ */
+export const CodementorChatSkillDraft = "codementor:chat:skill_draft";
+
+/**
+ * Name of the custom event "codementor:chat:skill_read".
+ */
+export const CodementorChatSkillRead = "codementor:chat:skill_read";
+
+/**
  * Name of the custom event "codementor:chat:state".
  */
 export const CodementorChatState = "codementor:chat:state";
@@ -44,6 +59,11 @@ export const CodementorChatThoughtDelta = "codementor:chat:thought_delta";
 export const CodementorChatToolRead = "codementor:chat:tool_read";
 
 /**
+ * Name of the custom event "codementor:git:progress".
+ */
+export const CodementorGitProgress = "codementor:git:progress";
+
+/**
  * Name of the custom event "codementor:handoff:updated".
  */
 export const CodementorHandoffUpdated = "codementor:handoff:updated";
@@ -52,6 +72,11 @@ export const CodementorHandoffUpdated = "codementor:handoff:updated";
  * Name of the custom event "codementor:media:status".
  */
 export const CodementorMediaStatus = "codementor:media:status";
+
+/**
+ * Name of the custom event "codementor:skills:updated".
+ */
+export const CodementorSkillsUpdated = "codementor:skills:updated";
 
 /**
  * Name of the custom event "codementor:workspace:updated".

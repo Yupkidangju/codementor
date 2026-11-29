@@ -22,14 +22,29 @@ import * as workspace$0 from "../workspace/models.js";
 import * as $models from "./models.js";
 
 /**
- * GetWorkspaceTree refreshes the index against disk and returns the filtered read-only file tree capped at maxDepth.
+ * CloseWorkspace explicitly disconnects the active workspace and clears LastWorkspace while keeping valid recent history.
+ */
+export function CloseWorkspace(): $CancellablePromise<void> {
+    return $Call.ByID(580088062);
+}
+
+/**
+ * GetCurrentWorkspace validates and returns the currently open workspace summary, or nil if disconnected/stale.
+ */
+export function GetCurrentWorkspace(): $CancellablePromise<workspace$0.WorkspaceSummary | null> {
+    return $Call.ByID(1881047999);
+}
+
+/**
+ * GetWorkspaceTree verifies live root accessibility, refreshes the disk index, and returns the filtered tree.
  */
 export function GetWorkspaceTree(maxDepth: number): $CancellablePromise<workspace$0.FileEntry[] | null> {
     return $Call.ByID(1109848046, maxDepth);
 }
 
 /**
- * OpenWorkspace opens path read-only via os.OpenRoot, updates recent history, and emits workspace:updated.
+ * OpenWorkspace validates that path exists on disk, opens it read-only via os.OpenRoot,
+ * updates recent history and lastWorkspace, and emits workspace:updated.
  */
 export function OpenWorkspace(path: string): $CancellablePromise<workspace$0.WorkspaceSummary> {
     return $Call.ByID(397265632, path);
@@ -51,10 +66,18 @@ export function PreviewFileMetaForModel(provider: session$0.ProviderID, modelID:
 }
 
 /**
- * RescanWorkspace rescans the open workspace with Hard Denylist and .gitignore filters and emits workspace:updated.
+ * RescanWorkspace verifies live directory access, rescans with Hard Denylist/.gitignore filters, and emits workspace:updated.
  */
 export function RescanWorkspace(): $CancellablePromise<workspace$0.WorkspaceSummary> {
     return $Call.ByID(1810225600);
+}
+
+/**
+ * RestoreLastWorkspace validates persisted workspace paths on startup, prunes missing directories,
+ * and reconnects LastWorkspace only when its directory still exists on disk.
+ */
+export function RestoreLastWorkspace(): $CancellablePromise<$models.WorkspaceRestoreResult> {
+    return $Call.ByID(130150420);
 }
 
 /**

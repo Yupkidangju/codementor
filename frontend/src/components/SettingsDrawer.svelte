@@ -4,44 +4,89 @@
     ProviderID,
     ReasoningLevel,
     type AppConfig,
+    type GitHostConfig,
     type ModelCache,
     type ModelSpec,
     type ModelUserOverride,
     type PromptProfile,
   } from '../../bindings/codementor/internal/session/models.js';
-  import type { SecretStatus } from '../../bindings/codementor/internal/secret/models.js';
-  import { bridge, extractErrorMessage } from '../lib/bridge.js';
-  import { REASONING_LEVEL_OPTIONS, formatTokenCount } from '../lib/tokens.js';
+  import {
+    EngineID,
+    type SearchCapabilities,
+    type TestResult,
+  } from '../../bindings/codementor/internal/search/models.js';
+  import type {
+    CachedRepoMeta,
+    EnvDiagnosis,
+    HostDiagStatus,
+    TestResult as GitTestResult,
+  } from '../../bindings/codementor/internal/gitremote/models.js';
+  import type { LegacyRemoteHistoryCandidate } from '../../bindings/codementor/internal/app/models.js';
+  import type { SecretStatus, SlotStatus } from '../../bindings/codementor/internal/secret/models.js';
+  import type { SkillDraft, SkillMeta } from '../../bindings/codementor/internal/skills/models.js';
+  import {
+    bridge,
+    extractErrorMessage,
+    parseSSHHostKeyPrompt,
+    type SSHHostKeyPrompt,
+  } from '../lib/bridge.js';
+  import { REASONING_LEVEL_OPTIONS, formatBytes, formatTokenCount } from '../lib/tokens.js';
+
+  export type SettingsTab = 'model' | 'search' | 'skills' | 'git' | 'general';
 
   interface Props {
     open: boolean;
+    initialTab?: SettingsTab;
     config: AppConfig;
     modelCache: ModelCache;
     secretStatuses: SecretStatus[];
+    searchCaps: SearchCapabilities[];
+    searchStatuses: SlotStatus[];
     promptProfiles: PromptProfile[];
+    skills: SkillMeta[];
+    skillsCatalogBytes?: number;
+    skillsExceedsRecommended?: boolean;
     vaultCorruptError: string;
     onConfigUpdated: (cfg: AppConfig) => void;
     onPromptProfilesUpdated: (profiles: PromptProfile[]) => void;
     onCacheUpdated: (cache: ModelCache) => void;
     onStatusesUpdated: (statuses: SecretStatus[]) => void;
+    onSearchStatusesUpdated: (statuses: SlotStatus[]) => void;
+    onSkillsUpdated: (skills: SkillMeta[]) => void;
+    onOpenSkillAuthor: (draft: SkillDraft | null, editingExisting: boolean) => void;
+    onWorkspaceDisconnected?: () => void;
+    onBusyChange?: (busy: boolean) => void;
     onVaultCleared: () => void;
     onClose: () => void;
   }
 
   let {
     open,
+    initialTab = 'model',
     config,
     modelCache,
     secretStatuses,
+    searchCaps,
+    searchStatuses,
     promptProfiles,
+    skills,
+    skillsCatalogBytes = 0,
+    skillsExceedsRecommended = false,
     vaultCorruptError,
     onConfigUpdated,
     onPromptProfilesUpdated,
     onCacheUpdated,
     onStatusesUpdated,
+    onSearchStatusesUpdated,
+    onSkillsUpdated,
+    onOpenSkillAuthor,
+    onWorkspaceDisconnected,
+    onBusyChange,
     onVaultCleared,
     onClose,
   }: Props = $props();
+
+  let activeTab = $state<SettingsTab>('model');
 
   const providers: Array<{ id: ProviderID; label: string }> = [
     { id: ProviderID.ProviderGemini, label: 'Gemini' },
@@ -73,6 +118,15 @@
   let autoDeleteRemote = $state(false);
   let autoLoadWorkspaceRules = $state(true);
 
+  // Search config & per-engine input/test states
+  const defaultFallbackOrder = ['exa', 'tavily', 'serper', 'firecrawl', 'brave'];
+  let searchActiveEngine = $state('');
+  let searchAutoFallback = $state(false);
+  let searchFallbackOrder = $state<string[]>([...defaultFallbackOrder]);
+  let searchMaxResults = $state(5);
+  let searchKeyInputs = $state<Record<string, string>>({});
+  let searchTestResults = $state<Record<string, TestResult>>({});
+
   // Master prompt profile editor state
   let editingProfileId = $state('builtin_default');
   let profileNameInput = $state('');
@@ -82,6 +136,51 @@
   let busy = $state(false);
   let infoMsg = $state('');
   let errMsg = $state('');
+  let confirmDeleteSkill = $state('');
+
+  // Git config, 3-tier env diagnosis, host auth & shallow cache state
+  let gitCustomPath = $state('');
+  let gitMaxSizeMiB = $state(500);
+  let gitHosts = $state<GitHostConfig[]>([]);
+  let gitDiag = $state<EnvDiagnosis | null>(null);
+  let gitDiagLoading = $state(false);
+  let cachedRepos = $state<CachedRepoMeta[]>([]);
+  let legacyHistories = $state<LegacyRemoteHistoryCandidate[]>([]);
+  let newHostName = $state('');
+  let newHostPlatform = $state('gitlab');
+  let gitPatInputs = $state<Record<string, string>>({});
+  let gitPassInputs = $state<Record<string, string>>({});
+  let gitTestURLs = $state<Record<string, string>>({});
+  let gitTestResults = $state<Record<string, GitTestResult>>({});
+  let gitTestSSHPrompts = $state<Record<string, SSHHostKeyPrompt>>({});
+
+  $effect(() => {
+    onBusyChange?.(busy);
+  });
+
+  let gitDirty = $derived.by(() => {
+    const savedCustom = config.git?.customGitPath ?? '';
+    const savedSize = config.git?.maxRepoSizeMiB || 500;
+    const savedHosts = (config.git?.hosts ?? []).map((h) => ({
+      host: h.host,
+      platform: h.platform,
+      authMode: h.authMode,
+      sshKeyPath: h.sshKeyPath ?? '',
+    }));
+    const curHosts = gitHosts.map((h) => ({
+      host: h.host,
+      platform: h.platform,
+      authMode: h.authMode,
+      sshKeyPath: h.sshKeyPath ?? '',
+    }));
+    return (
+      gitCustomPath.trim() !== savedCustom ||
+      (Number(gitMaxSizeMiB) || 500) !== savedSize ||
+      JSON.stringify(curHosts) !== JSON.stringify(savedHosts)
+    );
+  });
+
+  let enabledSkillCount = $derived(skills.filter((s) => s.enabled && s.valid).length);
 
   let editingProfile = $derived(
     promptProfiles.find((p) => p.id === editingProfileId) ?? null
@@ -123,14 +222,51 @@
         enableNativeOffice = config.media.enableGeminiNativeOffice;
         autoDeleteRemote = config.media.autoDeleteRemoteOnSessionClose;
         autoLoadWorkspaceRules = config.autoLoadWorkspaceRules ?? true;
+        searchActiveEngine = config.search?.activeEngine ?? '';
+        searchAutoFallback = config.search?.autoFallback ?? false;
+        searchFallbackOrder =
+          config.search?.fallbackOrder && config.search.fallbackOrder.length > 0
+            ? [...config.search.fallbackOrder]
+            : [...defaultFallbackOrder];
+        searchMaxResults = config.search?.maxResults || 5;
         syncProfileEditor(config.activePromptProfileId || 'builtin_default');
+        gitCustomPath = config.git?.customGitPath ?? '';
+        gitMaxSizeMiB = config.git?.maxRepoSizeMiB || 500;
+        gitHosts = (config.git?.hosts ?? []).map((h) => ({ ...h }));
+        gitPatInputs = {};
+        gitPassInputs = {};
+        gitTestSSHPrompts = {};
+        activeTab = initialTab || 'model';
+        confirmDeleteSkill = '';
         errMsg = '';
         infoMsg = '';
+        if (activeTab === 'git') {
+          void refreshGitDiagAndCache();
+        }
       });
     } else if (!open && wasOpen) {
       wasOpen = false;
+      untrack(() => {
+        rawKeyInput = '';
+        searchKeyInputs = {};
+        gitPatInputs = {};
+        gitPassInputs = {};
+      });
     }
   });
+
+  function statusForSearch(engineId: string): SlotStatus | null {
+    const slot = `search:${engineId}`;
+    return searchStatuses.find((s) => s.slot === slot) ?? null;
+  }
+
+  function displayForSearch(engineId: string): string {
+    return searchCaps.find((c) => c.engineId === engineId)?.displayName || engineId;
+  }
+
+  let configuredSearchCaps = $derived(
+    searchCaps.filter((c) => statusForSearch(c.engineId)?.configured)
+  );
 
   function syncProviderFields(p: ProviderID) {
     baseURLInput = config.endpoints?.[p] ?? '';
@@ -234,7 +370,7 @@
     infoMsg = '';
     try {
       // Save endpoint change first if modified.
-      await bridge.config.SavePreferences({
+      const updatedCfg = await bridge.config.SavePreferences({
         window: config.window,
         media: config.media,
         endpoints: {
@@ -243,6 +379,7 @@
         },
         autoLoadWorkspaceRules,
       });
+      onConfigUpdated(updatedCfg);
       await fetchModelsInternal();
     } catch (err) {
       errMsg = extractErrorMessage(err);
@@ -399,13 +536,121 @@
     }
   }
 
+  async function saveSearchKey(engineId: EngineID) {
+    const raw = searchKeyInputs[engineId] ?? '';
+    if (!raw.trim() || busy) return;
+    busy = true;
+    errMsg = '';
+    infoMsg = '';
+    // Wipe password field in WebView state immediately before awaiting IPC.
+    searchKeyInputs = { ...searchKeyInputs, [engineId]: '' };
+    try {
+      await bridge.search.SetSearchAPIKey(engineId, raw);
+      const statuses = await bridge.search.GetSearchStatuses();
+      onSearchStatusesUpdated(statuses ?? []);
+      infoMsg = `${displayForSearch(engineId)} API 키를 DPAPI 금고에 저장했습니다.`;
+    } catch (err) {
+      errMsg = extractErrorMessage(err);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function deleteSearchKey(engineId: EngineID) {
+    if (busy) return;
+    busy = true;
+    errMsg = '';
+    infoMsg = '';
+    try {
+      await bridge.search.DeleteSearchAPIKey(engineId);
+      const [statuses, updatedCfg] = await Promise.all([
+        bridge.search.GetSearchStatuses(),
+        bridge.config.GetConfig(),
+      ]);
+      onSearchStatusesUpdated(statuses ?? []);
+      onConfigUpdated(updatedCfg);
+      searchActiveEngine = updatedCfg.search?.activeEngine ?? '';
+      const nextTests = { ...searchTestResults };
+      delete nextTests[engineId];
+      searchTestResults = nextTests;
+      infoMsg = `${displayForSearch(engineId)} 키를 삭제했습니다.`;
+    } catch (err) {
+      errMsg = extractErrorMessage(err);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function testSearchEngine(engineId: EngineID) {
+    if (busy) return;
+    busy = true;
+    errMsg = '';
+    infoMsg = '';
+    try {
+      const res = await bridge.search.TestSearchEngine(engineId);
+      searchTestResults = { ...searchTestResults, [engineId]: res };
+      if (res.ok) {
+        infoMsg = res.message;
+      } else {
+        errMsg = res.message;
+      }
+    } catch (err) {
+      errMsg = extractErrorMessage(err);
+    } finally {
+      busy = false;
+    }
+  }
+
+  function moveFallbackOrder(idx: number, delta: number) {
+    const target = idx + delta;
+    if (target < 0 || target >= searchFallbackOrder.length) return;
+    const next = [...searchFallbackOrder];
+    const [picked] = next.splice(idx, 1);
+    next.splice(target, 0, picked);
+    searchFallbackOrder = next;
+  }
+
+  async function saveSearchSettings() {
+    if (busy) return;
+    busy = true;
+    errMsg = '';
+    infoMsg = '';
+    try {
+      const updated = await bridge.search.SaveSearchConfig({
+        activeEngine: searchActiveEngine,
+        autoFallback: searchAutoFallback,
+        fallbackOrder: searchFallbackOrder,
+        maxResults: Math.min(8, Math.max(1, Number(searchMaxResults) || 5)),
+      });
+      onConfigUpdated(updated);
+      searchActiveEngine = updated.search?.activeEngine ?? '';
+      searchAutoFallback = updated.search?.autoFallback ?? false;
+      searchFallbackOrder =
+        updated.search?.fallbackOrder && updated.search.fallbackOrder.length > 0
+          ? [...updated.search.fallbackOrder]
+          : [...defaultFallbackOrder];
+      searchMaxResults = updated.search?.maxResults || 5;
+      infoMsg = searchActiveEngine
+        ? `웹 검색 기본 엔진 '${displayForSearch(searchActiveEngine)}' 저장 완료 (열린 대화 다음 턴에 즉시 반영).`
+        : '웹 검색 설정을 저장했습니다 (현재 OFF).';
+    } catch (err) {
+      errMsg = extractErrorMessage(err);
+    } finally {
+      busy = false;
+    }
+  }
+
   async function resetCorruptVault() {
     if (busy) return;
     busy = true;
     try {
       const backup = await bridge.config.ResetCorruptVault();
-      const statuses = await bridge.config.GetSecretStatuses();
+      const [statuses, sStatuses] = await Promise.all([
+        bridge.config.GetSecretStatuses(),
+        bridge.search.GetSearchStatuses(),
+      ]);
       onStatusesUpdated(statuses ?? []);
+      onSearchStatusesUpdated(sStatuses ?? []);
       onVaultCleared();
       infoMsg = `손상된 Vault를 백업(${backup}) 후 초기화했습니다.`;
     } catch (err) {
@@ -414,18 +659,461 @@
       busy = false;
     }
   }
+
+  async function toggleSkill(name: string, nextEnabled: boolean) {
+    if (busy) return;
+    busy = true;
+    errMsg = '';
+    infoMsg = '';
+    try {
+      const updated = await bridge.skills.SetSkillEnabled(name, nextEnabled);
+      onSkillsUpdated(updated ?? []);
+    } catch (err) {
+      errMsg = extractErrorMessage(err);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function editSkill(name: string) {
+    if (busy) return;
+    busy = true;
+    errMsg = '';
+    infoMsg = '';
+    try {
+      const det = await bridge.skills.GetSkillDetail(name);
+      onOpenSkillAuthor(
+        {
+          name: det.meta.name,
+          description: det.meta.description,
+          license: det.meta.license ?? '',
+          compatibility: det.meta.compatibility ?? '',
+          metadata: det.meta.metadata ?? null,
+          allowedTools: det.meta.allowedTools ?? [],
+          body: det.body,
+          resources: null,
+          rawMarkdown: det.rawMarkdown,
+          valid: det.meta.valid,
+          validationErrors: det.meta.validationError ? [det.meta.validationError] : null,
+        },
+        true
+      );
+    } catch (err) {
+      errMsg = extractErrorMessage(err);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function importSkillFolder() {
+    if (busy) return;
+    busy = true;
+    errMsg = '';
+    infoMsg = '';
+    try {
+      const imported = await bridge.skills.ImportSkillFromDialog();
+      const nextList = await bridge.skills.ListSkills();
+      onSkillsUpdated(nextList ?? []);
+      infoMsg = `스킬 '${imported.name}' 가져오기 완료 (필요 시 스위치를 켜 활성화하세요).`;
+    } catch (err) {
+      const msg = extractErrorMessage(err);
+      if (!msg.includes('취소')) {
+        errMsg = msg;
+      }
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function openSkillFolder(name: string) {
+    errMsg = '';
+    try {
+      await bridge.skills.OpenSkillFolder(name);
+    } catch (err) {
+      errMsg = extractErrorMessage(err);
+    }
+  }
+
+  async function deleteSkill(name: string) {
+    if (busy) return;
+    busy = true;
+    errMsg = '';
+    infoMsg = '';
+    try {
+      await bridge.skills.DeleteSkill(name);
+      confirmDeleteSkill = '';
+      const nextList = await bridge.skills.ListSkills();
+      onSkillsUpdated(nextList ?? []);
+      infoMsg = `스킬 '${name}' 삭제 완료.`;
+    } catch (err) {
+      errMsg = extractErrorMessage(err);
+    } finally {
+      busy = false;
+    }
+  }
+
+  function diagForHost(host: string): HostDiagStatus | null {
+    return (gitDiag?.hosts ?? []).find((h) => h.host.toLowerCase() === host.toLowerCase()) ?? null;
+  }
+
+  function defaultSampleURL(host: string, platform: string): string {
+    if (host === 'github.com' || platform === 'github') {
+      return `https://${host}/octocat/Hello-World.git`;
+    }
+    return `https://${host}/gitlab-org/gitlab-test.git`;
+  }
+
+  async function refreshGitDiagAndCache() {
+    if (gitDiagLoading) return;
+    gitDiagLoading = true;
+    try {
+      const [diag, repos, legacy] = await Promise.all([
+        bridge.git.DiagnoseGitEnv(),
+        bridge.git.ListCachedRepos(),
+        bridge.git.ListLegacyRemoteHistories(),
+      ]);
+      gitDiag = diag;
+      cachedRepos = repos ?? [];
+      legacyHistories = legacy ?? [];
+    } catch (err) {
+      errMsg = extractErrorMessage(err);
+    } finally {
+      gitDiagLoading = false;
+    }
+  }
+
+  async function saveGitSettingsInternal() {
+    const updated = await bridge.git.SaveGitConfig({
+      customGitPath: gitCustomPath.trim(),
+      maxRepoSizeMiB: Number(gitMaxSizeMiB) || 500,
+      hosts: gitHosts,
+    });
+    onConfigUpdated(updated);
+    gitCustomPath = updated.git?.customGitPath ?? '';
+    gitMaxSizeMiB = updated.git?.maxRepoSizeMiB || 500;
+    gitHosts = (updated.git?.hosts ?? []).map((h) => ({ ...h }));
+  }
+
+  async function saveGitSettings() {
+    if (busy) return;
+    busy = true;
+    errMsg = '';
+    infoMsg = '';
+    try {
+      await saveGitSettingsInternal();
+      await refreshGitDiagAndCache();
+      infoMsg = 'Git 원격 저장소 및 호스트 인증 설정을 저장했습니다.';
+    } catch (err) {
+      errMsg = extractErrorMessage(err);
+    } finally {
+      busy = false;
+    }
+  }
+
+  function addCustomGitHost() {
+    const cleanHost = newHostName.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+    if (!cleanHost) return;
+    if (gitHosts.some((h) => h.host.toLowerCase() === cleanHost)) {
+      errMsg = `이미 등록된 호스트입니다: ${cleanHost}`;
+      return;
+    }
+    gitHosts = [
+      ...gitHosts,
+      {
+        host: cleanHost,
+        platform: newHostPlatform,
+        authMode: 'auto',
+        sshKeyPath: '',
+      },
+    ];
+    newHostName = '';
+    errMsg = '';
+    infoMsg = `호스트 '${cleanHost}'를 추가했습니다. [Git 설정 저장]으로 확정하세요.`;
+  }
+
+  function removeCustomGitHost(host: string) {
+    if (host === 'github.com' || host === 'gitlab.com') return;
+    gitHosts = gitHosts.filter((h) => h.host !== host);
+  }
+
+  async function saveHostPAT(host: string) {
+    const raw = gitPatInputs[host] ?? '';
+    if (!raw.trim() || busy) return;
+    busy = true;
+    errMsg = '';
+    infoMsg = '';
+    gitPatInputs = { ...gitPatInputs, [host]: '' };
+    try {
+      if (gitDirty) {
+        await saveGitSettingsInternal();
+      }
+      await bridge.git.SetGitHostPAT(host, raw);
+      await refreshGitDiagAndCache();
+      infoMsg = `${host} PAT를 DPAPI 금고에 안전하게 저장했습니다.`;
+    } catch (err) {
+      errMsg = extractErrorMessage(err);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function deleteHostPAT(host: string) {
+    if (busy) return;
+    busy = true;
+    errMsg = '';
+    infoMsg = '';
+    try {
+      await bridge.git.DeleteGitHostPAT(host);
+      await refreshGitDiagAndCache();
+      infoMsg = `${host} PAT를 삭제했습니다.`;
+    } catch (err) {
+      errMsg = extractErrorMessage(err);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function saveSSHPassphrase(host: string) {
+    const raw = gitPassInputs[host] ?? '';
+    if (!raw.trim() || busy) return;
+    busy = true;
+    errMsg = '';
+    infoMsg = '';
+    gitPassInputs = { ...gitPassInputs, [host]: '' };
+    try {
+      if (gitDirty) {
+        await saveGitSettingsInternal();
+      }
+      await bridge.git.SetSSHKeyPassphrase(host, raw);
+      await refreshGitDiagAndCache();
+      infoMsg = `${host} SSH 키 패스프레이즈를 저장했습니다.`;
+    } catch (err) {
+      errMsg = extractErrorMessage(err);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function deleteSSHPassphrase(host: string) {
+    if (busy) return;
+    busy = true;
+    errMsg = '';
+    infoMsg = '';
+    try {
+      await bridge.git.DeleteSSHKeyPassphrase(host);
+      await refreshGitDiagAndCache();
+      infoMsg = `${host} SSH 패스프레이즈를 삭제했습니다.`;
+    } catch (err) {
+      errMsg = extractErrorMessage(err);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function testGitHost(host: string, platform: string) {
+    if (busy) return;
+    const sample = (gitTestURLs[host] ?? '').trim() || defaultSampleURL(host, platform);
+    busy = true;
+    errMsg = '';
+    infoMsg = '';
+    const clearedPrompts = { ...gitTestSSHPrompts };
+    delete clearedPrompts[host];
+    gitTestSSHPrompts = clearedPrompts;
+    try {
+      if (gitDirty) {
+        await saveGitSettingsInternal();
+      }
+      const res = await bridge.git.TestGitHostConnection(host, sample);
+      if (!res.ok) {
+        const prompt = parseSSHHostKeyPrompt(res.message);
+        if (prompt) {
+          gitTestSSHPrompts = { ...gitTestSSHPrompts, [host]: prompt };
+        }
+      }
+      gitTestResults = { ...gitTestResults, [host]: res };
+    } catch (err) {
+      const msg = extractErrorMessage(err);
+      const prompt = parseSSHHostKeyPrompt(msg);
+      if (prompt) {
+        gitTestSSHPrompts = { ...gitTestSSHPrompts, [host]: prompt };
+      }
+      gitTestResults = {
+        ...gitTestResults,
+        [host]: {
+          ok: false,
+          host,
+          effectiveAuth: '',
+          message: msg,
+          latencyMs: 0,
+        },
+      };
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function confirmGitHostSSHKeyAndRetry(host: string, platform: string) {
+    const prompt = gitTestSSHPrompts[host];
+    if (!prompt || busy) return;
+    busy = true;
+    errMsg = '';
+    infoMsg = '';
+    try {
+      await bridge.git.ConfirmSSHHostKey(prompt.host, prompt.port, prompt.fingerprint);
+      const cleared = { ...gitTestSSHPrompts };
+      delete cleared[host];
+      gitTestSSHPrompts = cleared;
+      const sample = (gitTestURLs[host] ?? '').trim() || defaultSampleURL(host, platform);
+      const res = await bridge.git.TestGitHostConnection(host, sample);
+      gitTestResults = { ...gitTestResults, [host]: res };
+    } catch (err) {
+      errMsg = extractErrorMessage(err);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function deleteCachedRepo(repoKey: string) {
+    if (busy) return;
+    busy = true;
+    errMsg = '';
+    infoMsg = '';
+    try {
+      await bridge.git.DeleteCachedRepo(repoKey);
+      cachedRepos = (await bridge.git.ListCachedRepos()) ?? [];
+      legacyHistories = (await bridge.git.ListLegacyRemoteHistories()) ?? [];
+      onWorkspaceDisconnected?.();
+      infoMsg = '원격 레포 캐시를 삭제했습니다.';
+    } catch (err) {
+      errMsg = extractErrorMessage(err);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function adoptLegacyHistory(legacyHash: string) {
+    if (busy) return;
+    busy = true;
+    errMsg = '';
+    infoMsg = '';
+    try {
+      await bridge.git.AdoptLegacyRemoteHistory(legacyHash);
+      legacyHistories = (await bridge.git.ListLegacyRemoteHistories()) ?? [];
+      infoMsg = '선택한 구버전 원격 대화·인계 문서를 현재 원격 저장소로 승계했습니다.';
+    } catch (err) {
+      errMsg = extractErrorMessage(err);
+      try {
+        legacyHistories = (await bridge.git.ListLegacyRemoteHistories()) ?? [];
+      } catch {
+        // Preserve original adoption error message.
+      }
+    } finally {
+      busy = false;
+    }
+  }
 </script>
 
 {#if open}
-  <button type="button" class="drawer-backdrop" aria-label="Settings 드로어 닫기" onclick={onClose}></button>
+  <button
+    type="button"
+    class="drawer-backdrop"
+    aria-label="Settings 드로어 닫기"
+    disabled={busy}
+    onclick={() => {
+      if (!busy) onClose();
+    }}
+  ></button>
   <aside class="drawer" aria-label="API 및 모델 설정" data-drawer="settings">
     <header class="drawer-head">
       <div class="head-title">
         <span class="title-main">Settings</span>
         <span class="sec-chip mono">DPAPI PROTECTED</span>
       </div>
-      <button type="button" class="sm-btn" onclick={onClose}>닫기</button>
+      <button
+        type="button"
+        class="sm-btn"
+        disabled={busy}
+        onclick={() => {
+          if (!busy) onClose();
+        }}
+      >
+        닫기
+      </button>
     </header>
+
+    <div class="settings-tabs" role="tablist" aria-label="Settings 섹션">
+      <button
+        type="button"
+        role="tab"
+        aria-selected={activeTab === 'model'}
+        class="settings-tab"
+        class:active={activeTab === 'model'}
+        onclick={() => {
+          activeTab = 'model';
+          errMsg = '';
+          infoMsg = '';
+        }}
+      >
+        모델
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={activeTab === 'search'}
+        class="settings-tab"
+        class:active={activeTab === 'search'}
+        onclick={() => {
+          activeTab = 'search';
+          errMsg = '';
+          infoMsg = '';
+        }}
+      >
+        검색
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={activeTab === 'skills'}
+        class="settings-tab"
+        class:active={activeTab === 'skills'}
+        onclick={() => {
+          activeTab = 'skills';
+          errMsg = '';
+          infoMsg = '';
+        }}
+      >
+        스킬
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={activeTab === 'git'}
+        class="settings-tab"
+        class:active={activeTab === 'git'}
+        onclick={() => {
+          activeTab = 'git';
+          errMsg = '';
+          infoMsg = '';
+          void refreshGitDiagAndCache();
+        }}
+      >
+        Git
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={activeTab === 'general'}
+        class="settings-tab"
+        class:active={activeTab === 'general'}
+        onclick={() => {
+          activeTab = 'general';
+          errMsg = '';
+          infoMsg = '';
+        }}
+      >
+        일반
+      </button>
+    </div>
 
     <div class="settings-scroll">
       {#if vaultCorruptError}
@@ -444,6 +1132,8 @@
       {#if infoMsg}
         <div class="banner ok" role="status">{infoMsg}</div>
       {/if}
+
+      {#if activeTab === 'model'}
 
       <div class="prov-tabs" role="tablist" aria-label="LLM 제공자">
         {#each providers as p (p.id)}
@@ -627,37 +1317,6 @@
 
       <section class="sec-card">
         <div class="card-head">
-          <span>멀티모달 · 미디어 · 로컬 규칙 정책</span>
-        </div>
-        <div class="two-col">
-          <label class="field">
-            <span class="field-lbl">최대 업로드 (MiB)</span>
-            <input type="number" min="1" max="2048" bind:value={maxUploadMiB} />
-          </label>
-          <label class="field">
-            <span class="field-lbl">Inline 임계값 (MiB)</span>
-            <input type="number" min="1" max="100" bind:value={inlineThresholdMiB} />
-          </label>
-        </div>
-        <label class="chk-row">
-          <input type="checkbox" bind:checked={autoLoadWorkspaceRules} />
-          <span>로컬 AGENTS.md / CLAUDE.md 자동 인식 (참고용 룰 컨텍스트)</span>
-        </label>
-        <label class="chk-row">
-          <input type="checkbox" bind:checked={enableNativeOffice} />
-          <span>Gemini Native OOXML 전송 시도 (실패 시 자동 Pure-Go 추출 폴백)</span>
-        </label>
-        <label class="chk-row">
-          <input type="checkbox" bind:checked={autoDeleteRemote} />
-          <span>세션 삭제 시 Gemini 원격 파일 자동 정리</span>
-        </label>
-        <button type="button" class="sm-btn full-w" disabled={busy} onclick={saveMediaPrefs}>
-          환경설정 저장
-        </button>
-      </section>
-
-      <section class="sec-card">
-        <div class="card-head">
           <span>마스터 프롬프트 프로파일</span>
           <button type="button" class="sm-btn" disabled={busy} onclick={startNewProfile}>
             + 새 프로파일
@@ -746,6 +1405,647 @@
           </button>
         </div>
       </section>
+      {:else if activeTab === 'search'}
+      <section class="sec-card">
+        <div class="card-head">
+          <span>기본 웹 검색 정책 &amp; 폴백</span>
+        </div>
+
+        <label class="field">
+          <span class="field-lbl">기본 활성 검색엔진 (상단 SEARCH 바에서도 즉시 전환 가능)</span>
+          <select bind:value={searchActiveEngine}>
+            <option value="">OFF (비활성)</option>
+            {#each configuredSearchCaps as eng (eng.engineId)}
+              <option value={eng.engineId}>{eng.displayName}</option>
+            {/each}
+          </select>
+        </label>
+
+        <div class="two-col">
+          <label class="field">
+            <span class="field-lbl">최대 결과 수 (1~8)</span>
+            <input type="number" min="1" max="8" bind:value={searchMaxResults} />
+          </label>
+          <div class="field">
+            <span class="field-lbl">요청 타임아웃 · 상한</span>
+            <div class="static-spec mono">15s · 12K/16K</div>
+          </div>
+        </div>
+
+        <label class="chk-row">
+          <input type="checkbox" bind:checked={searchAutoFallback} />
+          <span>한도 초과(429/402) 시 다음 등록 엔진으로 자동 폴백 (Opt-in)</span>
+        </label>
+
+        <div class="field">
+          <span class="field-lbl">자동 폴백 우선순위</span>
+          <div class="fallback-list">
+            {#each searchFallbackOrder as engId, idx (engId)}
+              {@const isReg = statusForSearch(engId)?.configured}
+              <div class="fallback-item mono">
+                <span class="fb-rank">{idx + 1}.</span>
+                <span class="fb-name">{displayForSearch(engId)}</span>
+                <span class="fb-badge" class:ready={isReg}>{isReg ? '등록' : '미등록'}</span>
+                <button
+                  type="button"
+                  class="mini-btn"
+                  disabled={idx === 0 || busy}
+                  onclick={() => moveFallbackOrder(idx, -1)}
+                  aria-label="위로 이동"
+                >
+                  ↑
+                </button>
+                <button
+                  type="button"
+                  class="mini-btn"
+                  disabled={idx === searchFallbackOrder.length - 1 || busy}
+                  onclick={() => moveFallbackOrder(idx, 1)}
+                  aria-label="아래로 이동"
+                >
+                  ↓
+                </button>
+              </div>
+            {/each}
+          </div>
+        </div>
+
+        <button type="button" class="sm-btn primary full-w" disabled={busy} onclick={saveSearchSettings}>
+          검색 설정 저장
+        </button>
+      </section>
+
+      {#each searchCaps as cap (cap.engineId)}
+        {@const st = statusForSearch(cap.engineId)}
+        {@const tRes = searchTestResults[cap.engineId]}
+        <section class="sec-card">
+          <div class="card-head">
+            <span>{cap.displayName}</span>
+            <div class="cap-chips mono">
+              <span class="cap-pill">{cap.queryStyle}</span>
+              <span class="cap-pill">검색</span>
+              {#if cap.supportsContentExtract}
+                <span class="cap-pill accent">본문추출</span>
+              {/if}
+            </div>
+          </div>
+
+          <p class="small-note">{cap.freeTierSummary}</p>
+
+          <div class="key-status-row mono">
+            <span>상태:</span>
+            {#if st?.configured}
+              <span class="configured-ok">등록됨 ({st.maskedHint})</span>
+              <button type="button" class="sm-btn" disabled={busy} onclick={() => deleteSearchKey(cap.engineId)}>
+                키 삭제
+              </button>
+            {:else}
+              <span class="configured-none">키 미등록</span>
+            {/if}
+          </div>
+
+          <div class="inline-row">
+            <input
+              type="password"
+              autocomplete="off"
+              placeholder={`${cap.displayName} API 키 입력...`}
+              value={searchKeyInputs[cap.engineId] ?? ''}
+              oninput={(ev) => {
+                searchKeyInputs = {
+                  ...searchKeyInputs,
+                  [cap.engineId]: (ev.currentTarget as HTMLInputElement).value,
+                };
+              }}
+            />
+            <button
+              type="button"
+              class="sm-btn primary"
+              disabled={!(searchKeyInputs[cap.engineId] ?? '').trim() || busy}
+              onclick={() => saveSearchKey(cap.engineId)}
+            >
+              키 저장
+            </button>
+          </div>
+
+          <div class="search-test-row">
+            <button
+              type="button"
+              class="sm-btn"
+              disabled={!st?.configured || busy}
+              onclick={() => testSearchEngine(cap.engineId)}
+            >
+              연결 테스트
+            </button>
+            <span class="credit-note">테스트 시 1쿼리/크레딧 소모</span>
+          </div>
+
+          {#if tRes}
+            <div class="test-note mono" class:ok={tRes.ok} class:err={!tRes.ok}>
+              {tRes.message}
+            </div>
+          {/if}
+        </section>
+      {/each}
+      {:else if activeTab === 'skills'}
+      <section class="sec-card">
+        <div class="card-head">
+          <span>앱 전용 Read-Only 스킬 (SKILL.md)</span>
+          <span class="sec-chip mono">NO SCRIPTS</span>
+        </div>
+        <p class="small-note">
+          <code>%LOCALAPPDATA%\CodeMentor\skills\</code>만 격리 로드하며, 외부 프로젝트의 <code>.agents/skills</code>나 <code>scripts/</code> 실행은 차단됩니다.
+        </p>
+        <div class="skill-budget-bar mono" class:warn={skillsExceedsRecommended || skillsCatalogBytes > 7500}>
+          <span>활성 {enabledSkillCount}개 (권장 ≤20)</span>
+          <span>카탈로그 {skillsCatalogBytes.toLocaleString('en-US')} / 8,192 B</span>
+        </div>
+        <div class="skill-top-actions">
+          <button
+            type="button"
+            class="sm-btn primary"
+            disabled={busy}
+            onclick={() => onOpenSkillAuthor(null, false)}
+          >
+            + AI로 스킬 만들기
+          </button>
+          <button type="button" class="sm-btn" disabled={busy} onclick={importSkillFolder}>
+            불러오기
+          </button>
+          <button type="button" class="sm-btn" disabled={busy} onclick={() => openSkillFolder('')}>
+            폴더 열기
+          </button>
+        </div>
+      </section>
+
+      {#if skills.length === 0}
+        <section class="sec-card">
+          <p class="small-note">
+            등록된 스킬이 없습니다. 상단 <strong>[+ AI로 스킬 만들기]</strong>로 자연어 요청만 적어 표준 <code>SKILL.md</code>를 만들거나 기존 스킬 폴더를 <strong>[불러오기]</strong> 하세요.
+          </p>
+        </section>
+      {:else}
+        {#each skills as sk (sk.name)}
+          <section class="sec-card">
+            <div class="skill-card-head">
+              <span class="skill-slug mono" title={sk.name}>{sk.name}</span>
+              <button
+                type="button"
+                class="skill-toggle mono"
+                class:on={sk.enabled}
+                disabled={busy || !sk.valid}
+                aria-pressed={sk.enabled}
+                onclick={() => toggleSkill(sk.name, !sk.enabled)}
+              >
+                {sk.enabled ? 'ON' : 'OFF'}
+              </button>
+            </div>
+
+            <div class="skill-badges mono">
+              <span class="cap-pill" class:accent={sk.enabled}>{sk.valid ? 'VALID' : 'INVALID'}</span>
+              {#if sk.hasScripts}
+                <span class="cap-pill ro-warn">Read-Only · 스크립트 실행 비활성</span>
+              {/if}
+              {#if sk.resourceCount > 0}
+                <span class="cap-pill">리소스 {sk.resourceCount}</span>
+              {/if}
+            </div>
+
+            {#if sk.description}
+              <p class="skill-desc">{sk.description}</p>
+            {/if}
+            {#if !sk.valid && sk.validationError}
+              <div class="test-note err mono">{sk.validationError}</div>
+            {/if}
+
+            <div class="skill-row-actions">
+              <button type="button" class="sm-btn" disabled={busy || !sk.valid} onclick={() => editSkill(sk.name)}>
+                편집
+              </button>
+              <button type="button" class="sm-btn" disabled={busy} onclick={() => openSkillFolder(sk.name)}>
+                폴더
+              </button>
+              {#if confirmDeleteSkill === sk.name}
+                <button type="button" class="sm-btn danger" disabled={busy} onclick={() => deleteSkill(sk.name)}>
+                  삭제 확인
+                </button>
+                <button type="button" class="sm-btn" disabled={busy} onclick={() => (confirmDeleteSkill = '')}>
+                  취소
+                </button>
+              {:else}
+                <button type="button" class="sm-btn" disabled={busy} onclick={() => (confirmDeleteSkill = sk.name)}>
+                  삭제
+                </button>
+              {/if}
+            </div>
+          </section>
+        {/each}
+      {/if}
+      {:else if activeTab === 'git'}
+      <section class="sec-card">
+        <div class="card-head">
+          <span>3단 Git · CLI · SSH 환경 진단</span>
+          <button
+            type="button"
+            class="sm-btn"
+            disabled={busy || gitDiagLoading}
+            onclick={() => refreshGitDiagAndCache()}
+          >
+            {gitDiagLoading ? '진단 중...' : '↻ 새로고침'}
+          </button>
+        </div>
+
+        {#if gitDiag}
+          <div class="diag-list mono">
+            <div class="diag-row">
+              <span>1층 · Git 엔진</span>
+              {#if gitDiag.git.installed}
+                <span class="diag-pill ok">🟢 {gitDiag.git.version || '설치됨'}</span>
+              {:else}
+                <span class="diag-pill err">🔴 미설치</span>
+              {/if}
+            </div>
+            {#if !gitDiag.git.installed}
+              <p class="small-note">Git for Windows가 필요합니다 (PATH 또는 아래 사용자 지정 경로 설정).</p>
+            {/if}
+
+            <div class="diag-row">
+              <span>2층 · GitHub CLI (gh)</span>
+              {#if !gitDiag.gh.installed}
+                <span class="diag-pill muted">⚪ 미설치</span>
+              {:else if gitDiag.gh.authenticated}
+                <span class="diag-pill ok">🟢 {gitDiag.gh.account || '인증됨'}</span>
+              {:else}
+                <span class="diag-pill warn">🟡 설치 · 미인증</span>
+              {/if}
+            </div>
+
+            <div class="diag-row">
+              <span>2층 · GitLab CLI (glab)</span>
+              {#if !gitDiag.glab.installed}
+                <span class="diag-pill muted">⚪ 미설치</span>
+              {:else if gitDiag.glab.authenticated}
+                <span class="diag-pill ok">🟢 {gitDiag.glab.account || '인증됨'}</span>
+              {:else}
+                <span class="diag-pill warn">🟡 설치 · 미인증</span>
+              {/if}
+            </div>
+
+            <div class="diag-row">
+              <span>3층 · 시스템 SSH</span>
+              <span class="diag-pill" class:ok={gitDiag.sshAgent.available} class:muted={!gitDiag.sshAgent.available}>
+                Agent {gitDiag.sshAgent.keyCount}개 · 기본키 {(gitDiag.sshAgent.defaultKeys ?? []).length}개
+              </span>
+            </div>
+          </div>
+        {:else}
+          <div class="small-note">환경 진단 정보를 불러오는 중...</div>
+        {/if}
+      </section>
+
+      <section class="sec-card">
+        <div class="card-head">
+          <span>Shallow Mirror 정책 &amp; 호스트 관리</span>
+        </div>
+
+        <div class="two-col">
+          <label class="field">
+            <span class="field-lbl">최대 캐시 용량 (100~2048 MiB)</span>
+            <input type="number" min="100" max="2048" bind:value={gitMaxSizeMiB} />
+          </label>
+          <div class="field">
+            <span class="field-lbl">타임아웃 · 보안 플래그</span>
+            <div class="static-spec mono">120s · NO-SYMLINK</div>
+          </div>
+        </div>
+
+        <label class="field">
+          <span class="field-lbl">사용자 지정 git.exe 경로 (선택)</span>
+          <input
+            type="text"
+            class="mono"
+            placeholder="비워두면 PATH 및 표준 경로 자동 탐색"
+            bind:value={gitCustomPath}
+          />
+        </label>
+
+        <div class="field">
+          <span class="field-lbl">사내 Self-hosted 호스트 추가</span>
+          <div class="host-add-row">
+            <input
+              type="text"
+              class="mono"
+              placeholder="gitlab.internal.corp"
+              bind:value={newHostName}
+            />
+            <select bind:value={newHostPlatform} aria-label="호스트 플랫폼">
+              <option value="gitlab">GitLab</option>
+              <option value="github">GitHub</option>
+              <option value="custom">Custom</option>
+            </select>
+            <button type="button" class="sm-btn" disabled={!newHostName.trim() || busy} onclick={addCustomGitHost}>
+              추가
+            </button>
+          </div>
+        </div>
+
+        {#if gitDirty}
+          <div class="test-note err mono">
+            저장되지 않은 Git 설정 변경사항이 있습니다. [Git 설정 저장] 또는 테스트 시 자동 반영됩니다.
+          </div>
+        {/if}
+
+        <button type="button" class="sm-btn primary full-w" disabled={busy} onclick={saveGitSettings}>
+          Git 설정 저장
+        </button>
+      </section>
+
+      {#each gitHosts as hc, idx (hc.host)}
+        {@const hd = diagForHost(hc.host)}
+        {@const tRes = gitTestResults[hc.host]}
+        {@const sshPrompt = gitTestSSHPrompts[hc.host]}
+        <section class="sec-card">
+          <div class="skill-card-head">
+            <span class="skill-slug mono" title={hc.host}>{hc.host}</span>
+            <div class="cap-chips mono">
+              <span class="cap-pill">{hc.platform}</span>
+              {#if hd?.ready}
+                <span class="cap-pill ok-pill">🟢 {hd.effectiveAuth}</span>
+              {:else}
+                <span class="cap-pill ro-warn">🟡 Public만 가능</span>
+              {/if}
+            </div>
+          </div>
+
+          <label class="field">
+            <span class="field-lbl">인증 우선 방식 (authMode)</span>
+            <select
+              value={hc.authMode}
+              onchange={(ev) => {
+                const next = [...gitHosts];
+                next[idx] = { ...hc, authMode: (ev.currentTarget as HTMLSelectElement).value };
+                gitHosts = next;
+              }}
+            >
+              <option value="auto">auto (CLI → Vault PAT/SSH → 시스템)</option>
+              <option value="cli">cli (gh / glab 전용)</option>
+              <option value="vault_pat">vault_pat (자체 PAT 전용)</option>
+              <option value="ssh_key">ssh_key (지정 개인키 + TOFU)</option>
+              <option value="anonymous">anonymous (Public 무인증)</option>
+            </select>
+          </label>
+
+          <div class="key-status-row mono">
+            <span>자체 PAT:</span>
+            {#if hd?.patConfigured}
+              <span class="configured-ok">DPAPI 등록됨</span>
+              <button type="button" class="sm-btn" disabled={busy} onclick={() => deleteHostPAT(hc.host)}>
+                삭제
+              </button>
+            {:else}
+              <span class="configured-none">미등록</span>
+            {/if}
+          </div>
+
+          <div class="inline-row">
+            <input
+              type="password"
+              autocomplete="off"
+              placeholder={`${hc.host} PAT 입력 (GIT_ASKPASS)`}
+              value={gitPatInputs[hc.host] ?? ''}
+              oninput={(ev) => {
+                gitPatInputs = {
+                  ...gitPatInputs,
+                  [hc.host]: (ev.currentTarget as HTMLInputElement).value,
+                };
+              }}
+            />
+            <button
+              type="button"
+              class="sm-btn primary"
+              disabled={!(gitPatInputs[hc.host] ?? '').trim() || busy}
+              onclick={() => saveHostPAT(hc.host)}
+            >
+              PAT 저장
+            </button>
+          </div>
+
+          <label class="field">
+            <span class="field-lbl">지정 SSH 개인키 경로 (선택, ssh_key/auto)</span>
+            <input
+              type="text"
+              class="mono"
+              placeholder="예: C:\Users\name\.ssh\id_ed25519"
+              value={hc.sshKeyPath ?? ''}
+              oninput={(ev) => {
+                const next = [...gitHosts];
+                next[idx] = { ...hc, sshKeyPath: (ev.currentTarget as HTMLInputElement).value };
+                gitHosts = next;
+              }}
+            />
+          </label>
+
+          <div class="inline-row">
+            <input
+              type="password"
+              autocomplete="off"
+              placeholder={hd?.sshPassphraseConfigured ? 'SSH 패스프레이즈 등록됨 (재입력 시 교체)' : 'SSH 패스프레이즈 (선택)'}
+              value={gitPassInputs[hc.host] ?? ''}
+              oninput={(ev) => {
+                gitPassInputs = {
+                  ...gitPassInputs,
+                  [hc.host]: (ev.currentTarget as HTMLInputElement).value,
+                };
+              }}
+            />
+            <button
+              type="button"
+              class="sm-btn"
+              disabled={!(gitPassInputs[hc.host] ?? '').trim() || busy}
+              onclick={() => saveSSHPassphrase(hc.host)}
+            >
+              암호 저장
+            </button>
+            {#if hd?.sshPassphraseConfigured}
+              <button type="button" class="sm-btn" disabled={busy} onclick={() => deleteSSHPassphrase(hc.host)}>
+                삭제
+              </button>
+            {/if}
+          </div>
+
+          <div class="inline-row">
+            <input
+              type="text"
+              class="mono"
+              placeholder={defaultSampleURL(hc.host, hc.platform)}
+              value={gitTestURLs[hc.host] ?? ''}
+              oninput={(ev) => {
+                gitTestURLs = {
+                  ...gitTestURLs,
+                  [hc.host]: (ev.currentTarget as HTMLInputElement).value,
+                };
+              }}
+            />
+            <button
+              type="button"
+              class="sm-btn"
+              disabled={busy}
+              onclick={() => testGitHost(hc.host, hc.platform)}
+            >
+              연결 테스트
+            </button>
+          </div>
+
+          {#if sshPrompt}
+            <div class="err-box">
+              <div class="box-title">SSH 호스트 공개키 확인 ({sshPrompt.host}:{sshPrompt.port})</div>
+              <div class="test-note mono">{sshPrompt.keyType} · {sshPrompt.fingerprint}</div>
+              <div class="prof-actions">
+                <button
+                  type="button"
+                  class="sm-btn primary"
+                  disabled={busy}
+                  onclick={() => confirmGitHostSSHKeyAndRetry(hc.host, hc.platform)}
+                >
+                  신뢰 후 재테스트
+                </button>
+                <button
+                  type="button"
+                  class="sm-btn"
+                  disabled={busy}
+                  onclick={() => {
+                    const next = { ...gitTestSSHPrompts };
+                    delete next[hc.host];
+                    gitTestSSHPrompts = next;
+                  }}
+                >
+                  취소
+                </button>
+              </div>
+            </div>
+          {:else if tRes}
+            <div class="test-note mono" class:ok={tRes.ok} class:err={!tRes.ok}>
+              {tRes.message}{tRes.latencyMs ? ` (${tRes.latencyMs}ms)` : ''}
+            </div>
+          {/if}
+
+          {#if hc.host !== 'github.com' && hc.host !== 'gitlab.com'}
+            <button
+              type="button"
+              class="sm-btn danger"
+              disabled={busy}
+              onclick={() => removeCustomGitHost(hc.host)}
+            >
+              호스트 제거 (저장 필요)
+            </button>
+          {/if}
+        </section>
+      {/each}
+
+      <section class="sec-card">
+        <div class="card-head">
+          <span>Shallow Mirror 캐시 ({cachedRepos.length}개)</span>
+          <span class="mono cache-total">
+            {formatBytes(cachedRepos.reduce((acc, r) => acc + (r.sizeBytes || 0), 0))}
+          </span>
+        </div>
+        {#if cachedRepos.length === 0}
+          <p class="small-note">캐시된 원격 레포가 없습니다.</p>
+        {:else}
+          <div class="cache-list">
+            {#each cachedRepos as cr (cr.repoKey)}
+              <div class="cache-item mono">
+                <div class="cache-meta">
+                  <span class="cache-slug" title={`${cr.host}/${cr.repoSlug}`}>{cr.host}/{cr.repoSlug}</span>
+                  <span class="cache-sub">
+                    @{cr.branch}{cr.commitSha ? ` · ${cr.commitSha}` : ''} · {formatBytes(cr.sizeBytes)}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  class="sm-btn"
+                  disabled={busy}
+                  onclick={() => deleteCachedRepo(cr.repoKey)}
+                >
+                  삭제
+                </button>
+              </div>
+            {/each}
+          </div>
+        {/if}
+      </section>
+
+      {#if legacyHistories.length > 0}
+        <section class="sec-card">
+          <div class="card-head">
+            <span>구버전 원격 기록 복구 ({legacyHistories.length}개)</span>
+          </div>
+          <p class="small-note">
+            포트 구분 도입 이전 형식으로 남아 있는 대화·인계 문서입니다. 현재 열린 원격 저장소 소속이 맞는지 확인한 뒤 명시적으로 승계하세요.
+          </p>
+          <div class="cache-list">
+            {#each legacyHistories as lh (lh.legacyHash)}
+              <div class="cache-item mono">
+                <div class="cache-meta">
+                  <span class="cache-slug" title={lh.recordedUrl || lh.legacyHash}>
+                    {lh.recordedUrl || `해시 ${lh.legacyHash}`}
+                  </span>
+                  <span class="cache-sub">
+                    {lh.recordedBranch ? `@${lh.recordedBranch} · ` : ''}대화 {lh.sessionCount}개 · 인계 {lh.handoffCount}개
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  class="sm-btn"
+                  disabled={busy}
+                  onclick={() => adoptLegacyHistory(lh.legacyHash)}
+                >
+                  승계
+                </button>
+              </div>
+            {/each}
+          </div>
+        </section>
+      {/if}
+      {:else}
+      <section class="sec-card">
+        <div class="card-head">
+          <span>멀티모달 · 미디어 · 로컬 규칙 정책</span>
+        </div>
+        <div class="two-col">
+          <label class="field">
+            <span class="field-lbl">최대 업로드 (MiB)</span>
+            <input type="number" min="1" max="2048" bind:value={maxUploadMiB} />
+          </label>
+          <label class="field">
+            <span class="field-lbl">Inline 임계값 (MiB)</span>
+            <input type="number" min="1" max="100" bind:value={inlineThresholdMiB} />
+          </label>
+        </div>
+        <label class="chk-row">
+          <input type="checkbox" bind:checked={autoLoadWorkspaceRules} />
+          <span>로컬 AGENTS.md / CLAUDE.md 자동 인식 (참고용 룰 컨텍스트)</span>
+        </label>
+        <label class="chk-row">
+          <input type="checkbox" bind:checked={enableNativeOffice} />
+          <span>Gemini Native OOXML 전송 시도 (실패 시 자동 Pure-Go 추출 폴백)</span>
+        </label>
+        <label class="chk-row">
+          <input type="checkbox" bind:checked={autoDeleteRemote} />
+          <span>세션 삭제 시 Gemini 원격 파일 자동 정리</span>
+        </label>
+        <button type="button" class="sm-btn full-w" disabled={busy} onclick={saveMediaPrefs}>
+          환경설정 저장
+        </button>
+      </section>
+
+      <section class="sec-card">
+        <div class="card-head">
+          <span>로컬 보안 금고 (Vault v2)</span>
+        </div>
+        <p class="small-note">
+          LLM·웹 검색 API 키는 Windows DPAPI(Current User + InstallSalt)로 <code>vault.bin</code>에 암호화 저장되며 WebView DOM·로컬 스토리지·로그에 평문이 노출되지 않습니다.
+        </p>
+      </section>
+      {/if}
     </div>
   </aside>
 {/if}
@@ -802,10 +2102,44 @@
     color: var(--status-ro-ink);
   }
 
+  .settings-tabs {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    border-bottom: 1px solid var(--border-hairline);
+    background: var(--bg-canvas);
+    flex-shrink: 0;
+  }
+
+  .settings-tab {
+    height: 32px;
+    padding: 0 2px;
+    border: 0;
+    border-right: 1px solid var(--border-hairline);
+    border-radius: 0;
+    background: transparent;
+    font-size: 11px;
+    color: var(--ink-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .settings-tab:last-child {
+    border-right: 0;
+  }
+
+  .settings-tab.active {
+    background: var(--bg-surface);
+    color: var(--accent-primary);
+    font-weight: 700;
+    box-shadow: inset 0 -2px 0 var(--accent-primary);
+  }
+
   .settings-scroll {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+    overflow-x: hidden;
     padding: 10px var(--space-3);
     display: flex;
     flex-direction: column;
@@ -1059,5 +2393,316 @@
     font-weight: 700;
     font-size: 12px;
     color: var(--status-err-ink);
+  }
+
+  .sec-card,
+  .field,
+  .inline-row,
+  .key-status-row,
+  .prof-actions {
+    min-width: 0;
+  }
+
+  .cap-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  .cap-pill {
+    padding: 1px 5px;
+    font-size: 10px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-hairline);
+    color: var(--ink-secondary);
+  }
+
+  .cap-pill.accent {
+    background: var(--accent-tint);
+    color: var(--accent-primary);
+    border-color: var(--accent-primary);
+  }
+
+  .static-spec {
+    height: 28px;
+    padding: 0 8px;
+    display: flex;
+    align-items: center;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-hairline);
+    font-size: 11px;
+    color: var(--ink-muted);
+  }
+
+  .fallback-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .fallback-item {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 6px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-hairline);
+    font-size: 11px;
+  }
+
+  .fb-rank {
+    color: var(--ink-muted);
+    width: 14px;
+  }
+
+  .fb-name {
+    flex: 1;
+    color: var(--ink-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .fb-badge {
+    font-size: 10px;
+    padding: 0 4px;
+    color: var(--ink-muted);
+    border: 1px solid var(--border-hairline);
+  }
+
+  .fb-badge.ready {
+    background: var(--status-ro-bg);
+    color: var(--status-ro-ink);
+    border-color: #b7dec4;
+  }
+
+  .mini-btn {
+    width: 22px;
+    height: 20px;
+    padding: 0;
+    font-size: 10px;
+    background: var(--bg-canvas);
+    border: 1px solid var(--border-hairline);
+    color: var(--ink-secondary);
+  }
+
+  .search-test-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .credit-note {
+    font-size: 10.5px;
+    color: var(--ink-muted);
+    text-align: right;
+  }
+
+  .test-note {
+    padding: 4px 6px;
+    font-size: 10.5px;
+    border: 1px solid var(--border-hairline);
+    word-break: break-word;
+  }
+
+  .test-note.ok {
+    background: var(--status-ro-bg);
+    color: var(--status-ro-ink);
+  }
+
+  .test-note.err {
+    background: var(--status-err-bg);
+    color: var(--status-err-ink);
+  }
+
+  .skill-budget-bar {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 4px 6px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-hairline);
+    font-size: 10.5px;
+    color: var(--ink-secondary);
+  }
+
+  .skill-budget-bar.warn {
+    background: var(--status-warn-bg);
+    color: var(--status-warn-ink);
+    border-color: #f0d7a8;
+    font-weight: 700;
+  }
+
+  .skill-top-actions,
+  .skill-row-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+
+  .skill-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .skill-slug {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--ink-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex: 1;
+    min-width: 0;
+  }
+
+  .skill-toggle {
+    height: 22px;
+    padding: 0 8px;
+    font-size: 10.5px;
+    font-weight: 700;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-surface);
+    color: var(--ink-muted);
+    flex-shrink: 0;
+  }
+
+  .skill-toggle.on {
+    border-color: var(--accent-primary);
+    background: var(--accent-primary);
+    color: var(--ink-on-accent);
+  }
+
+  .skill-badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  .cap-pill.ro-warn {
+    background: var(--status-warn-bg);
+    color: var(--status-warn-ink);
+    border-color: #f0d7a8;
+    font-weight: 600;
+  }
+
+  .skill-desc {
+    margin: 0;
+    font-size: 11px;
+    line-height: 1.45;
+    color: var(--ink-secondary);
+    word-break: break-word;
+  }
+
+  .sm-btn.danger {
+    background: var(--status-err-bg);
+    color: var(--status-err-ink);
+    border-color: var(--status-err-ink);
+    font-weight: 700;
+  }
+
+  .diag-list,
+  .cache-list {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .diag-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 4px 6px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-hairline);
+    font-size: 10.5px;
+    min-width: 0;
+  }
+
+  .diag-pill {
+    padding: 1px 5px;
+    font-size: 10px;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-canvas);
+    max-width: 145px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .diag-pill.ok,
+  .cap-pill.ok-pill {
+    background: var(--status-ro-bg);
+    color: var(--status-ro-ink);
+    border-color: #b7dec4;
+  }
+
+  .diag-pill.warn {
+    background: var(--status-warn-bg);
+    color: var(--status-warn-ink);
+    border-color: #f0d7a8;
+  }
+
+  .diag-pill.err {
+    background: var(--status-err-bg);
+    color: var(--status-err-ink);
+    border-color: #f5c2bf;
+  }
+
+  .diag-pill.muted {
+    color: var(--ink-muted);
+  }
+
+  .host-add-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 76px auto;
+    gap: 5px;
+  }
+
+  .cache-total {
+    font-size: 11px;
+    color: var(--ink-muted);
+  }
+
+  .cache-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 5px 7px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-hairline);
+    font-size: 10.5px;
+    min-width: 0;
+  }
+
+  .cache-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+    flex: 1;
+  }
+
+  .cache-slug {
+    font-weight: 700;
+    color: var(--ink-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .cache-sub {
+    color: var(--ink-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 </style>

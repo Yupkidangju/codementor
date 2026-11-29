@@ -26,12 +26,12 @@ type anthropicModelItem struct {
 	MaxInputTokens int    `json:"max_input_tokens"`
 	MaxTokens      int    `json:"max_tokens"`
 	Capabilities   *struct {
-		ContextWindow int  `json:"context_window"`
-		MaxTokens     int  `json:"max_tokens"`
-		Vision        bool `json:"vision"`
-		PDF           bool `json:"pdf"`
-		ToolUse       bool `json:"tool_use"`
-		Thinking      bool `json:"thinking"`
+		ContextWindow int   `json:"context_window"`
+		MaxTokens     int   `json:"max_tokens"`
+		Vision        *bool `json:"vision"`
+		PDF           *bool `json:"pdf"`
+		ToolUse       *bool `json:"tool_use"`
+		Thinking      *bool `json:"thinking"`
 	} `json:"capabilities"`
 }
 
@@ -93,17 +93,17 @@ func fetchAnthropicModels(ctx context.Context, client *http.Client, baseURL stri
 				if m.Capabilities.MaxTokens > 0 {
 					outputLimit = m.Capabilities.MaxTokens
 				}
-				if m.Capabilities.Vision {
-					supportsVision = true
+				if m.Capabilities.Vision != nil {
+					supportsVision = *m.Capabilities.Vision
 				}
-				if m.Capabilities.PDF {
-					supportsPDF = true
+				if m.Capabilities.PDF != nil {
+					supportsPDF = *m.Capabilities.PDF
 				}
-				if m.Capabilities.ToolUse {
-					supportsTools = true
+				if m.Capabilities.ToolUse != nil {
+					supportsTools = *m.Capabilities.ToolUse
 				}
-				if m.Capabilities.Thinking {
-					supportsReasoning = true
+				if m.Capabilities.Thinking != nil {
+					supportsReasoning = *m.Capabilities.Thinking
 				}
 			}
 

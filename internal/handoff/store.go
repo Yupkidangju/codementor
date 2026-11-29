@@ -58,6 +58,7 @@ type HandoffDocDetail struct {
 type CreateRequest struct {
 	WorkspaceRoot string
 	WorkspaceHash string
+	IsRemote      bool
 	Slug          string
 	Title         string
 	Content       string
@@ -68,6 +69,7 @@ type CreateRequest struct {
 type UpdateRequest struct {
 	WorkspaceRoot      string
 	WorkspaceHash      string
+	IsRemote           bool
 	DocID              string
 	Title              string
 	Content            string
@@ -80,16 +82,19 @@ type UpdateRequest struct {
 type DeleteRequest struct {
 	WorkspaceRoot      string
 	WorkspaceHash      string
+	IsRemote           bool
 	DocID              string
 	ExpectedSHA256     string
 	ForceAfterConflict bool
 }
 
 // Store implements controlled creation and ownership-verified updates/deletes confined to
-// os.OpenRoot(<workspaceRoot>/_codementor_handoff/).
-// Spec: §9.2, §11.2, SEC-F003.
+// os.OpenRoot(<workspaceRoot>/_codementor_handoff/) for local workspaces, or
+// os.OpenRoot(<remoteBaseDir>/<workspaceHash>/) for passive remote Git mirrors.
+// Spec: §9.2, §10.7, §11.2, SEC-F003.
 type Store struct {
-	registry *RegistryStore
+	registry      *RegistryStore
+	remoteBaseDir string
 }
 
 // NewStore creates a Store backed by registryPath (%LOCALAPPDATA%\CodeMentor\handoff_registry.json).
@@ -97,6 +102,106 @@ func NewStore(registryPath string) *Store {
 	return &Store{
 		registry: NewRegistryStore(registryPath),
 	}
+}
+
+// NewStoreWithRemoteDir creates a Store supporting isolated %LOCALAPPDATA%\CodeMentor\remote_handoffs\ storage
+// when workspaces are passive remote Git mirrors.
+func NewStoreWithRemoteDir(registryPath, remoteBaseDir string) *Store {
+	cleanRemote := ""
+	if strings.TrimSpace(remoteBaseDir) != "" {
+		cleanRemote = filepath.Clean(strings.TrimSpace(remoteBaseDir))
+	}
+	return &Store{
+		registry:      NewRegistryStore(registryPath),
+		remoteBaseDir: cleanRemote,
+	}
+}
+
+func (s *Store) openTargetDirRoot(workspaceRoot, workspaceHash string, isRemote, createIfMissing bool) (parentRoot *os.Root, hoRoot *os.Root, err error) {
+	if !isRemote {
+		return openHandoffDirRoot(workspaceRoot, createIfMissing)
+	}
+	if strings.TrimSpace(s.remoteBaseDir) == "" {
+		return nil, nil, errors.New("remote handoffs base directory is not configured")
+	}
+	if err := ValidateWorkspaceHash(workspaceHash); err != nil {
+		return nil, nil, err
+	}
+
+	absBase, err := filepath.Abs(s.remoteBaseDir)
+	if err != nil {
+		return nil, nil, fmt.Errorf("resolve remote handoffs dir: %w", err)
+	}
+	absBase = filepath.Clean(absBase)
+
+	if createIfMissing {
+		if mkErr := os.MkdirAll(absBase, 0o700); mkErr != nil {
+			return nil, nil, fmt.Errorf("create remote handoffs base dir: %w", mkErr)
+		}
+	}
+
+	baseInfo, lerr := os.Lstat(absBase)
+	if lerr != nil {
+		return nil, nil, lerr
+	}
+	if isReparseOrSymlink(baseInfo) || !baseInfo.IsDir() {
+		return nil, nil, ErrSymlinkRejected
+	}
+
+	parentRoot, err = os.OpenRoot(absBase)
+	if err != nil {
+		return nil, nil, fmt.Errorf("open remote handoffs base root: %w", err)
+	}
+
+	if createIfMissing {
+		if mkErr := parentRoot.Mkdir(workspaceHash, 0o700); mkErr != nil && !errors.Is(mkErr, os.ErrExist) {
+			_ = parentRoot.Close()
+			return nil, nil, fmt.Errorf("create remote handoff directory: %w", mkErr)
+		}
+	}
+
+	dirInfo, lerr := parentRoot.Lstat(workspaceHash)
+	if lerr != nil {
+		_ = parentRoot.Close()
+		return nil, nil, lerr
+	}
+	if isReparseOrSymlink(dirInfo) || !dirInfo.IsDir() {
+		_ = parentRoot.Close()
+		return nil, nil, ErrSymlinkRejected
+	}
+
+	hoRoot, err = parentRoot.OpenRoot(workspaceHash)
+	if err != nil {
+		_ = parentRoot.Close()
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil, err
+		}
+		return nil, nil, ErrSymlinkRejected
+	}
+	return parentRoot, hoRoot, nil
+}
+
+// ResolveSafeFolderPath verifies and returns the canonical on-disk directory path for opening in Explorer.
+func (s *Store) ResolveSafeFolderPath(workspaceRoot, workspaceHash string, isRemote, createIfMissing bool) (string, error) {
+	parentRoot, hoRoot, err := s.openTargetDirRoot(workspaceRoot, workspaceHash, isRemote, createIfMissing)
+	if err != nil {
+		return "", err
+	}
+	_ = hoRoot.Close()
+	_ = parentRoot.Close()
+
+	if isRemote {
+		absBase, err := filepath.Abs(s.remoteBaseDir)
+		if err != nil {
+			return "", err
+		}
+		return filepath.Join(filepath.Clean(absBase), workspaceHash), nil
+	}
+	absRoot, err := filepath.Abs(workspaceRoot)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(filepath.Clean(absRoot), HandoffDirName), nil
 }
 
 func openHandoffDirRoot(workspaceRoot string, createIfMissing bool) (wsRoot *os.Root, hoRoot *os.Root, err error) {
@@ -159,7 +264,8 @@ func readVerifiedRegularFile(hoRoot *os.Root, fileName string) ([]byte, error) {
 	return hoRoot.ReadFile(fileName)
 }
 
-// Create lazily creates <workspaceRoot>/_codementor_handoff/ and writes a new file with O_CREATE|O_EXCL via os.Root.
+// Create lazily creates <workspaceRoot>/_codementor_handoff/ (or remote_handoffs/<wsHash>/ when IsRemote)
+// and writes a new file with O_CREATE|O_EXCL via os.Root.
 func (s *Store) Create(req CreateRequest) (HandoffDocDetail, error) {
 	now := req.Now
 	if now.IsZero() {
@@ -170,12 +276,17 @@ func (s *Store) Create(req CreateRequest) (HandoffDocDetail, error) {
 	if err != nil {
 		return HandoffDocDetail{}, err
 	}
-	canonicalPath, relPath, err := EnsureSafePath(req.WorkspaceRoot, fileName)
+	var canonicalPath, relPath string
+	if req.IsRemote {
+		canonicalPath, relPath, err = EnsureSafeRemotePath(s.remoteBaseDir, req.WorkspaceHash, fileName)
+	} else {
+		canonicalPath, relPath, err = EnsureSafePath(req.WorkspaceRoot, fileName)
+	}
 	if err != nil {
 		return HandoffDocDetail{}, err
 	}
 
-	wsRoot, hoRoot, err := openHandoffDirRoot(req.WorkspaceRoot, true)
+	wsRoot, hoRoot, err := s.openTargetDirRoot(req.WorkspaceRoot, req.WorkspaceHash, req.IsRemote, true)
 	if err != nil {
 		return HandoffDocDetail{}, err
 	}
@@ -234,10 +345,12 @@ func (s *Store) Create(req CreateRequest) (HandoffDocDetail, error) {
 	defer s.registry.mu.Unlock()
 	reg, err := s.registry.loadLocked()
 	if err != nil {
+		_ = hoRoot.Remove(fileName)
 		return HandoffDocDetail{}, err
 	}
 	reg.Documents = append(reg.Documents, rec)
 	if err := s.registry.saveLocked(reg); err != nil {
+		_ = hoRoot.Remove(fileName)
 		return HandoffDocDetail{}, err
 	}
 
@@ -247,8 +360,13 @@ func (s *Store) Create(req CreateRequest) (HandoffDocDetail, error) {
 	}, nil
 }
 
-// List returns owned handoff documents for workspaceHash along with live ExternalDrift status.
+// List returns owned handoff documents for a local workspaceHash along with live ExternalDrift status.
 func (s *Store) List(workspaceRoot, workspaceHash string) ([]HandoffDocMeta, error) {
+	return s.ListForTarget(workspaceRoot, workspaceHash, false)
+}
+
+// ListForTarget returns owned handoff documents for local or isolated remote storage.
+func (s *Store) ListForTarget(workspaceRoot, workspaceHash string, isRemote bool) ([]HandoffDocMeta, error) {
 	s.registry.mu.Lock()
 	reg, err := s.registry.loadLocked()
 	s.registry.mu.Unlock()
@@ -256,7 +374,7 @@ func (s *Store) List(workspaceRoot, workspaceHash string) ([]HandoffDocMeta, err
 		return nil, err
 	}
 
-	wsRoot, hoRoot, openErr := openHandoffDirRoot(workspaceRoot, false)
+	wsRoot, hoRoot, openErr := s.openTargetDirRoot(workspaceRoot, workspaceHash, isRemote, false)
 	if openErr != nil {
 		if errors.Is(openErr, os.ErrNotExist) {
 			return []HandoffDocMeta{}, nil
@@ -286,8 +404,13 @@ func (s *Store) List(workspaceRoot, workspaceHash string) ([]HandoffDocMeta, err
 	return out, nil
 }
 
-// Read returns an owned handoff document's content and verifies ownership, path safety, and drift.
+// Read returns a local owned handoff document's content and verifies ownership, path safety, and drift.
 func (s *Store) Read(workspaceRoot, workspaceHash, docID string) (HandoffDocDetail, error) {
+	return s.ReadForTarget(workspaceRoot, workspaceHash, docID, false)
+}
+
+// ReadForTarget returns an owned handoff document's content for local or remote isolated storage.
+func (s *Store) ReadForTarget(workspaceRoot, workspaceHash, docID string, isRemote bool) (HandoffDocDetail, error) {
 	s.registry.mu.Lock()
 	reg, err := s.registry.loadLocked()
 	s.registry.mu.Unlock()
@@ -300,7 +423,7 @@ func (s *Store) Read(workspaceRoot, workspaceHash, docID string) (HandoffDocDeta
 		return HandoffDocDetail{}, ErrHandoffNotOwned
 	}
 
-	wsRoot, hoRoot, err := openHandoffDirRoot(workspaceRoot, false)
+	wsRoot, hoRoot, err := s.openTargetDirRoot(workspaceRoot, workspaceHash, isRemote, false)
 	if err != nil {
 		return HandoffDocDetail{}, err
 	}
@@ -352,7 +475,7 @@ func (s *Store) Update(req UpdateRequest) (HandoffDocDetail, error) {
 	}
 
 	rec := reg.Documents[idx]
-	wsRoot, hoRoot, err := openHandoffDirRoot(req.WorkspaceRoot, false)
+	wsRoot, hoRoot, err := s.openTargetDirRoot(req.WorkspaceRoot, req.WorkspaceHash, req.IsRemote, false)
 	if err != nil {
 		return HandoffDocDetail{}, err
 	}
@@ -440,7 +563,7 @@ func (s *Store) DeleteWithOptions(req DeleteRequest) error {
 		return err
 	}
 
-	wsRoot, hoRoot, openErr := openHandoffDirRoot(req.WorkspaceRoot, false)
+	wsRoot, hoRoot, openErr := s.openTargetDirRoot(req.WorkspaceRoot, req.WorkspaceHash, req.IsRemote, false)
 	if openErr != nil {
 		if errors.Is(openErr, os.ErrNotExist) {
 			reg.Documents = append(reg.Documents[:idx], reg.Documents[idx+1:]...)
@@ -567,4 +690,225 @@ func newDocID() (string, error) {
 		return "", fmt.Errorf("generate docId: %w", err)
 	}
 	return "ho_" + hex.EncodeToString(buf), nil
+}
+
+// RemoteRegistryHashCounts returns the count of verifiable on-disk remote handoff documents keyed by WorkspaceHash.
+func (s *Store) RemoteRegistryHashCounts() (map[string]int, error) {
+	if strings.TrimSpace(s.remoteBaseDir) == "" {
+		return map[string]int{}, nil
+	}
+	s.registry.mu.Lock()
+	reg, err := s.registry.loadLocked()
+	s.registry.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+
+	byHash := make(map[string][]RegistryRecord)
+	for _, rec := range reg.Documents {
+		if ValidateWorkspaceHash(rec.WorkspaceHash) != nil {
+			continue
+		}
+		if !strings.HasPrefix(rec.RelPath, RemoteHandoffDirName+"/") {
+			continue
+		}
+		byHash[rec.WorkspaceHash] = append(byHash[rec.WorkspaceHash], rec)
+	}
+
+	out := make(map[string]int, len(byHash))
+	for wsHash, recs := range byHash {
+		wsRoot, hoRoot, openErr := s.openTargetDirRoot("", wsHash, true, false)
+		if openErr != nil {
+			continue
+		}
+		count := 0
+		for _, rec := range recs {
+			if _, rerr := readVerifiedRegularFile(hoRoot, rec.FileName); rerr == nil {
+				count++
+			}
+		}
+		_ = hoRoot.Close()
+		_ = wsRoot.Close()
+		if count > 0 {
+			out[wsHash] = count
+		}
+	}
+	return out, nil
+}
+
+func pickNonCollidingRemoteHandoffName(newRoot *os.Root, origName, docID string) (string, error) {
+	if _, lerr := newRoot.Lstat(origName); errors.Is(lerr, os.ErrNotExist) {
+		return origName, nil
+	}
+	if len(origName) <= 15 || !strings.HasSuffix(origName, ".md") {
+		return "", ErrInvalidHandoffName
+	}
+	datePrefix := origName[:11]
+	baseStem := strings.TrimSuffix(origName[11:], ".md")
+	tag := strings.TrimPrefix(strings.ToLower(docID), "ho_")
+	if len(tag) > 6 {
+		tag = tag[:6]
+	}
+	if tag == "" {
+		tag = "legacy"
+	}
+
+	for attempt := 0; attempt < 20; attempt++ {
+		suffix := "_" + tag
+		if attempt > 0 {
+			suffix = fmt.Sprintf("_%s_%d", tag, attempt)
+		}
+		maxStem := 49 - len(suffix)
+		if maxStem < 1 {
+			break
+		}
+		stem := baseStem
+		if len(stem) > maxStem {
+			stem = strings.TrimRight(stem[:maxStem], "-_")
+			if stem == "" {
+				stem = "doc"
+			}
+		}
+		cand := datePrefix + stem + suffix + ".md"
+		if ValidateFileName(cand) != nil {
+			continue
+		}
+		if _, lerr := newRoot.Lstat(cand); errors.Is(lerr, os.ErrNotExist) {
+			return cand, nil
+		}
+	}
+	return "", fmt.Errorf("%w: could not allocate unique filename for %s", ErrHandoffExists, origName)
+}
+
+// MigrateRemoteWorkspace safely transfers remote handoff documents and registry entries from oldHash to newHash
+// without overwriting existing files or duplicating already-migrated DocIDs (IMP-F016).
+func (s *Store) MigrateRemoteWorkspace(oldHash, newHash string) (int, error) {
+	if strings.TrimSpace(s.remoteBaseDir) == "" {
+		return 0, nil
+	}
+	if err := ValidateWorkspaceHash(oldHash); err != nil {
+		return 0, err
+	}
+	if err := ValidateWorkspaceHash(newHash); err != nil {
+		return 0, err
+	}
+	if oldHash == newHash {
+		return 0, nil
+	}
+
+	s.registry.mu.Lock()
+	defer s.registry.mu.Unlock()
+
+	reg, err := s.registry.loadLocked()
+	if err != nil {
+		return 0, err
+	}
+
+	existingDocIDs := make(map[string]bool)
+	var matchIdxs []int
+	for i, d := range reg.Documents {
+		if d.WorkspaceHash == newHash {
+			existingDocIDs[d.DocID] = true
+		} else if d.WorkspaceHash == oldHash {
+			matchIdxs = append(matchIdxs, i)
+		}
+	}
+	if len(matchIdxs) == 0 {
+		return 0, nil
+	}
+
+	oldParent, oldRoot, err := s.openTargetDirRoot("", oldHash, true, false)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	defer func() {
+		_ = oldRoot.Close()
+		_ = oldParent.Close()
+	}()
+
+	newParent, newRoot, err := s.openTargetDirRoot("", newHash, true, true)
+	if err != nil {
+		return 0, err
+	}
+	defer func() {
+		_ = newRoot.Close()
+		_ = newParent.Close()
+	}()
+
+	type movedDoc struct {
+		oldFile string
+		newFile string
+	}
+	var moved []movedDoc
+	var firstReadErr error
+	rollbackNewFiles := func() {
+		for _, m := range moved {
+			_ = newRoot.Remove(m.newFile)
+		}
+	}
+
+	for _, idx := range matchIdxs {
+		rec := reg.Documents[idx]
+		if existingDocIDs[rec.DocID] {
+			continue
+		}
+		diskBytes, rerr := readVerifiedRegularFile(oldRoot, rec.FileName)
+		if rerr != nil {
+			if !errors.Is(rerr, os.ErrNotExist) && firstReadErr == nil {
+				firstReadErr = fmt.Errorf("read legacy remote handoff %s: %w", rec.FileName, rerr)
+			}
+			continue
+		}
+		destName, nerr := pickNonCollidingRemoteHandoffName(newRoot, rec.FileName, rec.DocID)
+		if nerr != nil {
+			rollbackNewFiles()
+			return 0, nerr
+		}
+		canonPath, relPath, perr := EnsureSafeRemotePath(s.remoteBaseDir, newHash, destName)
+		if perr != nil {
+			rollbackNewFiles()
+			return 0, perr
+		}
+
+		f, oerr := newRoot.OpenFile(destName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		if oerr != nil {
+			rollbackNewFiles()
+			return 0, fmt.Errorf("create migrated remote handoff %s: %w", destName, oerr)
+		}
+		_, writeErr := f.Write(diskBytes)
+		syncErr := f.Sync()
+		closeErr := f.Close()
+		if writeErr != nil || syncErr != nil || closeErr != nil {
+			_ = newRoot.Remove(destName)
+			rollbackNewFiles()
+			return 0, fmt.Errorf("write migrated remote handoff %s: %w", destName, errors.Join(writeErr, syncErr, closeErr))
+		}
+
+		reg.Documents[idx].WorkspaceHash = newHash
+		reg.Documents[idx].FileName = destName
+		reg.Documents[idx].RelPath = relPath
+		reg.Documents[idx].CanonicalPath = canonPath
+		existingDocIDs[rec.DocID] = true
+		moved = append(moved, movedDoc{oldFile: rec.FileName, newFile: destName})
+	}
+
+	if len(moved) == 0 {
+		return 0, firstReadErr
+	}
+	if err := s.registry.saveLocked(reg); err != nil {
+		rollbackNewFiles()
+		return 0, err
+	}
+
+	for _, m := range moved {
+		_ = oldRoot.Remove(m.oldFile)
+	}
+	// Remove legacy remote_handoffs/<oldHash> directory only if empty.
+	if absBase, aerr := filepath.Abs(s.remoteBaseDir); aerr == nil {
+		_ = os.Remove(filepath.Join(filepath.Clean(absBase), oldHash))
+	}
+	return len(moved), firstReadErr
 }

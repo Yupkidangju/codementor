@@ -29,6 +29,17 @@
   let filterText = $state('');
   let showDenyInfo = $state(false);
   let collapsedDirs = $state<Record<string, boolean>>({});
+  let lastResetHash = '';
+
+  $effect(() => {
+    const hash = workspace?.workspaceHash ?? '';
+    if (hash !== lastResetHash) {
+      lastResetHash = hash;
+      filterText = '';
+      showDenyInfo = false;
+      collapsedDirs = {};
+    }
+  });
 
   function kindShort(k: AttachmentKind): string {
     switch (k) {

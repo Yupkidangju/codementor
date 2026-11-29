@@ -114,8 +114,10 @@ function escapeHtml(raw: string): string {
 function isSafeHref(rawUrl: string): boolean {
   const cleaned = rawUrl.replace(/[\u0000-\u0020]+/g, '').trim();
   if (!cleaned) return false;
+  if (cleaned.startsWith('#')) return true;
+  if (cleaned.startsWith('/') || cleaned.startsWith('\\')) return false;
   const schemeMatch = cleaned.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):/);
-  if (!schemeMatch) return true;
+  if (!schemeMatch) return false;
   const scheme = schemeMatch[1].toLowerCase();
   return scheme === 'http' || scheme === 'https' || scheme === 'mailto';
 }

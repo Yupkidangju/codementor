@@ -47,6 +47,7 @@
   --space-2: 8px;
   --space-3: 12px;
   --space-4: 16px;
+  --shadow-elevated: 0 4px 12px rgba(17, 19, 21, 0.10);
   --motion-press: 80ms linear;
   --motion-drawer: 120ms ease-out;
 }

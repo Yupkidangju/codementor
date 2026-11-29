@@ -708,3 +708,36 @@ func TestRemoteFileRefContentHashReuseEditedLegacyAndExpired(t *testing.T) {
 		t.Fatalf("expected both old and new remote files deleted, got %+v", deletedNames)
 	}
 }
+
+func TestExtractXlsxRejectsExcessiveColumnRefAndCapsWidth(t *testing.T) {
+	makeXlsx := func(sheetXML string) []byte {
+		return buildZipBytes(t, map[string][]byte{
+			"[Content_Types].xml": []byte(`<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/></Types>`),
+			"xl/workbook.xml": []byte(`<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>`),
+			"xl/_rels/workbook.xml.rels": []byte(`<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`),
+			"xl/worksheets/sheet1.xml": []byte(sheetXML),
+		})
+	}
+
+	// 1. Malicious 5-letter column reference must fail with ErrArchiveLimit instead of OOM slice expansion (SEC-F005).
+	hugeColXlsx := makeXlsx(`<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="ZZZZZ1" t="inlineStr"><is><t>boom</t></is></c></row></sheetData></worksheet>`)
+	if _, err := ExtractXlsx(hugeColXlsx); !errors.Is(err, ErrArchiveLimit) {
+		t.Fatalf("expected ErrArchiveLimit for r=ZZZZZ1, got %v", err)
+	}
+
+	// 2. Column XFE1 (16,385 > Excel XFD 16,384) must also fail with ErrArchiveLimit.
+	overMaxXlsx := makeXlsx(`<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="XFE1" t="inlineStr"><is><t>over</t></is></c></row></sheetData></worksheet>`)
+	if _, err := ExtractXlsx(overMaxXlsx); !errors.Is(err, ErrArchiveLimit) {
+		t.Fatalf("expected ErrArchiveLimit for r=XFE1, got %v", err)
+	}
+
+	// 3. Valid Excel column KN1 (col 299 >= MaxXlsxColsPerRow 256) caps width and emits truncation notice.
+	wideXlsx := makeXlsx(`<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>head</t></is></c><c r="KN1" t="inlineStr"><is><t>wide</t></is></c></row></sheetData></worksheet>`)
+	out, err := ExtractXlsx(wideXlsx)
+	if err != nil {
+		t.Fatalf("unexpected error for valid wide column KN1: %v", err)
+	}
+	if !strings.Contains(out, "head") || strings.Contains(out, "wide") || !strings.Contains(out, "# [truncated after 256 columns]") {
+		t.Fatalf("expected width cap and truncation marker in output, got:\n%s", out)
+	}
+}
