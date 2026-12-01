@@ -1,0 +1,189 @@
+{
+  "asOf": "2026-12-01T16:14:40+09:00",
+  "head": "bf34fd440c49ff3541e2d785094f85f69891bc6c",
+  "version": "0.8.0",
+  "binary": {
+    "size": 24133120,
+    "sha256": "92B90BE2F17D81D16FC0EB27ADD7F1EC61282C2691C49BAB1EAFAABE410D9305",
+    "rebuilt": "92B90BE2F17D81D16FC0EB27ADD7F1EC61282C2691C49BAB1EAFAABE410D9305"
+  },
+  "build": {
+    "racePackages": [
+      "codementor/internal/advisor",
+      "codementor/internal/app",
+      "codementor/internal/browser",
+      "codementor/internal/export",
+      "codementor/internal/gitremote",
+      "codementor/internal/handoff",
+      "codementor/internal/llm",
+      "codementor/internal/llm/catalog",
+      "codementor/internal/llm/multimodal",
+      "codementor/internal/llm/providers",
+      "codementor/internal/search",
+      "codementor/internal/secret",
+      "codementor/internal/session",
+      "codementor/internal/skills",
+      "codementor/internal/workspace"
+    ],
+    "frontend": [
+      "svelte-check found 0 errors and 0 warnings",
+      "markdown.ts + DOMPurify(jsdom) verification PASS (26.17ms for tricky fences)",
+      "skillMarkdown.ts YAML 1.2 round-trip verification PASS",
+      "test-clipboard.mjs: all assertions passed",
+      "test-export.mjs: all assertions passed",
+      "browserUi assertions passed."
+    ],
+    "goParallelism": 1,
+    "initialAttempt": "parallel race runs encountered Windows memory allocation errors; package-serial full build passed"
+  },
+  "priorEvidence": {
+    "listed": 48,
+    "match": 48
+  },
+  "priorProbes": {
+    "audit10": {
+      "sourceChart": true,
+      "sourceInline": true,
+      "scale": true,
+      "richCopy": true,
+      "selectionPlain": true,
+      "wholePNGChart": true,
+      "wholeDocChart": true,
+      "wholePDFChart": true,
+      "wholePDFEnd": true,
+      "wholeJPGChart": true,
+      "longTextPNG": true,
+      "shortTextPNG": true,
+      "blockDocChart": true,
+      "blockPNGChart": true,
+      "blockPDFChart": true,
+      "blockJPGChart": true,
+      "inlineWord": true
+    },
+    "audit11": {
+      "mouseDragIncludesChart": true,
+      "mouseDragChartDOCX": true,
+      "nestedListItemsSeparate": true,
+      "controls": true,
+      "selectedChartActuallyInsideRange": true,
+      "selectedTextBounds": true,
+      "selectedChartDOCX": true,
+      "selectedChartPDF": true,
+      "selectedChartPNG": true,
+      "selectedChartJPG": true,
+      "selectedRichClipboardChart": true,
+      "wholeWord": true,
+      "paragraphSelectionWord": true,
+      "singleWordSelectionWord": true,
+      "mermaidDirect": true,
+      "codeDirect": true
+    },
+    "audit12Native": [
+      "audit12_test.go:84: main=200 reported=200 networkErrors=0 title=\"Design review\"",
+      "audit12_test.go:84: main=200 reported=200 networkErrors=1 title=\"Design review\"",
+      "audit12_test.go:84: main=404 reported=404 networkErrors=1 title=\"Design review\"",
+      "audit12_test.go:84: main=404 reported=404 networkErrors=1 title=\"Design review\"",
+      "audit12_test.go:105: same-origin live update visible=true",
+      "audit12_test.go:146: preset=desktop decoded=1280x800 bytes=16203",
+      "audit12_test.go:146: preset=tablet decoded=768x1024 bytes=16004",
+      "audit12_test.go:146: preset=mobile decoded=390x844 bytes=13699",
+      "audit12_test.go:157: disconnected=true previewExpired=true profiles=0",
+      "--- PASS: TestAudit12ApprovedPreview (3.18s)",
+      "--- PASS: TestTopLevelDocumentStatusIgnoresSubframesAndPreservesSubframeErrors (2.49s)",
+      "--- PASS: TestScreenshotURLSanitizationPresetHeadersAndCaptureEpoch (1.58s)"
+    ],
+    "audit12Card": {
+      "probe": true,
+      "connected": true,
+      "liveImage": true,
+      "backend": {
+        "empty": true,
+        "expired": true,
+        "ok": true
+      },
+      "oldImageVisible": false,
+      "oldSaveVisible": false,
+      "freshExpired": true,
+      "oldExpired": true
+    }
+  },
+  "verifiedZoom": {
+    "probe": true,
+    "connected": true,
+    "liveImage": true,
+    "openZoomImage": true,
+    "openZoomSave": true,
+    "backend": {
+      "empty": true,
+      "expired": true,
+      "ok": true
+    },
+    "zoomExpired": true,
+    "zoomImageAfter": false,
+    "zoomSaveAfter": false,
+    "cardExpired": true
+  },
+  "verifiedURL": [
+    "browser_service_test.go:627: successfulScreenshotEvent=true sameCaptureOnDisk=true safeQueryKept=true syntheticValueMasked=true",
+    "--- PASS: TestBrowserScreenshotURLSanitizedInEventsAndSessionJSON (1.38s)"
+  ],
+  "navigation": {
+    "pacedPass1": [
+      "audit13_navigation_test.go:104: top=404 observed=404 children=1 title=\"Gallery\"",
+      "audit13_navigation_test.go:104: top=200 observed=200 children=63 title=\"Gallery\"",
+      "audit13_navigation_test.go:104: top=200 observed=0 children=64 title=\"Gallery\"",
+      "audit13_navigation_test.go:109: top-level document response lost: Opened http://127.0.0.1:62504/gallery?items=64 (title=\"Gallery\", status=0, viewport=desktop, consoleErrs=0, networkErrs=0, guardBlocked=0)",
+      "audit13_navigation_test.go:104: top=404 observed=0 children=64 title=\"Gallery\"",
+      "audit13_navigation_test.go:109: top-level document response lost: Opened http://127.0.0.1:62504/gallery?items=64&page=missing (title=\"Gallery\", status=0, viewport=desktop, consoleErrs=0, networkErrs=1, guardBlocked=0)",
+      "audit13_navigation_test.go:123: first=200 fragment=0 additionalHTTPRequests=0",
+      "--- FAIL: TestAudit13TopLevelNavigation (6.24s)"
+    ],
+    "pacedPass2": [
+      "audit13_navigation_test.go:104: top=404 observed=404 children=1 title=\"Gallery\"",
+      "audit13_navigation_test.go:104: top=200 observed=200 children=63 title=\"Gallery\"",
+      "audit13_navigation_test.go:104: top=200 observed=0 children=64 title=\"Gallery\"",
+      "audit13_navigation_test.go:109: top-level document response lost: Opened http://127.0.0.1:50107/gallery?items=64 (title=\"Gallery\", status=0, viewport=desktop, consoleErrs=0, networkErrs=0, guardBlocked=0)",
+      "audit13_navigation_test.go:104: top=404 observed=0 children=64 title=\"Gallery\"",
+      "audit13_navigation_test.go:109: top-level document response lost: Opened http://127.0.0.1:50107/gallery?items=64&page=missing (title=\"Gallery\", status=0, viewport=desktop, consoleErrs=0, networkErrs=1, guardBlocked=0)",
+      "audit13_navigation_test.go:123: first=200 fragment=0 additionalHTTPRequests=0",
+      "--- FAIL: TestAudit13TopLevelNavigation (5.72s)"
+    ],
+    "initialParallelFixture": "loading all thumbnails together reached the 15-second timeout; no HTTP status conclusion drawn from that run"
+  },
+  "images": {
+    "desktop": {
+      "size": [
+        1280,
+        800
+      ],
+      "pixels": 1024000,
+      "bytes": 16203
+    },
+    "tablet": {
+      "size": [
+        768,
+        1024
+      ],
+      "pixels": 786432,
+      "bytes": 16004
+    },
+    "mobile": {
+      "size": [
+        390,
+        844
+      ],
+      "pixels": 329160,
+      "bytes": 13699
+    }
+  },
+  "samplesSHA256": {
+    "desktop.png": "BE9D3E157E5B585932E4225C1498974E0B5FCDA09F8F6D9E958CA5DA77133DE4",
+    "tablet.png": "F133797C7F25556964D68E22F6AB33BFE7016FB12B6B6C7A3362BE71D560E4D0",
+    "mobile.png": "586E44CB9D920A840192B51E5E16C50F1C254EB6E5CA5061167BC7F760F95410",
+    "zoom/zoom-expired.png": "EEE0E7E897DB82B8B12ACE0325B939188E67D4380C4C5738C032E28A9FE40FFA",
+    "card/opened-card.png": "1114EE29FA6F7BB543A7F4073BC14C3D6A84265450DACAE557E7FB1E092A1E7A",
+    "card/fresh-card.png": "A32EB5AA81A8BA5714D457853E5637BD4293FFFC0B4E869649820E270F54D7C9",
+    "adj/output/drag.docx": "58BC26439616D83C6770EC29628587AC1EA289727640B386052CFD256E81CB94",
+    "adj/output/range-pdf.pdf": "80937645A856ED639E60506FF7F0DDF24B208BAE06C2CC50E2CB4C96AA4FF05C"
+  }
+}

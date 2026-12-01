@@ -112,6 +112,26 @@ type SkillDraftRecord struct {
 	ValidationErrors []string          `json:"validationErrors,omitempty"`
 }
 
+// BrowserReadRecord captures metadata for one browser observation or safe UI interaction call.
+// Privacy/storage invariant: zero image binary or base64 data is persisted to session JSON.
+type BrowserReadRecord struct {
+	ToolName    string `json:"toolName"`
+	Mode        string `json:"mode"`
+	Action      string `json:"action,omitempty"`
+	URL         string `json:"url"`
+	Viewport    string `json:"viewport,omitempty"`
+	StatusCode  int    `json:"statusCode,omitempty"`
+	ConsoleErrs int    `json:"consoleErrs,omitempty"`
+	NetworkErrs int    `json:"networkErrs,omitempty"`
+	BytesRead   int    `json:"bytesRead"`
+	Width       int    `json:"width,omitempty"`
+	Height      int    `json:"height,omitempty"`
+	CaptureID   string `json:"captureId,omitempty"`
+	MimeType    string `json:"mimeType,omitempty"`
+	DurationMs  int64  `json:"durationMs"`
+	ErrorCode   string `json:"errorCode,omitempty"`
+}
+
 // ChatMessage represents a single user or advisor message in a session.
 type ChatMessage struct {
 	MessageID         string                `json:"messageId"`
@@ -130,6 +150,7 @@ type ChatMessage struct {
 	SearchReads       []SearchReadRecord    `json:"searchReads,omitempty"`
 	SkillReads        []SkillReadRecord     `json:"skillReads,omitempty"`
 	SkillDrafts       []SkillDraftRecord    `json:"skillDrafts,omitempty"`
+	BrowserReads      []BrowserReadRecord   `json:"browserReads,omitempty"`
 	HandoffActions    []HandoffActionRecord `json:"handoffActions,omitempty"`
 	Usage             *TokenUsage           `json:"usage,omitempty"`
 	CreatedAt         string                `json:"createdAt"`
@@ -175,13 +196,21 @@ type SessionSummary struct {
 
 // SessionStore persists chat sessions under %LOCALAPPDATA%\CodeMentor\sessions\<workspaceHash>\.
 type SessionStore struct {
-	paths Paths
-	mu    sync.Mutex
+	paths         Paths
+	mu            sync.Mutex
+	textSanitizer func(string) string
 }
 
 // NewSessionStore constructs a SessionStore bound to paths.
 func NewSessionStore(paths Paths) *SessionStore {
 	return &SessionStore{paths: paths}
+}
+
+// SetTextSanitizer configures a secret-redaction filter applied defensively before persisting session records.
+func (s *SessionStore) SetTextSanitizer(fn func(string) string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.textSanitizer = fn
 }
 
 // List returns summaries of saved sessions for workspaceHash sorted newest-first.
@@ -265,7 +294,24 @@ func (s *SessionStore) Save(sess ChatSession) error {
 	}
 
 	s.mu.Lock()
+	sanitizer := s.textSanitizer
 	defer s.mu.Unlock()
+
+	if sanitizer != nil && len(sess.Messages) > 0 {
+		cleanMsgs := make([]ChatMessage, len(sess.Messages))
+		copy(cleanMsgs, sess.Messages)
+		for i := range cleanMsgs {
+			if len(cleanMsgs[i].BrowserReads) > 0 {
+				readsCopy := make([]BrowserReadRecord, len(cleanMsgs[i].BrowserReads))
+				copy(readsCopy, cleanMsgs[i].BrowserReads)
+				for j := range readsCopy {
+					readsCopy[j].URL = sanitizer(readsCopy[j].URL)
+				}
+				cleanMsgs[i].BrowserReads = readsCopy
+			}
+		}
+		sess.Messages = cleanMsgs
+	}
 
 	data, err := json.MarshalIndent(sess, "", "  ")
 	if err != nil {

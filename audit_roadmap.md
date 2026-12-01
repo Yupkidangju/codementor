@@ -1,6 +1,6 @@
 # CodeMentor Audit & Phase Gate Roadmap (`audit_roadmap.md`)
 
-**문서 버전:** `0.7.0`  
+**문서 버전:** `0.8.0`  
 **기준 표준:** [AI_AUDIT_DOC_STANDARD.md](AI_AUDIT_DOC_STANDARD.md), [AI_IMPLEMENTATION_DOC_STANDARD.md](AI_IMPLEMENTATION_DOC_STANDARD.md)
 
 ---
@@ -9,7 +9,7 @@
 
 ### 1.1 일관성 감사 (Consistency Audit)
 모든 Phase 게이트 통과 시 아래 4항목을 교차 검증한다.
-1. `spec.md` §11의 **9개 Wails 서비스**·`15`개 이벤트명(`79`개 공개 서비스 메서드 포함)이 `internal/app/` 및 `frontend/src/lib/bridge.ts`·`frontend/bindings/`와 1:1 일치하는가?
+1. `spec.md` §11의 **10개 Wails 서비스**·`17`개 이벤트명(`85`개 공개 서비스 메서드 포함)이 `internal/app/` 및 `frontend/src/lib/bridge.ts`·`frontend/bindings/`와 1:1 일치하는가?
 2. `designs.md` §4의 CSS 토큰 hex 값과 창 크기(`420×680`, 최소 `360×540`)가 `frontend/src/styles/tokens.css` 및 `main.go`와 일치하는가?
 3. `spec.md` §13의 토큰 추정 및 컨텍스트 예산 수식이 Go(`token_estimator.go`)와 TS(`tokens.ts`)에서 동일한 결과를 산출하는가?
 4. 코드에 하드코딩된 모델 목록이나 모델명 기반 스펙 추측 테이블이 0건인가?
@@ -22,6 +22,7 @@
 - `SEC-SEARCH`: `web_search` 쿼리 사전 마스킹(`secret.Sanitize`) + `400`자 상한, `web_extract` `https://` 강제·사설/메타데이터 IP(IPv4-mapped IPv6 포함) 차단·5회 초과 리다이렉트 `ERR_SEARCH_SSRF` 거부, `[UNTRUSTED WEB RESULT]` 인젝션 격리 검증.
 - `SEC-SKILLS`: `%LOCALAPPDATA%\CodeMentor\skills\` `os.OpenRoot`+리파스 차단 격리, 프로젝트 내부 `.agents/skills` 자동 로드 금지, `scripts/` 실행 원천 차단, 64 KiB `io.LimitReader`/`os.SameFile` bounded 읽기, AI 초안 디스크 무작성 게이트(`SaveSkillDraft` `O_EXCL`) 검증.
 - `SEC-GITREMOTE`: 호스트 바인딩 `AskPassServer` 프롬프트 대상 URL 검증(`403` 차단)·모드 분리, `GIT_CONFIG_GLOBAL` 격리·`http.followRedirects=false`·`protocol.allow=never`(+`https`/`ssh` 허용)·`filter.lfs.required=false`, `BatchMode=no` 패스프레이즈 전용 제한(`XPF-F003`), `ParseRepoURL` SSH 사용자명/퍼센트 인코딩 차단, `ConfirmSSHHostKey`/`ScanSSHHostKey` 호스트·포트·`--`·토큰 검증, `SyncRepo` 용량 초과 캐시 폐기 및 `SwitchRemoteBranch` 무폴백 전파(`XPF-F004`), `customGitPath`/`sshKeyPath` UNC/리파스/파일명 검증.
+- `SEC-BROWSER`: `ValidateBrowserExecutablePath`/`ResolveBrowserExecutable`(UNC·심볼릭 링크·NTFS 정션 차단, `msedge.exe`/`chrome.exe` 한정, PDF 내보내기 공용), Headless 격리 프로필(`browser_tmp/`) + Windows Job Object + 유휴 종료 + 재시작 `OFF`, Go IP-pinned 강제 프록시(`--proxy-bypass-list=<-loopback>`) + CDP `Fetch.enable` 2중 게이트(Mode A/B 상호 배타, 타 로컬 포트·사설 IP·DNS Rebinding 차단, `POST`/`PUT`/`PATCH`/`DELETE`·다운로드·다이얼로그 차단, 6단계 `click_safe`, `allowArbitraryPublicHttps=false` 출처 검증, `[UNTRUSTED BROWSER SNAPSHOT]` 래핑, `BrowserService` LLM 미노출, 세션 JSON 내 이미지 `0B` 및 워크스페이스 전환·종료 시 즉시 파기).
 
 ### 1.3 아키텍처 감사 (Architecture Audit)
 - `internal/workspace`가 `internal/handoff`나 `internal/llm`을 역참조하지 않는 단방향 의존성 유지 여부.
@@ -155,6 +156,13 @@
   3. `ExportPDF`: `<script>`/`on*`/`javascript:` 제거, CSP 메타 주입, `tmp_export/` 즉시 정리, 미탐지 시 `FallbackPrintRequired: true` 및 Edge/Chrome 헤드리스 실제 PDF 생성 검증.
   4. `AdvisorToolDefsWithOptions`에 `ExportService` 관련 도구 0건, Pure-Go PDF 추출(Chrome/Word/한컴 한국어 PDF + `ERR_PDF_SCANNED_NO_TEXT` + Zlib 폭탄 거부), 전체 Go/`-race`/Frontend/`.\build.ps1`/WebView2 게이트 통과.
 
+### v0.8.0 (Phase 1 `v0.7.1` → Phase 2 `v0.7.2` → Phase 3 `v0.8.0`): Agent Browser (Headless Edge/Chrome CDP 라이브 웹 · 로컬 프리뷰 멀티모달 그라운딩)
+- **목표**: 외부 Chromium 번들링 없이 시스템 Edge/Chrome(`--headless=new`)을 2중 `RISK-12` 격리 하에 연동하고, Advisor 5종 도구·Mode A 출처 검증·3사 Vision `ToolResult.Parts`·UI 전용 `BrowserService` 및 `420×680` 컴팩트 UI를 완성한다.
+- **검증 포인트 (Exit Gate)**:
+  1. `internal/browser` & `internal/export`: `customBrowserPath` UNC/리파스/파일명 거부 및 유효 Edge/Chrome 공용, Mode A vs Mode B 2중(Go IP-pinned 프록시 + CDP `Fetch.enable`) SSRF·타 포트·DNS Rebinding·`POST`/다운로드 차단, 6단계 `click_safe`, `browser_tmp/` 즉시 정리.
+  2. `internal/advisor` & `internal/llm/providers`: Mode A 사용자·금턴 검색 출처 외 오리진 `ERR_BROWSER_ORIGIN_NOT_GROUNDED` 차단, Layer 1~3 Prefix 바이트 불변, 6회/2캡처 상한, `[UNTRUSTED BROWSER SNAPSHOT]` 격리, Anthropic/Gemini/OpenAI-compat 멀티모달 `ToolResult.Parts` 직렬화 및 비-Vision `0B` 차단.
+  3. `internal/app` & `frontend`: `BrowserService` LLM 미노출, 재시작 `OFF` 복귀, 워크스페이스 전환·닫기 자동 연결 해제, 세션 JSON 이미지 바이너리 `0B`, `SendMessage`+`SetMode`/`Disconnect` `-race` 통과, `svelte-check`/`npm test`(`test-browser-ui.mjs` 포함)/`vite build`/`.\build.ps1 -Clean` 통과.
+
 ---
 
 ## 3. 체크포인트 판정 정책 (Checkpoint Policy)
@@ -178,5 +186,9 @@
 | `RISK-08` | v0.6.0 | 완화됨 | `MaxRepoSizeMiB` (`100~2048 MiB`, 기본 `500 MiB`) 상한 초과 시 캐시 즉시 폐기 및 캐시 정리 UI 제공 |
 | `RISK-09` | v0.7.0 | 완화됨 | 한국어 PDF 스파이크(Chrome/Word/한컴 100%) 통과 + 스캔/암호화 PDF `ERR_PDF_SCANNED_NO_TEXT`/`ERR_PDF_ENCRYPTED` 안내 및 네이티브 PDF 모델 자동 우선 유지 |
 | `RISK-10` | v0.7.0 | 완화됨 | 2x PNG/JPG 단일 이미지 캡처 시 `16,384 px` 높이 상한 사전 검사 및 장문 `PDF`/`DOCX` 전환 안내 |
+| `RISK-12` | v0.8.0 | 완화됨 | Go IP-pinned 강제 프록시(`--proxy-bypass-list=<-loopback>`) + CDP `Fetch.enable` 2중 게이트 + 상호 배타 단일 모드 강제 |
+| `RISK-13` | v0.8.0 | 완화됨 | `15s` 페이지 타임아웃, `idleTimeoutMinutes`(`3..30분`), Windows Job Object 자동 정리, 고아 `browser_tmp/*` 스윕, 뷰포트 3프리셋(`1280×800`/`768×1024`/`390×844` · 축별 `<= 1280×1024 px` · 총 픽셀 `<= 1,024,000 px` · `<= 2 MiB`) |
+| `RISK-14` | v0.8.0 | 수용(Design Choice) | Headless 격리 프로필 전용으로 개인 쿠키 미접근 원칙 준수; 공개 웹·로컬 프리뷰 집중 안내 |
+| `RISK-15` | v0.8.0 | 완화됨 | `[UNTRUSTED BROWSER SNAPSHOT]` 래핑, `SEC-F001` 격리, `secret.Sanitize`, Mode A 기본 출처 제한 |
 | `RISK-11` | v0.7.0 | 완화됨 | Edge/Chrome 미설치 Windows 환경에서도 `FallbackPrintRequired`로 `#codementor-print-stage` + `window.print()` 제공 |
 | `RISK-12` | v0.8.0+ | 설계 고정 | 차기 Agent Browser 도입 시 외부 웹 SSRF 엄격 차단 vs 사용자 명시 루프백 오리진 2-모드 격리 선행 고정 |

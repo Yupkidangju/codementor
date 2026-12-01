@@ -1,5 +1,6 @@
 import { Events } from '@wailsio/runtime';
 import {
+  BrowserService,
   ChatService,
   ConfigSecretService,
   ExportService,
@@ -11,6 +12,8 @@ import {
   WorkspaceService,
 } from '../../bindings/codementor/internal/app/index.js';
 import type {
+  BrowserReadEvent,
+  BrowserStatusEvent,
   ChatDeltaEvent,
   ChatDoneEvent,
   ChatErrorEvent,
@@ -28,6 +31,8 @@ import type {
   WorkspaceUpdatedEvent,
 } from '../../bindings/codementor/internal/app/index.js';
 import {
+  CodementorBrowserStatus,
+  CodementorChatBrowserRead,
   CodementorChatDelta,
   CodementorChatDone,
   CodementorChatError,
@@ -48,6 +53,7 @@ import {
 export type DrawerID = 'none' | 'files' | 'handoff' | 'sessions' | 'settings';
 
 export const bridge = {
+  browser: BrowserService,
   chat: ChatService,
   config: ConfigSecretService,
   export: ExportService,
@@ -67,6 +73,8 @@ export interface EventHandlers {
   onSearchRead?: (ev: SearchReadEvent) => void;
   onSkillRead?: (ev: SkillReadEvent) => void;
   onSkillDraft?: (ev: SkillDraftEvent) => void;
+  onBrowserRead?: (ev: BrowserReadEvent) => void;
+  onBrowserStatus?: (ev: BrowserStatusEvent) => void;
   onHandoffAction?: (ev: HandoffActionEvent) => void;
   onChatDone?: (ev: ChatDoneEvent) => void;
   onChatError?: (ev: ChatErrorEvent) => void;
@@ -103,6 +111,12 @@ export function subscribeEvents(handlers: EventHandlers): () => void {
   }
   if (handlers.onSkillDraft) {
     unsubs.push(Events.On(CodementorChatSkillDraft, (ev) => handlers.onSkillDraft?.(ev.data as SkillDraftEvent)));
+  }
+  if (handlers.onBrowserRead) {
+    unsubs.push(Events.On(CodementorChatBrowserRead, (ev) => handlers.onBrowserRead?.(ev.data as BrowserReadEvent)));
+  }
+  if (handlers.onBrowserStatus) {
+    unsubs.push(Events.On(CodementorBrowserStatus, (ev) => handlers.onBrowserStatus?.(ev.data as BrowserStatusEvent)));
   }
   if (handlers.onHandoffAction) {
     unsubs.push(

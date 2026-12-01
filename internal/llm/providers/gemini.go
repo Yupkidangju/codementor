@@ -174,6 +174,7 @@ func buildGeminiPayload(req llm.ChatRequest) ([]byte, error) {
 
 		case "tool":
 			var parts []gemPart
+			var extraParts []gemPart
 			for i < len(req.Messages) && req.Messages[i].Role == "tool" {
 				tr := req.Messages[i].ToolResult
 				if tr != nil {
@@ -186,10 +187,28 @@ func buildGeminiPayload(req llm.ChatRequest) ([]byte, error) {
 							},
 						},
 					})
+					for _, pt := range tr.Parts {
+						switch pt.Kind {
+						case llm.PartText:
+							if pt.Text != "" {
+								extraParts = append(extraParts, gemPart{Text: pt.Text})
+							}
+						case llm.PartInlineBinary:
+							if len(pt.Data) > 0 {
+								extraParts = append(extraParts, gemPart{
+									InlineData: &gemInlineData{
+										MimeType: pt.MimeType,
+										Data:     base64.StdEncoding.EncodeToString(pt.Data),
+									},
+								})
+							}
+						}
+					}
 				}
 				i++
 			}
 			i--
+			parts = append(parts, extraParts...)
 			if len(parts) > 0 {
 				contents = append(contents, gemContent{Role: "user", Parts: parts})
 			}

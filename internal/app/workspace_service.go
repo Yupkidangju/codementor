@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"codementor/internal/browser"
 	"codementor/internal/llm/multimodal"
 	"codementor/internal/session"
 	"codementor/internal/workspace"
@@ -196,6 +197,9 @@ func (s *WorkspaceService) CloseWorkspace() error {
 	}
 	defer endTrans()
 	s.rt.setWorkspace(nil)
+	if s.rt.BrowserManager != nil && s.rt.BrowserManager.Status().Mode != browser.ModeOff {
+		s.rt.BrowserManager.Disconnect()
+	}
 	_, err = s.rt.ConfigStore.SetLastWorkspace("")
 	return err
 }

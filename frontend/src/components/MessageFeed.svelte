@@ -46,8 +46,11 @@
     onApproveSkillDraft?: (draft: SkillDraft) => Promise<void>;
     onOpenHandoffDoc: (docId: string) => void;
     onZoomVisual?: (payload: VisualZoomPayload) => void;
+    onSaveBrowserImage?: (dataUri: string, mimeType: string, suggestedName: string, captureId?: string) => void;
     onExportContent?: (format: ExportFormat, source: ParentNode, title: string) => void;
     onExportBlock?: (payload: BlockExportPayload) => void;
+    browserCaptureEpoch?: number;
+    browserCaptureRefreshTick?: number;
   }
 
   let {
@@ -83,8 +86,11 @@
     onApproveSkillDraft,
     onOpenHandoffDoc,
     onZoomVisual,
+    onSaveBrowserImage,
     onExportContent,
     onExportBlock,
+    browserCaptureEpoch = 0,
+    browserCaptureRefreshTick = 0,
   }: Props = $props();
 
   let feedEl: HTMLElement | undefined = $state();
@@ -119,6 +125,7 @@
     void streamingMessage?.toolReads?.length;
     void streamingMessage?.searchReads?.length;
     void streamingMessage?.skillReads?.length;
+    void streamingMessage?.browserReads?.length;
     void streamingMessage?.handoffActions?.length;
     void Object.keys(skillDraftsByMsg).length;
     if (!userScrolledUp && feedEl) {
@@ -266,6 +273,8 @@
       {#each messages as m (m.messageId)}
         <MessageItem
           message={m}
+          captureEpoch={browserCaptureEpoch}
+          captureRefreshTick={browserCaptureRefreshTick}
           {hasWorkspace}
           {hasActiveModel}
           {searchCaps}
@@ -279,6 +288,7 @@
           {onApproveSkillDraft}
           {onOpenHandoffDoc}
           {onZoomVisual}
+          {onSaveBrowserImage}
           {onExportContent}
           {onExportBlock}
         />
@@ -287,6 +297,8 @@
       {#if streamingMessage}
         <MessageItem
           message={streamingMessage}
+          captureEpoch={browserCaptureEpoch}
+          captureRefreshTick={browserCaptureRefreshTick}
           isStreaming={streamingMessage.status !== 'error' && isBusy}
           {hasWorkspace}
           {hasActiveModel}
@@ -301,6 +313,7 @@
           {onApproveSkillDraft}
           {onOpenHandoffDoc}
           {onZoomVisual}
+          {onSaveBrowserImage}
           {onExportContent}
           {onExportBlock}
         />

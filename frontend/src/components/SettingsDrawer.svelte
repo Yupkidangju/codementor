@@ -21,6 +21,7 @@
     HostDiagStatus,
     TestResult as GitTestResult,
   } from '../../bindings/codementor/internal/gitremote/models.js';
+  import type { Status as BrowserStatus } from '../../bindings/codementor/internal/browser/models.js';
   import type { LegacyRemoteHistoryCandidate } from '../../bindings/codementor/internal/app/models.js';
   import type { SecretStatus, SlotStatus } from '../../bindings/codementor/internal/secret/models.js';
   import type { SkillDraft, SkillMeta } from '../../bindings/codementor/internal/skills/models.js';
@@ -32,7 +33,7 @@
   } from '../lib/bridge.js';
   import { REASONING_LEVEL_OPTIONS, formatBytes, formatTokenCount } from '../lib/tokens.js';
 
-  export type SettingsTab = 'model' | 'search' | 'skills' | 'git' | 'general';
+  export type SettingsTab = 'model' | 'search' | 'skills' | 'git' | 'browser' | 'general';
 
   interface Props {
     open: boolean;
@@ -46,10 +47,12 @@
     skills: SkillMeta[];
     skillsCatalogBytes?: number;
     skillsExceedsRecommended?: boolean;
+    browserStatus?: BrowserStatus | null;
     vaultCorruptError: string;
     contentScalePct?: number;
     onChangeContentScale?: (pct: number) => void;
     onConfigUpdated: (cfg: AppConfig) => void;
+    onBrowserStatusUpdated?: (status: BrowserStatus) => void;
     onPromptProfilesUpdated: (profiles: PromptProfile[]) => void;
     onCacheUpdated: (cache: ModelCache) => void;
     onStatusesUpdated: (statuses: SecretStatus[]) => void;
@@ -74,10 +77,12 @@
     skills,
     skillsCatalogBytes = 0,
     skillsExceedsRecommended = false,
+    browserStatus = null,
     vaultCorruptError,
     contentScalePct = 100,
     onChangeContentScale,
     onConfigUpdated,
+    onBrowserStatusUpdated,
     onPromptProfilesUpdated,
     onCacheUpdated,
     onStatusesUpdated,
@@ -157,6 +162,13 @@
   let gitTestURLs = $state<Record<string, string>>({});
   let gitTestResults = $state<Record<string, GitTestResult>>({});
   let gitTestSSHPrompts = $state<Record<string, SSHHostKeyPrompt>>({});
+
+  // Browser config state
+  let browserCustomPath = $state('');
+  let browserDefaultViewport = $state('desktop');
+  let browserIdleTimeout = $state(10);
+  let browserAllowArbitraryHttps = $state(false);
+  let browserDiagLoading = $state(false);
 
   $effect(() => {
     onBusyChange?.(busy);
@@ -240,12 +252,18 @@
         gitPatInputs = {};
         gitPassInputs = {};
         gitTestSSHPrompts = {};
+        browserCustomPath = config.browser?.customBrowserPath ?? '';
+        browserDefaultViewport = config.browser?.defaultViewport || 'desktop';
+        browserIdleTimeout = config.browser?.idleTimeoutMinutes || 10;
+        browserAllowArbitraryHttps = config.browser?.allowArbitraryPublicHttps ?? false;
         activeTab = initialTab || 'model';
         confirmDeleteSkill = '';
         errMsg = '';
         infoMsg = '';
         if (activeTab === 'git') {
           void refreshGitDiagAndCache();
+        } else if (activeTab === 'browser') {
+          void refreshBrowserStatus();
         }
       });
     } else if (!open && wasOpen) {
@@ -1018,6 +1036,49 @@
       busy = false;
     }
   }
+
+  async function refreshBrowserStatus() {
+    if (browserDiagLoading) return;
+    browserDiagLoading = true;
+    try {
+      const st = await bridge.browser.GetStatus();
+      onBrowserStatusUpdated?.(st);
+    } catch (err) {
+      errMsg = extractErrorMessage(err);
+    } finally {
+      browserDiagLoading = false;
+    }
+  }
+
+  async function saveBrowserSettings() {
+    if (busy) return;
+    busy = true;
+    errMsg = '';
+    infoMsg = '';
+    try {
+      const saved = await bridge.browser.SaveBrowserConfig({
+        customBrowserPath: browserCustomPath.trim(),
+        defaultViewport: browserDefaultViewport || 'desktop',
+        idleTimeoutMinutes: Math.min(30, Math.max(3, Number(browserIdleTimeout) || 10)),
+        allowArbitraryPublicHttps: browserAllowArbitraryHttps,
+      });
+      browserCustomPath = saved.customBrowserPath ?? '';
+      browserDefaultViewport = saved.defaultViewport || 'desktop';
+      browserIdleTimeout = saved.idleTimeoutMinutes || 10;
+      browserAllowArbitraryHttps = saved.allowArbitraryPublicHttps ?? false;
+      const [updatedCfg, st] = await Promise.all([
+        bridge.config.GetConfig(),
+        bridge.browser.GetStatus(),
+      ]);
+      onConfigUpdated(updatedCfg);
+      onBrowserStatusUpdated?.(st);
+      infoMsg = '브라우저 설정을 저장했습니다 (PDF 내보내기 실행기 경로와 공용).';
+    } catch (err) {
+      errMsg = extractErrorMessage(err);
+    } finally {
+      busy = false;
+    }
+  }
 </script>
 
 {#if open}
@@ -1105,6 +1166,21 @@
         }}
       >
         Git
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={activeTab === 'browser'}
+        class="settings-tab"
+        class:active={activeTab === 'browser'}
+        onclick={() => {
+          activeTab = 'browser';
+          errMsg = '';
+          infoMsg = '';
+          void refreshBrowserStatus();
+        }}
+      >
+        브라우저
       </button>
       <button
         type="button"
@@ -2012,6 +2088,104 @@
           </div>
         </section>
       {/if}
+      {:else if activeTab === 'browser'}
+      <section class="sec-card">
+        <div class="card-head">
+          <span>시스템 Edge/Chrome 진단</span>
+          <button
+            type="button"
+            class="sm-btn"
+            disabled={browserDiagLoading || busy}
+            onclick={refreshBrowserStatus}
+          >
+            {browserDiagLoading ? '확인 중...' : '다시 확인'}
+          </button>
+        </div>
+        <div class="diag-list mono">
+          <div class="diag-row">
+            <span>브라우저</span>
+            <span class="diag-pill" class:ok={browserStatus?.diagnostics?.available} class:warn={!browserStatus?.diagnostics?.available}>
+              {browserStatus?.diagnostics?.available
+                ? `${browserStatus.diagnostics.browserName || 'Edge/Chrome'} 사용 가능`
+                : '미탐지'}
+            </span>
+          </div>
+          {#if browserStatus?.diagnostics?.executablePath}
+            <div class="diag-row">
+              <span>경로</span>
+              <span class="diag-path" title={browserStatus.diagnostics.executablePath}>
+                {browserStatus.diagnostics.executablePath}
+              </span>
+            </div>
+          {/if}
+          {#if browserStatus?.diagnostics?.error}
+            <div class="search-err mono">{browserStatus.diagnostics.error}</div>
+          {/if}
+        </div>
+      </section>
+
+      <section class="sec-card">
+        <div class="card-head">
+          <span>실행기 · 기본 뷰포트 · 유휴 종료</span>
+        </div>
+        <label class="field">
+          <span class="field-lbl">사용자 지정 브라우저 실행기 경로 (선택)</span>
+          <input
+            type="text"
+            class="mono"
+            placeholder="비워 두면 시스템 Edge/Chrome 자동 탐색"
+            bind:value={browserCustomPath}
+          />
+          <span class="small-note">
+            <code>msedge.exe</code> 또는 <code>chrome.exe</code> 로컬 실행 파일만 허용(UNC·심볼릭 링크·정션 차단). PDF 내보내기와 공용으로 사용됩니다.
+          </span>
+        </label>
+
+        <div class="two-col">
+          <label class="field">
+            <span class="field-lbl">기본 뷰포트 프리셋 (최대 1,024,000 px)</span>
+            <select bind:value={browserDefaultViewport}>
+              <option value="desktop">Desktop (1280×800)</option>
+              <option value="tablet">Tablet (768×1024)</option>
+              <option value="mobile">Mobile (390×844)</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="field-lbl">유휴 자동 종료 (3~30분)</span>
+            <input type="number" min="3" max="30" bind:value={browserIdleTimeout} />
+          </label>
+        </div>
+
+        <label class="chk-row">
+          <input type="checkbox" bind:checked={browserAllowArbitraryHttps} />
+          <span>Mode A(외부 웹)에서 임의 공인 HTTPS URL 자율 탐색 허용</span>
+        </label>
+        {#if browserAllowArbitraryHttps}
+          <div class="err-box">
+            <div class="box-title">주의: Mode A 출처 제한 완화됨</div>
+            <p class="small-note">
+              사용자 입력·검색 결과에 없는 공인 HTTPS URL도 <code>browser_open</code>으로 열 수 있습니다(단, 사설 IP·루프백·메타데이터·HTTP 차단 및 SSRF/DNS Rebinding 방어는 계속 유지됩니다).
+            </p>
+          </div>
+        {:else}
+          <p class="small-note">
+            기본값(권장): Mode A는 사용자 입력 또는 같은 턴 웹 검색 결과에 등장한 <code>https://</code> 오리진만 열 수 있습니다.
+          </p>
+        {/if}
+
+        <button type="button" class="sm-btn primary full-w" disabled={busy} onclick={saveBrowserSettings}>
+          브라우저 설정 저장
+        </button>
+      </section>
+
+      <section class="sec-card">
+        <div class="card-head">
+          <span>Headless 격리 · 프라이버시 경계</span>
+        </div>
+        <p class="small-note">
+          <code>--headless=new</code> 전용 임시 프로필(<code>browser_tmp/</code>)만 사용하며 개인 브라우저 쿠키·인증 세션에 접근하지 않습니다(RISK-14). 앱 재시작 및 워크스페이스 전환 시 항상 <strong>OFF</strong>로 복귀하며 스크린샷 바이너리는 세션 JSON에 저장하지 않습니다.
+        </p>
+      </section>
       {:else}
       <section class="sec-card">
         <div class="card-head">
@@ -2157,7 +2331,7 @@
 
   .settings-tabs {
     display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
+    grid-template-columns: repeat(6, minmax(0, 1fr));
     border-bottom: 1px solid var(--border-hairline);
     background: var(--bg-canvas);
     flex-shrink: 0;
@@ -2170,11 +2344,19 @@
     border-right: 1px solid var(--border-hairline);
     border-radius: 0;
     background: transparent;
-    font-size: 11px;
+    font-size: 10.5px;
     color: var(--ink-secondary);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+
+  .diag-path {
+    color: var(--ink-secondary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 220px;
   }
 
   .settings-tab:last-child {

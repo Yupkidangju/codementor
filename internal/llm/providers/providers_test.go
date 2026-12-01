@@ -304,7 +304,140 @@ func TestSSEStreamErrorEventsAndUnexpectedEOF(t *testing.T) {
 		ModelID:  "oai-test",
 		Messages: []llm.Message{{Role: "user", Parts: []llm.ContentPart{{Kind: llm.PartText, Text: "hi"}}}},
 	}, llm.StreamCallbacks{})
-	if !errors.Is(err, llm.ErrUnexpectedStreamEOF) || resp.Text != "oai_part " {
+	if err == nil || !errors.Is(err, llm.ErrUnexpectedStreamEOF) || resp.Text != "oai_part " {
 		t.Fatalf("expected ErrUnexpectedStreamEOF for openai, got resp=%+v err=%v", resp, err)
+	}
+}
+
+func TestMultimodalToolResultSerializationAllProviders(t *testing.T) {
+	pngStub := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+	multiMsgs := []llm.Message{
+		{Role: "user", Parts: []llm.ContentPart{{Kind: llm.PartText, Text: "Inspect page"}}},
+		{
+			Role: "assistant",
+			ToolCalls: []llm.ToolCall{
+				{ID: "call_1", Name: "list_dir", ArgsJSON: "{}"},
+				{ID: "call_2", Name: "browser_screenshot", ArgsJSON: "{}"},
+			},
+		},
+		{
+			Role: "tool",
+			ToolResult: &llm.ToolResult{
+				CallID:  "call_1",
+				Name:    "list_dir",
+				Content: "main.go",
+			},
+		},
+		{
+			Role: "tool",
+			ToolResult: &llm.ToolResult{
+				CallID:  "call_2",
+				Name:    "browser_screenshot",
+				Content: "Captured viewport desktop (1280x800)",
+				Parts: []llm.ContentPart{
+					{Kind: llm.PartInlineBinary, MimeType: "image/png", Data: pngStub},
+				},
+			},
+		},
+	}
+
+	// 1. Anthropic: text-only call_1 keeps string content; multimodal call_2 uses [text, image] block array.
+	antRaw, err := buildAnthropicPayload(llm.ChatRequest{
+		ModelID:  "claude-test",
+		Messages: multiMsgs,
+	})
+	if err != nil {
+		t.Fatalf("buildAnthropicPayload: %v", err)
+	}
+	var antParsed struct {
+		Messages []struct {
+			Role    string           `json:"role"`
+			Content []map[string]any `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(antRaw, &antParsed); err != nil {
+		t.Fatal(err)
+	}
+	toolTurn := antParsed.Messages[len(antParsed.Messages)-1]
+	if toolTurn.Role != "user" || len(toolTurn.Content) != 2 {
+		t.Fatalf("unexpected Anthropic tool_result turn: %+v", toolTurn)
+	}
+	if s, ok := toolTurn.Content[0]["content"].(string); !ok || s != "main.go" {
+		t.Fatalf("expected string content preserved for non-image tool_result, got %#v", toolTurn.Content[0]["content"])
+	}
+	blocks, ok := toolTurn.Content[1]["content"].([]any)
+	if !ok || len(blocks) != 2 {
+		t.Fatalf("expected 2 content blocks for multimodal tool_result, got %#v", toolTurn.Content[1]["content"])
+	}
+	if b1, _ := blocks[1].(map[string]any); b1["type"] != "image" {
+		t.Fatalf("expected second block type=image, got %#v", blocks[1])
+	}
+
+	// 2. Gemini: all functionResponse parts appear before sibling inlineData in same user turn.
+	gemRaw, err := buildGeminiPayload(llm.ChatRequest{
+		ModelID:  "gemini-2.5-flash",
+		Messages: multiMsgs,
+	})
+	if err != nil {
+		t.Fatalf("buildGeminiPayload: %v", err)
+	}
+	var gemParsed struct {
+		Contents []struct {
+			Role  string           `json:"role"`
+			Parts []map[string]any `json:"parts"`
+		} `json:"contents"`
+	}
+	if err := json.Unmarshal(gemRaw, &gemParsed); err != nil {
+		t.Fatal(err)
+	}
+	gemTurn := gemParsed.Contents[len(gemParsed.Contents)-1]
+	if gemTurn.Role != "user" || len(gemTurn.Parts) != 3 {
+		t.Fatalf("expected 3 parts (2 functionResponse + 1 sibling inlineData), got %+v", gemTurn)
+	}
+	if _, ok := gemTurn.Parts[0]["functionResponse"]; !ok {
+		t.Fatalf("expected part 0 to be functionResponse, got %#v", gemTurn.Parts[0])
+	}
+	if _, ok := gemTurn.Parts[1]["functionResponse"]; !ok {
+		t.Fatalf("expected part 1 to be functionResponse, got %#v", gemTurn.Parts[1])
+	}
+	if inl, ok := gemTurn.Parts[2]["inlineData"].(map[string]any); !ok || inl["mimeType"] != "image/png" {
+		t.Fatalf("expected part 2 to be image/png inlineData, got %#v", gemTurn.Parts[2])
+	}
+
+	// 3. OpenAI-compat: consecutive role:tool string messages grouped BEFORE single synthetic role:user image_url message.
+	oaiRaw, err := buildOpenAIPayload(llm.ChatRequest{
+		ModelID:  "gpt-4.1-mini",
+		Messages: multiMsgs,
+	})
+	if err != nil {
+		t.Fatalf("buildOpenAIPayload: %v", err)
+	}
+	var oaiParsed struct {
+		Messages []struct {
+			Role       string `json:"role"`
+			ToolCallID string `json:"tool_call_id"`
+			Content    any    `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(oaiRaw, &oaiParsed); err != nil {
+		t.Fatal(err)
+	}
+	n := len(oaiParsed.Messages)
+	if n < 5 {
+		t.Fatalf("expected >=5 messages including 2 tool + 1 synthetic user, got %d", n)
+	}
+	mTool1, mTool2, mSynthUser := oaiParsed.Messages[n-3], oaiParsed.Messages[n-2], oaiParsed.Messages[n-1]
+	if mTool1.Role != "tool" || mTool1.ToolCallID != "call_1" || mTool2.Role != "tool" || mTool2.ToolCallID != "call_2" {
+		t.Fatalf("expected grouped tool messages immediately after assistant tool_calls, got %+v, %+v", mTool1, mTool2)
+	}
+	if _, ok := mTool2.Content.(string); !ok {
+		t.Fatalf("expected string content on OpenAI role=tool message, got %T", mTool2.Content)
+	}
+	synthArr, ok := mSynthUser.Content.([]any)
+	if mSynthUser.Role != "user" || !ok || len(synthArr) != 2 {
+		t.Fatalf("expected synthetic role=user message with 2 blocks after grouped tools, got %+v", mSynthUser)
+	}
+	if !strings.Contains(fmt.Sprintf("%v", synthArr[0]), "UNTRUSTED BROWSER SCREENSHOT") || !strings.Contains(fmt.Sprintf("%v", synthArr[0]), "call_2") {
+		t.Fatalf("expected untrusted framing banner referencing call_2, got %#v", synthArr[0])
 	}
 }

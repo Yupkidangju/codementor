@@ -8,9 +8,15 @@
     type PromptProfile,
     type TokenUsage,
   } from '../../bindings/codementor/internal/session/models.js';
+  import {
+    BrowserMode,
+    type LocalProbeResult,
+    type Status as BrowserStatus,
+  } from '../../bindings/codementor/internal/browser/models.js';
   import type { SearchCapabilities } from '../../bindings/codementor/internal/search/models.js';
   import type { SecretStatus, SlotStatus } from '../../bindings/codementor/internal/secret/models.js';
   import type { SkillMeta } from '../../bindings/codementor/internal/skills/models.js';
+  import { formatBrowserChipLabel } from '../lib/browserUi.js';
   import {
     REASONING_LEVEL_OPTIONS,
     calcCacheHitRatePct,
@@ -35,6 +41,8 @@
     searchCaps?: SearchCapabilities[];
     searchStatuses?: SlotStatus[];
     skills?: SkillMeta[];
+    browserStatus?: BrowserStatus | null;
+    recentLocalPreviews?: string[];
     contentScalePct?: number;
     disabled: boolean;
     onSelectModel: (provider: ProviderID, modelId: string) => void;
@@ -42,6 +50,10 @@
     onSelectPromptProfile?: (profileId: string) => void;
     onSelectSearchEngine?: (engineId: string) => void;
     onToggleSkill?: (name: string, enabled: boolean) => void;
+    onSetBrowserMode?: (mode: BrowserMode, approvedLocalOrigin: string) => Promise<void>;
+    onDisconnectBrowser?: () => Promise<void>;
+    onTestLocalPreview?: (origin: string) => Promise<LocalProbeResult>;
+    onOpenBrowserSettings?: () => void;
     onChangeContentScale?: (pct: number) => void;
     onOpenSkillsSettings?: () => void;
     onOpenSettings: () => void;
@@ -64,6 +76,8 @@
     searchCaps = [],
     searchStatuses = [],
     skills = [],
+    browserStatus = null,
+    recentLocalPreviews = [],
     contentScalePct = 100,
     disabled,
     onSelectModel,
@@ -71,6 +85,10 @@
     onSelectPromptProfile,
     onSelectSearchEngine,
     onToggleSkill,
+    onSetBrowserMode,
+    onDisconnectBrowser,
+    onTestLocalPreview,
+    onOpenBrowserSettings,
     onChangeContentScale,
     onOpenSkillsSettings,
     onOpenSettings,
@@ -90,8 +108,16 @@
 
   let detailsOpen = $state(false);
   let skillsPopoverOpen = $state(false);
+  let browserPopoverOpen = $state(false);
   let scalePopoverOpen = $state(false);
+  let localOriginDraft = $state('');
+  let browserActionBusy = $state(false);
+  let browserActionErr = $state('');
+  let probeResult = $state<LocalProbeResult | null>(null);
   let enabledSkillCount = $derived(skills.filter((s) => s.enabled && s.valid).length);
+  let browserMode = $derived(browserStatus?.mode || BrowserMode.ModeOff);
+  let browserChipLabel = $derived(formatBrowserChipLabel(browserStatus));
+  let browserAvail = $derived(browserStatus?.diagnostics?.available ?? true);
 
   function clampScale(next: number): number {
     return Math.min(200, Math.max(50, Math.round(next / 10) * 10));
@@ -183,6 +209,92 @@
     const prov = val.slice(0, idx) as ProviderID;
     const mid = val.slice(idx + 1);
     onSelectModel(prov, mid);
+  }
+
+  function extractErrText(err: unknown): string {
+    if (typeof err === 'string') return err;
+    if (err && typeof err === 'object') {
+      const anyErr = err as { message?: unknown; Message?: unknown };
+      if (typeof anyErr.message === 'string' && anyErr.message.trim() !== '') return anyErr.message;
+      if (typeof anyErr.Message === 'string' && anyErr.Message.trim() !== '') return anyErr.Message;
+    }
+    return '브라우저 모드 전환 중 오류가 발생했습니다.';
+  }
+
+  function toggleBrowserPopover() {
+    browserPopoverOpen = !browserPopoverOpen;
+    if (browserPopoverOpen) {
+      detailsOpen = false;
+      skillsPopoverOpen = false;
+      scalePopoverOpen = false;
+      browserActionErr = '';
+      probeResult = null;
+      if (!localOriginDraft.trim()) {
+        localOriginDraft = browserStatus?.approvedOrigin || recentLocalPreviews[0] || 'http://localhost:5173';
+      }
+    }
+  }
+
+  async function switchBrowserOff() {
+    if (browserActionBusy || !onDisconnectBrowser) return;
+    browserActionBusy = true;
+    browserActionErr = '';
+    probeResult = null;
+    try {
+      await onDisconnectBrowser();
+      browserPopoverOpen = false;
+    } catch (err) {
+      browserActionErr = extractErrText(err);
+    } finally {
+      browserActionBusy = false;
+    }
+  }
+
+  async function switchBrowserExternal() {
+    if (browserActionBusy || !onSetBrowserMode) return;
+    browserActionBusy = true;
+    browserActionErr = '';
+    probeResult = null;
+    try {
+      await onSetBrowserMode(BrowserMode.ModeExternalWeb, '');
+      browserPopoverOpen = false;
+    } catch (err) {
+      browserActionErr = extractErrText(err);
+    } finally {
+      browserActionBusy = false;
+    }
+  }
+
+  async function runLocalProbe() {
+    if (browserActionBusy || !onTestLocalPreview) return;
+    browserActionBusy = true;
+    browserActionErr = '';
+    probeResult = null;
+    try {
+      const res = await onTestLocalPreview(localOriginDraft.trim());
+      probeResult = res;
+      if (!res.reachable && res.error) {
+        browserActionErr = res.error;
+      }
+    } catch (err) {
+      browserActionErr = extractErrText(err);
+    } finally {
+      browserActionBusy = false;
+    }
+  }
+
+  async function approveLocalPreview() {
+    if (browserActionBusy || !onSetBrowserMode) return;
+    browserActionBusy = true;
+    browserActionErr = '';
+    try {
+      await onSetBrowserMode(BrowserMode.ModeLocalPreview, localOriginDraft.trim());
+      browserPopoverOpen = false;
+    } catch (err) {
+      browserActionErr = extractErrText(err);
+    } finally {
+      browserActionBusy = false;
+    }
   }
 </script>
 
@@ -290,12 +402,25 @@
           skillsPopoverOpen = !skillsPopoverOpen;
           if (skillsPopoverOpen) {
             detailsOpen = false;
+            browserPopoverOpen = false;
             scalePopoverOpen = false;
           }
         }}
         title="활성 전역 스킬 빠르게 켜고 끄기 (다음 턴 Layer 6 즉시 반영)"
       >
         SKILLS {enabledSkillCount}▾
+      </button>
+
+      <button
+        type="button"
+        class="skills-chip browser-chip mono"
+        class:browser-web={browserMode === BrowserMode.ModeExternalWeb}
+        class:browser-local={browserMode === BrowserMode.ModeLocalPreview}
+        aria-expanded={browserPopoverOpen}
+        onclick={toggleBrowserPopover}
+        title="Agent Browser 모드 선택 (꺼짐 / 외부 웹 HTTPS / 로컬 프리뷰)"
+      >
+        BROWSER {browserChipLabel}▾
       </button>
     </div>
 
@@ -308,6 +433,7 @@
           detailsOpen = !detailsOpen;
           if (detailsOpen) {
             skillsPopoverOpen = false;
+            browserPopoverOpen = false;
             scalePopoverOpen = false;
           }
         }}
@@ -320,7 +446,7 @@
         <span class="t-io">
           IN {formatTokenCount(inToks)}
         </span>
-        <span class="t-sep" aria-hidden="true">│</span>
+        <span class="t-sep t-sep-cache" aria-hidden="true">│</span>
         <span class="t-cache" class:hit={cacheRead > 0}>
           CACHE {hitPct}%
         </span>
@@ -336,6 +462,7 @@
           if (scalePopoverOpen) {
             detailsOpen = false;
             skillsPopoverOpen = false;
+            browserPopoverOpen = false;
           }
         }}
         title="본문 텍스트 크기 배율 (50% ~ 200%, 단축키 Ctrl + = / - / 0)"
@@ -389,7 +516,146 @@
         <span class="pv">{activeSearchDisplayName}</span>
         <span class="pk">활성 Read-Only 스킬</span>
         <span class="pv">{enabledSkillCount}개</span>
+        <span class="pk">에이전트 브라우저</span>
+        <span class="pv">
+          {browserMode === BrowserMode.ModeLocalPreview
+            ? `로컬 (${browserStatus?.approvedOrigin || ''})`
+            : browserMode === BrowserMode.ModeExternalWeb
+              ? '외부 웹 (HTTPS)'
+              : 'OFF'}
+        </span>
       </div>
+    </div>
+  {/if}
+
+  {#if browserPopoverOpen}
+    <div class="telemetry-popover browser-popover mono" role="dialog" aria-label="Agent Browser 모드 선택">
+      <div class="pop-head">
+        <span>AGENT BROWSER</span>
+        <div class="pop-head-actions">
+          <button
+            type="button"
+            class="pop-close"
+            onclick={() => {
+              browserPopoverOpen = false;
+              onOpenBrowserSettings?.();
+            }}
+          >
+            설정
+          </button>
+          <button type="button" class="pop-close" onclick={() => (browserPopoverOpen = false)}>닫기</button>
+        </div>
+      </div>
+
+      {#if !browserAvail}
+        <div class="bp-warn">
+          <span>시스템 Edge/Chrome 미탐지</span>
+          <button
+            type="button"
+            class="pop-close"
+            onclick={() => {
+              browserPopoverOpen = false;
+              onOpenBrowserSettings?.();
+            }}
+          >
+            경로 지정
+          </button>
+        </div>
+      {/if}
+
+      <div class="bp-modes" role="radiogroup" aria-label="브라우저 그라운딩 모드">
+        <button
+          type="button"
+          class="bp-mode-btn"
+          class:active={browserMode === BrowserMode.ModeOff}
+          disabled={browserActionBusy}
+          onclick={switchBrowserOff}
+        >
+          <span class="bp-radio">{browserMode === BrowserMode.ModeOff ? '◉' : '○'}</span>
+          <span class="bp-label">
+            <strong>꺼짐 (OFF)</strong>
+            <small>부팅 기본값 · 즉시 프로세스/임시프로필 정리</small>
+          </span>
+        </button>
+
+        <button
+          type="button"
+          class="bp-mode-btn"
+          class:active={browserMode === BrowserMode.ModeExternalWeb}
+          disabled={browserActionBusy || disabled || !browserAvail}
+          onclick={switchBrowserExternal}
+        >
+          <span class="bp-radio">{browserMode === BrowserMode.ModeExternalWeb ? '◉' : '○'}</span>
+          <span class="bp-label">
+            <strong>외부 웹 (HTTPS)</strong>
+            <small>
+              {config.browser?.allowArbitraryPublicHttps
+                ? '임의 공인 HTTPS 허용 (사설 IP·HTTP 차단)'
+                : '출처 제한: 사용자 입력 · 금턴 검색 URL만 허용'}
+            </small>
+          </span>
+        </button>
+
+        <div class="bp-local-box" class:active={browserMode === BrowserMode.ModeLocalPreview}>
+          <div class="bp-local-head">
+            <span class="bp-radio">{browserMode === BrowserMode.ModeLocalPreview ? '◉' : '○'}</span>
+            <strong>로컬 프리뷰 (LOCAL)</strong>
+          </div>
+          <div class="bp-local-note">단일 승인 http://localhost|127.0.0.1:&lt;port&gt; 전용 (타 로컬 포트 차단)</div>
+          <input
+            type="text"
+            class="bp-input mono"
+            placeholder="http://localhost:5173"
+            bind:value={localOriginDraft}
+            disabled={browserActionBusy}
+          />
+          {#if recentLocalPreviews.length > 0}
+            <div class="bp-recent-row">
+              {#each recentLocalPreviews as origin (origin)}
+                <button
+                  type="button"
+                  class="bp-recent-chip"
+                  disabled={browserActionBusy}
+                  onclick={() => {
+                    localOriginDraft = origin;
+                    probeResult = null;
+                    browserActionErr = '';
+                  }}
+                >
+                  {origin}
+                </button>
+              {/each}
+            </div>
+          {/if}
+          <div class="bp-local-actions">
+            <button
+              type="button"
+              class="pop-close"
+              disabled={browserActionBusy || !localOriginDraft.trim()}
+              onclick={runLocalProbe}
+            >
+              연결 테스트
+            </button>
+            <button
+              type="button"
+              class="bp-connect-btn"
+              disabled={browserActionBusy || disabled || !browserAvail || !localOriginDraft.trim()}
+              onclick={approveLocalPreview}
+            >
+              {browserActionBusy ? '연결 중...' : '승인 및 연결'}
+            </button>
+          </div>
+          {#if probeResult && probeResult.reachable}
+            <div class="bp-probe-ok">
+              ✓ HTTP {probeResult.statusCode} · {probeResult.title || '응답 확인'} ({probeResult.durationMs}ms)
+            </div>
+          {/if}
+        </div>
+      </div>
+
+      {#if browserActionErr}
+        <div class="bp-err">{browserActionErr}</div>
+      {/if}
     </div>
   {/if}
 
@@ -558,20 +824,23 @@
   }
 
   .telemetry-row {
-    height: 26px;
-    padding: 0 var(--space-3);
+    min-height: 26px;
+    padding: 2px var(--space-3);
     background: var(--bg-canvas);
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 6px;
+    row-gap: 3px;
+    column-gap: 6px;
   }
 
   .row2-left {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 5px;
-    flex-shrink: 0;
+    gap: 4px;
+    flex-shrink: 1;
     min-width: 0;
   }
 
@@ -580,32 +849,41 @@
   }
 
   .search-select {
-    width: 68px;
+    width: 56px;
     text-overflow: ellipsis;
   }
 
   .skills-chip {
     height: 22px;
-    padding: 0 5px;
+    padding: 0 4px;
     border: 1px solid var(--border-hairline);
     border-radius: var(--radius-xs);
     background: var(--bg-surface);
-    font-size: 10px;
+    font-size: 9.5px;
     font-weight: 700;
     color: var(--ink-secondary);
     white-space: nowrap;
     flex-shrink: 0;
   }
 
-  .skills-chip.skills-on {
+  .skills-chip.skills-on,
+  .skills-chip.browser-web {
     border-color: var(--accent-primary);
     background: var(--accent-tint);
     color: var(--accent-primary);
   }
 
-  @media (max-width: 390px) {
+  .skills-chip.browser-local {
+    border-color: var(--status-warn-ink);
+    background: var(--status-warn-bg);
+    color: var(--status-warn-ink);
+  }
+
+  @media (max-width: 440px) {
     .t-io,
-    .t-sep-io {
+    .t-sep-io,
+    .t-cache,
+    .t-sep-cache {
       display: none;
     }
   }
@@ -874,5 +1152,146 @@
     font-size: 10px;
     color: var(--ink-secondary);
     line-height: 1.4;
+  }
+
+  .bp-warn {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    margin-bottom: 6px;
+    padding: 5px 7px;
+    background: var(--status-warn-bg);
+    border: 1px solid #f0d7a8;
+    color: var(--status-warn-ink);
+    font-size: 10.5px;
+  }
+
+  .bp-modes {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .bp-mode-btn {
+    width: 100%;
+    padding: 6px 8px;
+    text-align: left;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-canvas);
+    display: flex;
+    align-items: flex-start;
+    gap: 7px;
+    font-size: 11px;
+    color: var(--ink-primary);
+  }
+
+  .bp-mode-btn.active {
+    border-color: var(--accent-primary);
+    background: var(--accent-tint);
+  }
+
+  .bp-radio {
+    font-weight: 700;
+    color: var(--accent-primary);
+    flex-shrink: 0;
+  }
+
+  .bp-label {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+  }
+
+  .bp-label small,
+  .bp-local-note {
+    font-size: 9.5px;
+    color: var(--ink-secondary);
+    line-height: 1.35;
+    word-break: break-word;
+  }
+
+  .bp-local-box {
+    padding: 6px 8px;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-canvas);
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .bp-local-box.active {
+    border-color: var(--status-warn-ink);
+    background: var(--status-warn-bg);
+  }
+
+  .bp-local-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    color: var(--ink-primary);
+  }
+
+  .bp-input {
+    width: 100%;
+    height: 24px;
+    padding: 0 6px;
+    font-size: 11px;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-surface);
+    color: var(--ink-primary);
+  }
+
+  .bp-recent-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  .bp-recent-chip {
+    padding: 1px 5px;
+    font-size: 9.5px;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-surface);
+    color: var(--ink-secondary);
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .bp-local-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 5px;
+  }
+
+  .bp-connect-btn {
+    height: 20px;
+    padding: 0 8px;
+    font-size: 10px;
+    font-weight: 700;
+    background: var(--accent-primary);
+    border: 1px solid var(--accent-primary);
+    color: var(--ink-on-accent);
+  }
+
+  .bp-probe-ok {
+    font-size: 10px;
+    color: var(--status-ro-ink);
+    word-break: break-word;
+  }
+
+  .bp-err {
+    margin-top: 6px;
+    padding: 4px 6px;
+    background: var(--status-err-bg);
+    border: 1px solid #f5c2bf;
+    color: var(--status-err-ink);
+    font-size: 10px;
+    word-break: break-word;
   }
 </style>

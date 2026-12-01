@@ -12,6 +12,8 @@ import type * as app$0 from "../../../../../codementor/internal/app/models.js";
 declare module "@wailsio/runtime" {
     namespace Events {
         interface CustomEvents {
+            "codementor:browser:status": app$0.BrowserStatusEvent;
+            "codementor:chat:browser_read": app$0.BrowserReadEvent;
             "codementor:chat:delta": app$0.ChatDeltaEvent;
             "codementor:chat:done": app$0.ChatDoneEvent;
             "codementor:chat:error": app$0.ChatErrorEvent;

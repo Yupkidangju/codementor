@@ -6,7 +6,7 @@
 
 작업창(IDE·문서 편집기) 옆에 작은 세로 창(`420 × 680 px`, 항상 위 고정 지원)으로 띄워두고, 로컬 프로젝트 폴더와 원격 저장소의 **원본 코드·로컬 데이터를 절대 수정하지 않는(Zero-Edit / Non-Destructive)** 상태에서 Read-Only 도메인 도구로 코드 리뷰·설계 검토·산출물 평가·Hand-off 문서 정리를 받는 **Windows용 Go + Wails v3 단일 실행 파일 AI 조언자 앱**입니다.
 
-> 현재 버전: **v0.7.0** (Windows 10 / 11 `amd64` · `arm64` 타깃)
+> 현재 버전: **v0.8.0** (Windows 10 / 11 `amd64` · `arm64` 타깃)
 
 ---
 
@@ -47,6 +47,10 @@
     - 로컬에 미리 클론해 두지 않은 GitHub, GitLab(다단계 서브그룹 포함), 사내 Self-hosted Git 저장소 URL(`https://` 또는 `git@`·`ssh://`)을 **`원격 레포 열기`** 모달에 입력하면 `%LOCALAPPDATA%\CodeMentor\repos\`에 `--depth 1 --single-branch --no-recurse-submodules` 얕은 미러(`500 MiB` 기본 상한, `100~2048` 조정)로 가져와 기존 `os.OpenRoot`·Hard Denylist·`AGENTS.md`/`CLAUDE.md` 규칙 인식 위에서 **Read-Only**로 분석합니다(원격 commit/push 기능 없음).
     - **3단 환경 진단 & 안전 인증 분기 (`Settings > Git`)**: 시스템 `git.exe`, `gh`/`glab` CLI(토큰 평문 조회 없이 인증 상태만 진단), Vault v2 DPAPI 자체 PAT(`git:pat:<host>`) 및 지정 SSH 개인키를 3단 신호등으로 진단하며, 자체 PAT는 URL/명령줄/임시 파일에 남기지 않고 일회성 `GIT_ASKPASS` Loopback IPC로만 전달합니다.
     - **SSH TOFU & 원격 Hand-off 분리**: `StrictHostKeyChecking=yes` + `known_hosts` TOFU 공개키 지문 확인 모달을 제공하며, 원격 저장소에서 생성한 Hand-off 문서는 클론 레포를 오염시키지 않고 `%LOCALAPPDATA%\CodeMentor\remote_handoffs\<workspaceHash>\`에 분리 보관됩니다(`HandoffDrawer` `[폴더 열기]` 지원). 상단 스트립에서 `[↻]` 수동 동기화(열린 세션 Prefix 캐시 유지) 및 원격 브랜치 팝오버 전환이 가능합니다.
+11. **Agent Browser 라이브 웹 · 로컬 프리뷰 멀티모달 그라운딩 (`v0.8.0`)**
+    - 무거운 Chromium 번들링 없이 시스템에 설치된 Edge/Chrome을 `--headless=new` 격리 프로필(`%LOCALAPPDATA%\CodeMentor\browser_tmp\`)로 구동하고 Go 루프백 강제 프록시(IP-pinned `DialContext`로 DNS Rebinding 차단) + CDP `Fetch.enable` **2중 `RISK-12` 게이트**로 보호합니다.
+    - **재시작 시 항상 `OFF`(Fail-Closed)**로 시작하며 **외부 웹 (`external_web`: `https://` 공인 IP 및 기본 사용자·웹검색 출처 제한)** 과 **로컬 프리뷰 (`local_preview`: 사용자가 명시 테스트·승인한 단일 `http://localhost|127.0.0.1:<port>` 전용, 타 로컬 포트·사설 IP·메타데이터 차단)** 를 상호 배타적으로 전환합니다.
+    - `POST`/`PUT`/`PATCH`/`DELETE`·다운로드·다이얼로그를 전면 차단하고, AI는 `browser_open`, `browser_snapshot`(`<= 24 KiB`), `browser_screenshot`(Vision 모델 전용 `<= 2 MiB`), `browser_console_network`(`<= 16 KiB` + `SecretRedactor`), `browser_interact`(`scroll`/`viewport`/`click_safe`)만 실행합니다. 스크린샷은 메모리 링 버퍼(`20`장)에서만 지연 프리뷰·확대·저장되며 세션 JSON에는 `0B` 메타데이터만 보관됩니다.
 
 ---
 
@@ -100,7 +104,7 @@ wails3 dev
 
 ## 빠른 시작 가이드
 
-1. **API 키 등록 및 모델·검색·스킬 선택**: 우측 상단 `Settings`(`모델` / `검색` / `스킬` / `Git` / `일반` 탭)를 열어 Gemini, Anthropic 또는 OpenAI 호환(로컬 서버 포함) API 키를 입력·저장한 뒤 **모델 불러오기**를 눌러 사용할 모델과 기본 추론 수준을 저장합니다. 최신 공식 문서·라이브러리 검색이 필요할 때는 `검색` 탭에서 `Exa`·`Tavily`·`Brave`·`Serper`·`Firecrawl` 중 원하는 무료 티어 엔진 키를 등록(`연결 테스트` 지원)하고 상단 `SEARCH` 드롭다운으로 언제든 켜고 전환할 수 있습니다. 반복 코드 리뷰/감사 절차는 `스킬` 탭에서 `[+ AI로 스킬 만들기]` 또는 기존 `SKILL.md` 불러오기로 등록한 뒤 `SKILLS` 팝오버나 `/스킬` 자동완성으로 턴에 즉시 반영할 수 있으며, 원격 GitHub/GitLab 저장소를 열려면 `Git` 탭에서 환경 진단·호스트별 CLI/자체 PAT·SSH 설정을 확인하세요.
+1. **API 키 등록 및 모델·검색·스킬·브라우저 선택**: 우측 상단 `Settings`(`모델` / `검색` / `스킬` / `Git` / `브라우저` / `일반` 탭)를 열어 Gemini, Anthropic 또는 OpenAI 호환(로컬 서버 포함) API 키를 입력·저장한 뒤 **모델 불러오기**를 눌러 사용할 모델과 기본 추론 수준을 저장합니다. 최신 공식 문서·라이브러리 검색이 필요할 때는 `검색` 탭에서 `Exa`·`Tavily`·`Brave`·`Serper`·`Firecrawl` 중 원하는 무료 티어 엔진 키를 등록(`연결 테스트` 지원)하고 상단 `SEARCH` 드롭다운으로 언제든 켜고 전환할 수 있습니다. 라이브 웹(`external_web`)이나 로컬 개발 서버(`local_preview`) 화면·DOM/콘솔·네트워크 점검이 필요할 때는 상단 `BROWSER` 팝오버에서 모드를 선택해 연결하세요(재시작 및 워크스페이스 전환 시 항상 `OFF`로 복귀). 반복 코드 리뷰/감사 절차는 `스킬` 탭에서 `[+ AI로 스킬 만들기]` 또는 기존 `SKILL.md` 불러오기로 등록한 뒤 `SKILLS` 팝오버나 `/스킬` 자동완성으로 턴에 즉시 반영할 수 있으며, 원격 GitHub/GitLab 저장소를 열려면 `Git` 탭에서 환경 진단·호스트별 CLI/자체 PAT·SSH 설정을 확인하세요.
 2. **로컬 폴더 또는 원격 레포 열기**: 상단 `로컬 폴더` / `원격 레포` (또는 연결 후 `[열기 ▾]`) 메뉴에서 로컬 디렉터리나 원격 Git 저장소 URL을 열 수 있습니다(기존 파일과 원격 저장소는 절대 수정되지 않음). 로컬 폴더를 열면 이후 재실행 시 유효할 때 자동 재연결되며, 폴더가 소실되거나 연결 `해제`를 누르면 `"연결된 폴더 없음"` 빈 상태로 깔끔하게 시작합니다. 원격 레포는 상단 `⎇ branch@sha ▾` 팝오버와 `[↻]` 버튼으로 브랜치 전환 및 수동 동기화를 할 수 있습니다.
 3. **대화 및 Hand-off 정리**:
    - 일반 질문·설계 검토를 진행하고, 특정 파일을 집중 점검하려면 입력창에 `@`를 입력하거나 `Files` 드로어에서 파일(코드·문서·이미지·미디어)을 첨부하세요.
@@ -110,7 +114,7 @@ wails3 dev
 
 ## 로컬 데이터 저장 경로
 
-- **앱 설정·암호화 키·프롬프트·스킬·원격 캐시·세션·로그**: `%LOCALAPPDATA%\CodeMentor\` (`vault.bin`, `config.json`, `prompt_profiles.json`, `model_cache.json`, `handoff_registry.json`, `known_hosts`, `skills/`, `repos/`, `remote_handoffs/`, `sessions/`, `logs/`)
+- **앱 설정·암호화 키·프롬프트·스킬·원격 캐시·세션·로그**: `%LOCALAPPDATA%\CodeMentor\` (`vault.bin`, `config.json`, `prompt_profiles.json`, `model_cache.json`, `handoff_registry.json`, `known_hosts`, `skills/`, `repos/`, `remote_handoffs/`, `sessions/`, `logs/`, `browser_tmp/` — 브라우저 종료/해제 시 즉시 삭제)
 - **Hand-off 문서 출력**: 로컬 폴더는 `<선택한 폴더>\_codementor_handoff\YYYY-MM-DD_<slug>.md`, 원격 레포는 `%LOCALAPPDATA%\CodeMentor\remote_handoffs\<workspaceHash>\YYYY-MM-DD_<slug>.md` (원격 클론 캐시 무오염)
 
 ---
@@ -122,7 +126,7 @@ wails3 dev
 | [BUILD_GUIDE.md](BUILD_GUIDE.md) | Windows 개발 환경 구성, `build.ps1` 옵션, 패키징 절차 상세 |
 | [spec.md](spec.md) | 마스터 시스템 명세 (보안 경계, Wails 바인딩 계약, 토큰/예산 수식) |
 | [designs.md](designs.md) | 컴팩트 스위스 UI 디자인 토큰 및 드로어 UX 규격 |
-| [DESIGN_DECISIONS.md](DESIGN_DECISIONS.md) | 아키텍처 및 보안 결정 기록 (`ADR-001` ~ `ADR-018`) |
+| [DESIGN_DECISIONS.md](DESIGN_DECISIONS.md) | 아키텍처 및 보안 결정 기록 (`ADR-001` ~ `ADR-021`) |
 | [IMPLEMENTATION_SUMMARY.md](IMPLEMENTATION_SUMMARY.md) | 모듈 구조, 알고리즘 요약, 검증 증빙 |
 | [docs/audit/remediation_1.md](docs/audit/remediation_1.md) | 제1차 독립 감사 시정 및 재감사 보고서 |
 | [docs/audit/remediation_2.md](docs/audit/remediation_2.md) | 제2차 독립 감사(`0.3.0`) 시정 및 WebView2 재감사 보고서 |

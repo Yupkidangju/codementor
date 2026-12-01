@@ -2,8 +2,13 @@ import DOMPurify from 'dompurify';
 import { extractTableTSV } from './clipboard.ts';
 
 export interface VisualZoomPayload {
-  kind: 'mermaid' | 'chart';
+  kind: 'mermaid' | 'chart' | 'image';
   code: string;
+  imageDataUri?: string;
+  imageMimeType?: string;
+  captureId?: string;
+  imageExpired?: boolean;
+  title?: string;
 }
 
 export interface BlockExportPayload {

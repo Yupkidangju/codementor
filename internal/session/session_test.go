@@ -571,3 +571,181 @@ func TestPhase3GitConfigAndRecentRemoteRepos(t *testing.T) {
 		t.Fatalf("IMP-F015: expected :8443 and :9443 recent entries isolated & normalized dedupe, got %+v", list)
 	}
 }
+
+func TestV071BrowserConfigRecentPreviewsAndSessionReads(t *testing.T) {
+	paths := NewPaths(t.TempDir())
+	if err := paths.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(paths.BrowserTmpDir, "browser_tmp") {
+		t.Fatalf("expected BrowserTmpDir ending in browser_tmp, got %q", paths.BrowserTmpDir)
+	}
+	// EnsureDirs should NOT eagerly create browser_tmp until browser manager runs on demand.
+	if _, err := os.Stat(paths.BrowserTmpDir); !os.IsNotExist(err) {
+		t.Fatalf("expected browser_tmp not created eagerly by EnsureDirs, got err=%v", err)
+	}
+
+	// Legacy config missing browser section gets safe defaults.
+	if err := os.WriteFile(paths.ConfigFile, []byte(`{"schemaVersion":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store := NewConfigStore(paths)
+	cfg, err := store.LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Browser.DefaultViewport != "desktop" || cfg.Browser.IdleTimeoutMinutes != 10 || cfg.Browser.AllowArbitraryPublicHttps {
+		t.Fatalf("unexpected default BrowserConfig: %+v", cfg.Browser)
+	}
+
+	// Normalization clamps idle timeout 3..30 and falls back invalid viewports to desktop.
+	norm := NormalizeBrowserConfig(BrowserConfig{
+		CustomBrowserPath:         `  C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe  `,
+		DefaultViewport:           "ultrawide",
+		IdleTimeoutMinutes:        999,
+		AllowArbitraryPublicHttps: true,
+	})
+	if norm.DefaultViewport != "desktop" || norm.IdleTimeoutMinutes != 30 || !norm.AllowArbitraryPublicHttps {
+		t.Fatalf("unexpected normalized BrowserConfig: %+v", norm)
+	}
+	if low := NormalizeBrowserConfig(BrowserConfig{IdleTimeoutMinutes: 1, DefaultViewport: "MOBILE"}); low.IdleTimeoutMinutes != 3 || low.DefaultViewport != "mobile" {
+		t.Fatalf("unexpected lower-bound normalized BrowserConfig: %+v", low)
+	}
+
+	// AddRecentLocalPreview validates strict loopback origins, dedupes, and caps at 5.
+	if _, err := store.AddRecentLocalPreview("https://localhost:5173"); err == nil {
+		t.Fatal("expected rejection of https local preview origin")
+	}
+	if _, err := store.AddRecentLocalPreview("http://192.168.0.10:5173"); err == nil {
+		t.Fatal("expected rejection of non-loopback RFC1918 preview origin")
+	}
+	if _, err := store.AddRecentLocalPreview("http://localhost:5173/admin"); err == nil {
+		t.Fatal("expected rejection of preview origin containing path")
+	}
+	for i := 0; i < 6; i++ {
+		if _, err := store.AddRecentLocalPreview(fmt.Sprintf("http://localhost:%d/", 5170+i)); err != nil {
+			t.Fatalf("AddRecentLocalPreview %d: %v", i, err)
+		}
+	}
+	if _, err := store.AddRecentLocalPreview("HTTP://LOCALHOST:5171"); err != nil {
+		t.Fatalf("AddRecentLocalPreview dedupe move-to-front: %v", err)
+	}
+	reloaded, err := store.LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reloaded.RecentLocalPreviews) != 5 || reloaded.RecentLocalPreviews[0] != "http://localhost:5171" {
+		t.Fatalf("unexpected RecentLocalPreviews: %+v", reloaded.RecentLocalPreviews)
+	}
+
+	// Session BrowserReads metadata round-trip (zero binary persisted).
+	ss := NewSessionStore(paths)
+	if err := ss.Save(ChatSession{
+		SessionID:     "sess_browser_1",
+		WorkspaceHash: "ws_browser_1",
+		Title:         "Browser Test",
+		Mode:          ModeReview,
+		Messages: []ChatMessage{
+			{
+				MessageID: "m_br",
+				Role:      "assistant",
+				Mode:      ModeReview,
+				Content:   "Inspected preview",
+				BrowserReads: []BrowserReadRecord{
+					{
+						ToolName:    "browser_screenshot",
+						Mode:        "local_preview",
+						Action:      "screenshot",
+						URL:         "http://localhost:5173/",
+						Viewport:    "desktop",
+						StatusCode:  200,
+						ConsoleErrs: 1,
+						NetworkErrs: 1,
+						BytesRead:   4096,
+						Width:       1280,
+						Height:      800,
+						CaptureID:   "cap_1",
+						MimeType:    "image/png",
+						DurationMs:  120,
+					},
+				},
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	loadedSess, err := ss.Load("ws_browser_1", "sess_browser_1")
+	if err != nil || len(loadedSess.Messages) != 1 || len(loadedSess.Messages[0].BrowserReads) != 1 {
+		t.Fatalf("unexpected reloaded BrowserReads: %+v err=%v", loadedSess, err)
+	}
+	rec := loadedSess.Messages[0].BrowserReads[0]
+	if rec.CaptureID != "cap_1" || rec.Width != 1280 || rec.ConsoleErrs != 1 || rec.Mode != "local_preview" {
+		t.Fatalf("unexpected BrowserReadRecord fields: %+v", rec)
+	}
+}
+
+func TestSessionStoreSaveSanitizesBrowserReadURLs(t *testing.T) {
+	paths := NewPaths(t.TempDir())
+	if err := paths.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	ss := NewSessionStore(paths)
+	ss.SetTextSanitizer(func(s string) string {
+		r := strings.NewReplacer(
+			"SYNTHETIC_DEMO_KEY", "[REDACTED]",
+			"sk-synthetic000123456", "[REDACTED]",
+		)
+		return r.Replace(s)
+	})
+
+	rawURL := "http://localhost:5173/preview?key=SYNTHETIC_DEMO_KEY&tab=layout&sk=sk-synthetic000123456"
+	sess := ChatSession{
+		SessionID:     "sess_sec_f016",
+		WorkspaceHash: "ws_sec_f016",
+		Title:         "Sanitize Check",
+		Mode:          ModeReview,
+		Messages: []ChatMessage{
+			{
+				MessageID: "m1",
+				Role:      "assistant",
+				Mode:      ModeReview,
+				Content:   "ok",
+				BrowserReads: []BrowserReadRecord{
+					{
+						ToolName:  "browser_screenshot",
+						Mode:      "local_preview",
+						Action:    "screenshot",
+						URL:       rawURL,
+						Viewport:  "desktop",
+						CaptureID: "cap_sec_1",
+						MimeType:  "image/png",
+						Width:     1280,
+						Height:    800,
+						BytesRead: 1024,
+					},
+				},
+			},
+		},
+	}
+
+	if err := ss.Save(sess); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	if sess.Messages[0].BrowserReads[0].URL != rawURL {
+		t.Fatalf("expected Save not to mutate caller BrowserReads slice")
+	}
+
+	diskBytes, err := os.ReadFile(filepath.Join(paths.SessionsDir, "ws_sec_f016", "sess_sec_f016.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	diskStr := string(diskBytes)
+	for _, secretVal := range []string{"SYNTHETIC_DEMO_KEY", "sk-synthetic000123456"} {
+		if strings.Contains(diskStr, secretVal) {
+			t.Fatalf("SEC-F016 breach: secret value %q persisted in session JSON:\n%s", secretVal, diskStr)
+		}
+	}
+	if !strings.Contains(diskStr, "http://localhost:5173/preview") || !strings.Contains(diskStr, "tab=layout") || !strings.Contains(diskStr, "[REDACTED]") {
+		t.Fatalf("expected redacted URL with preserved origin and safe params, got:\n%s", diskStr)
+	}
+}

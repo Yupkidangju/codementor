@@ -1,6 +1,6 @@
 # CodeMentor Build & Scaffolding Guide (`BUILD_GUIDE.md`)
 
-**문서 버전:** `0.7.0`  
+**문서 버전:** `0.8.0`  
 **타깃 플랫폼:** Windows 10 / 11 (`windows/amd64`, `windows/arm64`)
 
 ---
@@ -17,7 +17,7 @@
 | **Wails v3 CLI (`wails3`)** | `v3.0.0+` | `v3.1.0` 설치됨 | `go install github.com/wailsapp/wails/v3/cmd/wails3@latest` |
 | **Git for Windows (`git.exe` / `ssh-keyscan.exe`)** | `2.40+` (원격 레포 사용 시) | 시스템 PATH 또는 `C:\Program Files\Git\` | `git --version` (미설치 시에도 로컬 폴더 분석·검색·스킬은 정상 동작) |
 | **GitHub/GitLab CLI (`gh`/`glab`, 선택)** | 최신 권장 | 선택 사항 | `gh auth status` / `glab auth status` (미설치 시 Vault PAT·SSH 키 분기) |
-| **Edge / Chrome (PDF 직접 저장, 선택)** | Chromium 112+ | 시스템 설치 자동 탐지 | 무설치 시에도 Pure-Go `.docx`/`.png`/`.jpg` 및 `#codementor-print-stage` 인쇄 PDF 폴백 동작 |
+| **Edge / Chrome (PDF 저장 & Agent Browser, 선택)** | Chromium 112+ | 시스템 설치 자동 탐지 (공용) | 미설치 시에도 Pure-Go `.docx`/`.png`/`.jpg` 및 `#codementor-print-stage` 인쇄 PDF 폴백 동작; `Settings > 브라우저`에서 커스텀 경로 공유 가능 |
 | **MinGW-w64 `gcc` (`-Race`용 선택)** | GCC UCRT x86_64 | WinLibs `15.3.0` (`C:\LocalDev\tools\mingw64\bin`) | 일반 빌드(`CGO_ENABLED=0`)에는 불필요; `-Race` 사용 시 필요 |
 
 ### `wails3` 설치 및 PATH 검증 (PowerShell)
@@ -74,7 +74,7 @@ if ($tempRoot -eq "D:\go\_codementor_scaffold_tmp") {
 | 개발용/빌드 바이너리 | `D:\go\CodeMentor\bin\CodeMentor.exe` | 프론트엔드가 `go:embed`된 단일 실행 파일 |
 | 자동 생성 TS 바인딩 | `D:\go\CodeMentor\frontend\bindings\` | `wails3 generate bindings` 산출물 |
 | 프론트엔드 정적 번들 | `D:\go\CodeMentor\frontend\dist\` | `vite build` 산출물 (`main.go`에서 임베드) |
-| 앱 로컬 영속 데이터 | `%LOCALAPPDATA%\CodeMentor\` | `vault.bin` (v2), `config.json`, `model_cache.json`, `prompt_profiles.json`, `handoff_registry.json`, `known_hosts`, `sessions/`, `logs/`, `skills/`, `repos/`, `remote_handoffs/`, `tmp_export/`(PDF 일시 변환 후 즉시 삭제) |
+| 앱 로컬 영속 데이터 | `%LOCALAPPDATA%\CodeMentor\` | `vault.bin` (v2), `config.json`, `model_cache.json`, `prompt_profiles.json`, `handoff_registry.json`, `known_hosts`, `sessions/`, `logs/`, `skills/`, `repos/`, `remote_handoffs/`, `tmp_export/`(PDF 일시 변환 후 즉시 삭제), `browser_tmp/`(Headless 브라우저 격리 프로필 · 종료 시 즉시 삭제) |
 | Hand-off 출력 경로 (로컬) | `<선택폴더>\_codementor_handoff\YYYY-MM-DD_<slug>.md` | 첫 문서 생성 시 지연 생성 |
 | Hand-off 출력 경로 (원격) | `%LOCALAPPDATA%\CodeMentor\remote_handoffs\<wsHash>\` | 원격 레포 클론 캐시와 분리 보관 |
 
@@ -122,6 +122,7 @@ func main() {
 			application.NewService(runtimeDeps.HandoffService),
 			application.NewService(runtimeDeps.WindowService),
 			application.NewService(runtimeDeps.ExportService),
+			application.NewService(runtimeDeps.BrowserService),
 		},
 		Assets: application.AssetOptions{
 			Handler: application.AssetFileServerFS(assets),
@@ -161,7 +162,7 @@ info:
   description: "Zero-Edit Workspace AI Advisor"
   copyright: "(c) 2026, CodeMentor"
   comments: "Zero-Edit Workspace AI Advisor"
-  version: "0.7.0"
+  version: "0.8.0"
 ```
 
 ```yaml
@@ -186,7 +187,7 @@ tasks:
 {
   "name": "frontend",
   "private": true,
-  "version": "0.7.0",
+  "version": "0.8.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -194,7 +195,7 @@ tasks:
     "build": "vite build --mode production",
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.json",
-    "test": "node --experimental-strip-types ./scripts/test-markdown.mjs && node --experimental-strip-types ./scripts/test-skill-markdown.mjs && node --experimental-strip-types ./scripts/test-clipboard.mjs && node --experimental-strip-types ./scripts/test-export.mjs"
+    "test": "node --experimental-strip-types ./scripts/test-markdown.mjs && node --experimental-strip-types ./scripts/test-skill-markdown.mjs && node --experimental-strip-types ./scripts/test-clipboard.mjs && node --experimental-strip-types ./scripts/test-export.mjs && node --experimental-strip-types ./scripts/test-browser-ui.mjs"
   }
 }
 ```
@@ -211,6 +212,7 @@ import * as ChatService from "../../bindings/codementor/internal/app/chatservice
 import * as HandoffService from "../../bindings/codementor/internal/app/handoffservice";
 import * as WindowService from "../../bindings/codementor/internal/app/windowservice";
 import * as ExportService from "../../bindings/codementor/internal/app/exportservice";
+import * as BrowserService from "../../bindings/codementor/internal/app/browserservice";
 
 export const bridge = {
   workspace: WorkspaceService,
@@ -222,9 +224,10 @@ export const bridge = {
   handoff: HandoffService,
   window: WindowService,
   export: ExportService,
+  browser: BrowserService,
 };
 
-// Go 백엔드가 발행하는 스트리밍·상태 이벤트 구독 (총 15개 이벤트 채널)
+// Go 백엔드가 발행하는 스트리밍·상태 이벤트 구독 (총 17개 이벤트 채널)
 export function subscribeChatEvents(handlers: {
   onState: (payload: unknown) => void;
   onDelta: (payload: unknown) => void;
@@ -234,6 +237,7 @@ export function subscribeChatEvents(handlers: {
   onSkillRead: (payload: unknown) => void;
   onSkillDraft: (payload: unknown) => void;
   onHandoffAction: (payload: unknown) => void;
+  onBrowserRead: (payload: unknown) => void;
   onDone: (payload: unknown) => void;
   onError: (payload: unknown) => void;
   onMediaStatus: (payload: unknown) => void;
@@ -247,13 +251,14 @@ export function subscribeChatEvents(handlers: {
     Events.On("codementor:chat:skill_read", (ev) => handlers.onSkillRead(ev.data)),
     Events.On("codementor:chat:skill_draft", (ev) => handlers.onSkillDraft(ev.data)),
     Events.On("codementor:chat:handoff_action", (ev) => handlers.onHandoffAction(ev.data)),
+    Events.On("codementor:chat:browser_read", (ev) => handlers.onBrowserRead(ev.data)),
     Events.On("codementor:chat:done", (ev) => handlers.onDone(ev.data)),
     Events.On("codementor:chat:error", (ev) => handlers.onError(ev.data)),
     Events.On("codementor:media:status", (ev) => handlers.onMediaStatus(ev.data)),
   ];
   return () => unsubs.forEach((off) => off());
 }
-// 별도 앱 이벤트: codementor:workspace:updated, codementor:handoff:updated, codementor:skills:updated, codementor:git:progress
+// 별도 앱 이벤트: codementor:workspace:updated, codementor:handoff:updated, codementor:skills:updated, codementor:git:progress, codementor:browser:status
 ```
 
 ### 4.5 API 키 보안 옵션 코드 예시 (`internal/secret/dpapi_windows.go` & `internal/llm/http_client.go`)
@@ -344,8 +349,8 @@ wails3 build
 - `CodeMentor.exe`를 프로젝트 루트와 무관한 별도 폴더로 복사해 단독 실행해도 WebView2 UI가 정상 렌더링되는가?
 
 ### 6.2 배포 전 체크리스트
-- [x] `.\build.ps1 -Race` (`go vet ./...`, `go test -race -count=1 ./internal/...` 및 단일 EXE 빌드) 전체 통과
-- [x] `frontend/npm run check` 및 `npm run build` 오류 0건
+- [x] `.\build.ps1 -Clean` (`npm run check`, `npm test`, `npm run build`, `go vet ./...`, `go test -count=1 ./internal/...`, `wails3 build`) 및 `CGO_ENABLED=1 go test -race -count=1 ./internal/...` 전체 통과 (`v0.8.0`)
+- [x] `frontend/npm run check`, `npm test`(5종 단위·보안 검증) 및 `npm run build` 오류 0건
 - [x] 코드베이스 내 정적 모델 목록 배열(Zero-Hardcoding 위반) 0건 확인
 - [x] 프로덕션 코드베이스 내 `?key=` 쿼리 스트링 인증 패턴 0건 확인 (`redactor`/테스트 제외)
 - [x] 테스트 후 생성된 임시 폴더(`_codementor_reaudit_tmp`, `_mingw_download_tmp`) 정리 완료 확인

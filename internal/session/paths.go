@@ -24,6 +24,7 @@ type Paths struct {
 	ReposDir            string
 	RemoteHandoffsDir   string
 	KnownHostsFile      string
+	BrowserTmpDir       string
 }
 
 // DefaultPaths resolves the per-user AppData directory for CodeMentor.
@@ -58,6 +59,7 @@ func NewPaths(baseDir string) Paths {
 		ReposDir:            filepath.Join(clean, "repos"),
 		RemoteHandoffsDir:   filepath.Join(clean, "remote_handoffs"),
 		KnownHostsFile:      filepath.Join(clean, "known_hosts"),
+		BrowserTmpDir:       filepath.Join(clean, "browser_tmp"),
 	}
 }
 

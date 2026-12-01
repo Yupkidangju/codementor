@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"codementor/internal/browser"
 	"codementor/internal/gitremote"
 	"codementor/internal/handoff"
 	"codementor/internal/llm"
@@ -24,18 +25,19 @@ import (
 
 // Runtime holds all backend dependencies and registered Wails v3 service instances.
 type Runtime struct {
-	Paths        session.Paths
-	ConfigStore  *session.ConfigStore
-	SessionStore *session.SessionStore
-	PromptStore  *session.PromptProfileStore
-	Vault        *secret.Vault
-	HandoffStore *handoff.Store
-	SearchRouter *search.Router
-	SkillStore   *skills.Store
-	GitManager   *gitremote.Manager
-	HTTPClient   *http.Client
-	StreamClient *http.Client
-	FilesClient  *multimodal.GeminiFilesClient
+	Paths          session.Paths
+	ConfigStore    *session.ConfigStore
+	SessionStore   *session.SessionStore
+	PromptStore    *session.PromptProfileStore
+	Vault          *secret.Vault
+	HandoffStore   *handoff.Store
+	SearchRouter   *search.Router
+	SkillStore     *skills.Store
+	GitManager     *gitremote.Manager
+	BrowserManager *browser.Manager
+	HTTPClient     *http.Client
+	StreamClient   *http.Client
+	FilesClient    *multimodal.GeminiFilesClient
 
 	WorkspaceService    *WorkspaceService
 	ConfigSecretService *ConfigSecretService
@@ -46,6 +48,7 @@ type Runtime struct {
 	HandoffService      *HandoffService
 	WindowService       *WindowService
 	ExportService       *ExportService
+	BrowserService      *BrowserService
 
 	wsMu            sync.RWMutex
 	ws              *workspace.Workspace
@@ -82,21 +85,24 @@ func NewRuntime(paths session.Paths, protector secret.Protector) (*Runtime, erro
 	streamClient := llm.NewStreamingHTTPClient()
 
 	vault := secret.NewVault(paths.VaultFile, protector)
+	cfgStore := session.NewConfigStore(paths)
 	rt := &Runtime{
-		Paths:        paths,
-		ConfigStore:  session.NewConfigStore(paths),
-		SessionStore: session.NewSessionStore(paths),
-		PromptStore:  session.NewPromptProfileStore(paths),
-		Vault:        vault,
-		HandoffStore: handoff.NewStoreWithRemoteDir(paths.HandoffRegistryFile, paths.RemoteHandoffsDir),
-		SearchRouter: search.NewRouter(vault),
-		SkillStore:   skills.NewStore(paths.SkillsDir),
-		GitManager:   gitremote.NewManager(paths, vault),
-		HTTPClient:   httpClient,
-		StreamClient: streamClient,
-		FilesClient:  multimodal.NewGeminiFilesClient(httpClient),
-		activeRuns:   map[string]context.CancelFunc{},
+		Paths:          paths,
+		ConfigStore:    cfgStore,
+		SessionStore:   session.NewSessionStore(paths),
+		PromptStore:    session.NewPromptProfileStore(paths),
+		Vault:          vault,
+		HandoffStore:   handoff.NewStoreWithRemoteDir(paths.HandoffRegistryFile, paths.RemoteHandoffsDir),
+		SearchRouter:   search.NewRouter(vault),
+		SkillStore:     skills.NewStore(paths.SkillsDir),
+		GitManager:     gitremote.NewManager(paths, vault),
+		BrowserManager: browser.NewManager(paths, cfgStore, nil),
+		HTTPClient:     httpClient,
+		StreamClient:   streamClient,
+		FilesClient:    multimodal.NewGeminiFilesClient(httpClient),
+		activeRuns:     map[string]context.CancelFunc{},
 	}
+	rt.SessionStore.SetTextSanitizer(secret.Sanitize)
 
 	rt.WorkspaceService = &WorkspaceService{rt: rt}
 	rt.ConfigSecretService = &ConfigSecretService{rt: rt}
@@ -107,6 +113,10 @@ func NewRuntime(paths session.Paths, protector secret.Protector) (*Runtime, erro
 	rt.HandoffService = &HandoffService{rt: rt}
 	rt.WindowService = &WindowService{rt: rt}
 	rt.ExportService = newExportService(rt)
+	rt.BrowserService = &BrowserService{rt: rt}
+	rt.BrowserManager.SetStatusCallback(func(st browser.Status) {
+		rt.emit(EventBrowserStatus, browserStatusToEvent(st))
+	})
 	return rt, nil
 }
 
@@ -127,7 +137,7 @@ func (r *Runtime) InitialAlwaysOnTop() bool {
 	return cfg.Window.AlwaysOnTop
 }
 
-// Shutdown cancels all active background runs and closes the open workspace handle.
+// Shutdown cancels all active background runs, tears down headless browser processes, and closes the open workspace handle.
 func (r *Runtime) Shutdown() {
 	r.runsMu.Lock()
 	for sid, cancel := range r.activeRuns {
@@ -135,6 +145,10 @@ func (r *Runtime) Shutdown() {
 		delete(r.activeRuns, sid)
 	}
 	r.runsMu.Unlock()
+
+	if r.BrowserManager != nil {
+		r.BrowserManager.Close()
+	}
 
 	r.wsMu.Lock()
 	if r.ws != nil {
@@ -159,6 +173,9 @@ func (r *Runtime) setWorkspace(ws *workspace.Workspace) {
 	r.wsMu.Unlock()
 	if old != nil && old != ws {
 		_ = old.Close()
+		if r.BrowserManager != nil && r.BrowserManager.Status().Mode != browser.ModeOff {
+			r.BrowserManager.Disconnect()
+		}
 	}
 }
 
@@ -171,6 +188,9 @@ func (r *Runtime) setRemoteWorkspace(ws *workspace.Workspace, meta gitremote.Cac
 	r.wsMu.Unlock()
 	if old != nil && old != ws {
 		_ = old.Close()
+		if r.BrowserManager != nil && r.BrowserManager.Status().Mode != browser.ModeOff {
+			r.BrowserManager.Disconnect()
+		}
 	}
 }
 

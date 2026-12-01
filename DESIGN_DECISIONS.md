@@ -227,3 +227,56 @@
   - *외부 `dslipak/pdf` 또는 headless Chromium 번들링*: 외부 의존성(BSD/구버전 `/ObjStm` 한계)과 100MB+ 바이너리 비대화를 피하고 단일 EXE 경량성(`Apache-2.0` 무오염)을 유지한다.
   - *`ExportService`를 LLM Tool로 겸용 노출*: 모델이 `SaveFileDialog` 없이 자율 쓰기를 시도할 위험이 생긴다.
 - **Consequences (영향)**: 외부 Go 의존성 추가 없이 `.docx`/`.png`/`.jpg`/`.pdf` 내보내기와 로컬 한국어 PDF 분석을 모두 단일 EXE로 제공한다.
+
+---
+
+## ADR-019: Agent Browser 공용 탐색기, Headless CDP 코어 및 2중 네트워크·비파괴 보안 게이트 (`v0.7.1`)
+- **Context (배경)**: `v0.8.0` Agent Browser 구현의 첫 단계(`Phase 1 · v0.7.1`, `docs/handoff/v0.8_roadmap_handoff.md` §3)로서, 무거운 Chromium 번들링 없이 이미 설치된 Windows 시스템 Edge/Chrome을 안전하게 실행하고, 외부 웹(`external_web`) SSRF·DNS Rebinding 및 로컬 프리뷰(`local_preview`) 타 포트/사설 IP 침투(`RISK-12`), 상태 변경(`POST`/`PUT`/`PATCH`/`DELETE`), 비안전 DOM 클릭 위험을 코어 엔진 계층에서 선행 차단해야 한다. 또한 PDF 내보내기(`internal/export`)와 에이전트 브라우저(`internal/browser`)가 동일한 실행 파일 보안 검증 로직을 공유해야 한다.
+- **Decision (결정)**:
+  1. **공용 실행기 탐색·검증 승격 (`internal/browser/locator.go` + `internal/export/browser_locator.go` 위임)**: `ValidateBrowserExecutablePath`/`LocateSystemBrowser`/`ResolveBrowserExecutable`/`DiagnoseBrowser`의 단일 진실 공급원을 `internal/browser`에 두고, `internal/export`는 기존 센티널 오류(`export.ErrBrowserUnavailable`, `export.ErrUnsafeBrowserPath`)를 유지하는 위임 래퍼로 연결한다. `customBrowserPath`가 지정된 경우 UNC·심볼릭 링크·NTFS 리파스 포인트·비-`msedge.exe`/`chrome.exe`를 거부하고, 실패 시 시스템 기본 브라우저로 무음 폴백하지 않는다(Fail-Closed).
+  2. **Headless 전용(`--headless=new`) + Windows Job Object + 유휴 수명주기 (`manager.go`, `process_windows.go`)**: 개인 브라우저 프로필과 분리된 `%LOCALAPPDATA%\CodeMentor\browser_tmp\<rand>` 임시 프로필을 사용하고, `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 커널 보호·`IdleTimeoutMinutes`(`3..30분`, 기본 `10분`) 워치독·`Disconnect`/`SetMode` 시 즉시 프로세스 종료 및 임시 폴더 삭제를 강제한다. `github.com/coder/websocket`만 직접 의존성으로 승격해 순수 Go CDP 클라이언트(`16 MiB` 읽기 상한, 비동기 이벤트 디스패치로 `Fetch.requestPaused` 데드락 방지)를 구현한다.
+  3. **2중 네트워크·비파괴 격리 (`RISK-12`, `proxy.go` + `fetch_guard.go`)**:
+     - 제1방어선: `--proxy-server=http://127.0.0.1:<ephemeral>` 및 `--proxy-bypass-list=<-loopback>`을 결합한 Go 로컬 루프백 강제 프록시. Mode A(`external_web`)는 `https://` 공인 IP만 허용하며 검증된 IP로 직접 다이얼(IP Pinning)해 DNS Rebinding TOCTOU를 차단한다. Mode B(`local_preview`)는 단일 승인 루프백 오리진(`http://localhost:<port>` 또는 `http://127.0.0.1:<port>`, 동일 오리진 `ws://` HMR 포함)과 `search.IsPublicIP` 검증을 통과한 공인 `https://` `GET`/`HEAD` 서브요청만 허용하고 타 로컬 포트·사설 IP·메타데이터를 전면 차단한다.
+     - 제2방어선: CDP `Fetch.enable`로 모든 요청·리다이렉트·위험 스킴(`file://`, `chrome://`, userinfo 등)과 비-읽기 메서드(`POST`/`PUT`/`PATCH`/`DELETE`)를 차단하고, 다운로드·권한·JS 다이얼로그·파일 선택기를 자동 거부/취소한다.
+  4. **관찰 & 6단계 `click_safe` 가드레일 (`snapshot.go`, `capture.go`, `console.go`, `interact.go`)**: AX Tree 스냅샷(`<= 24 KiB`), 콘솔/네트워크 요약(`<= 16 KiB`, `secret.Sanitize`), 최상위 문서 전용 응답 이력(`mainDocResponses`) 및 확정 상태(`confirmedMainStatus`)와 서브프레임 `Document` 응답 분리 격리(`64+` 하위 프레임 로드 및 동일 문서 `#` 프래그먼트 이동에서도 본문 HTTP 상태 독립 보존), 뷰포트 스크린샷(반응형 측정 3프리셋 `desktop 1280×800` · `tablet 768×1024` · `mobile 390×844`, 축별 `<= 1280×1024 px`, 총 픽셀 `<= 1,024,000 px`, `<= 2 MiB`, `secret.Sanitize` URL, 메모리 링 버퍼 `20`장 전용) 및 `scroll`·`viewport`·스냅샷 발급 `target_id` 기반 6단계 허용 목록 `click_safe`만 허용한다.
+  5. **선행 세션·설정 스키마 정합 (`paths.go`, `config_store.go`, `session_store.go`)**: `Paths.BrowserTmpDir`, `BrowserConfig`, `RecentLocalPreviews`, `BrowserReadRecord`(이미지 바이너리/base64 `0B` 메타데이터 전용)을 먼저 고정한다. 활성 런타임 모드·승인 로컬 오리진은 디스크에 영속화하지 않아 앱 재시작 시 항상 `OFF`로 부팅한다.
+- **Alternatives and Reasons for Rejection (대안 및 기각 사유)**:
+  - *Headless Chromium 또는 Playwright/Puppeteer 바이너리 번들링*: 단일 EXE 배포 크기 급증(100MB+) 및 외부 런타임 의존성 도입을 초래한다.
+  - *가시(Headed) 창 + 개인 프로필/수동 로그인 허용*: 개인 쿠키·인증 토큰 노출 및 비파괴 경계 붕괴 위험이 크다.
+  - *CDP URL 검사 단독 의존*: Chromium 내부 리다이렉트·루프백 우회·DNS Rebinding에 취약하므로 Go IP-pinned 강제 프록시와 2중으로 잠근다.
+- **Consequences (영향)**: 외부 무거운 브라우저 의존성 없이 `v0.7.2`(Advisor 5종 도구·Mode A 출처 검증·3사 Vision 연동)와 `v0.8.0`(UI/`BrowserService`)이 안전하게 결합할 수 있는 검증된 코어 보안 백본이 완성된다.
+
+---
+
+## ADR-020: Agent Browser 도구 루프, Mode A URL 출처 경계 및 3사 프로바이더 Vision 전달 (`v0.7.2`)
+- **Context (배경)**: Phase 1 (`v0.7.1`)의 `internal/browser` 코어 백본을 실제 LLM 조언자 대화 루프(`internal/advisor`) 및 3사 스트리밍 프로바이더(`internal/llm/providers`)에 안전하게 연결해야 한다. 특히 ① 비공개 워크스페이스 코드 유출 방지를 위한 Mode A 임의 URL 탐색 차단, ② 브라우저 미활성 시 KV 캐시 앞단(`Layer 1~3`) 불변성 유지, ③ `[UNTRUSTED BROWSER SNAPSHOT]`의 `SEC-F001` 권한 승격 차단, ④ OpenAI Chat Completions의 `role: "tool"` 문자열 전용 제약을 포함한 3사 멀티모달 `ToolResult.Parts` 전달 규격 정합이 필요하다.
+- **Decision (결정)**:
+  1. **조건부 5종 브라우저 도구 (`AdvisorToolDefsWithOptions`)**: `BrowserMode != ModeOff && caps.SupportsTools`일 때만 `browser_open`, `browser_snapshot`, `browser_screenshot`, `browser_console_network`, `browser_interact`를 노출한다(UI 전용 `ExportService`/`BrowserService` 네이밍·기능 비침범).
+  2. **Mode A 출처 검증 게이트 (`internal/advisor/browser_guard.go`)**: `AllowArbitraryPublicHttps == false`(기본값)일 때 `browser_open` 대상은 **사용자 발화(`Role == "user"`) 이력 또는 현재 턴 `web_search` 결과(`SearchReadRecord.Sources[].URL`)에 등장한 `https://` 오리진**으로만 제한한다(`ERR_BROWSER_ORIGIN_NOT_GROUNDED`). 워크스페이스 코드·어시스턴트 응답·웹/스냅샷 본문에 삽입된 임의 호스트 URL로의 자율 이동을 차단한다.
+  3. **턴당 예산 및 동적 Layer 6 주입 (`loop.go`, `modes.go`)**: `MaxBrowserToolCallsPerTurn = 6`, `MaxBrowserScreenshotsPerTurn = 2`, 브라우저 활성 시 합산 턴 예산 `+4회 / +24 KiB`를 가산한다(초과 시 `activeTools`에서 `browser_*` 또는 `browser_screenshot` 동적 제거). 브라우저 상태·정책·Vision 여부는 동적 Tail인 **Layer 6**에만 추가해 `Layer 1~3` Prefix 바이트를 100% 보존하며, 모든 브라우저 텍스트 출력은 `--- [UNTRUSTED BROWSER SNAPSHOT] ---` 경계로 래핑해 `SEC-F001`(`allowHandoffWrite`)와 분리한다.
+  4. **3사 프로바이더 멀티모달 `ToolResult.Parts` 어댑터 (`llm/types.go`, `providers/*.go`)**:
+     - **Anthropic**: `len(tr.Parts) > 0`일 때만 `tool_result.content`를 `[text, image(base64)]` 블록 배열로 직렬화(미포함 시 기존 문자열 유지).
+     - **Gemini**: 동일 `role: "user"` 턴에서 모든 `FunctionResponse` 파트 뒤에 형제 `InlineData` 파트를 부착.
+     - **OpenAI 호환**: 연속된 `role: "tool"` 문자열 메시지를 모두 먼저 배치한 뒤, 배치가 끝나면 이미지 첨부가 있는 경우에만 단일 합성 `role: "user"` (`text` 신뢰 경계 + `image_url`) 메시지를 이어 붙여 멀티 툴콜 HTTP 400 및 규격 충돌을 방지한다.
+     - **비-Vision 모델 보호**: `!caps.SupportsVision`일 때 이미지 바이트를 절대 첨부하지 않고 텍스트 스냅샷(`browser_snapshot`) 안내로 대체한다. `session.BrowserReadRecord`에는 여전히 메타데이터(`0B` 바이너리)만 기록한다.
+- **Alternatives and Reasons for Rejection (대안 및 기각 사유)**:
+  - *Mode A에서 모든 공인 HTTPS URL 기본 허용*: 로컬 비공개 코드를 읽은 모델이 프롬프트 인젝션 URL 쿼리에 코드를 실어 외부로 유출할 위험이 있다.
+  - *OpenAI `role: "tool"` 본문에 직접 `image_url` 배열 전송 또는 툴 사이 `role: "user"` 삽입*: OpenAI 호환 엔드포인트가 `tool` 역할의 비문자열 배열이나 연속 `tool_calls` 사이의 `user` 메시지에 HTTP 400을 반환한다.
+- **Consequences (영향)**: 3사 Vision 및 텍스트 전용 모델 모두에서 캐시 히트와 `SEC-F001`/코드 유출 방어를 유지한 채 브라우저 도구를 안전하게 구동할 수 있으며, Phase 3 (`v0.8.0` UI 및 `BrowserService`)만 연결하면 즉시 제품 완성에 도달한다.
+
+---
+
+## ADR-021: `BrowserService` UI-Only 경계, 메모리 전용 캡처 프리뷰 및 `420×680` 컴팩트 브라우저 UI (`v0.8.0`)
+- **Context (배경)**: Phase 1(`internal/browser` 격리 코어)과 Phase 2(`internal/advisor` 5종 도구 + 3사 Vision `ToolResult.Parts`)를 사용자가 `420 × 680 px`(최소 `360 × 540 px`) 컴팩트 단일 창에서 안전하게 제어하고 검증할 수 있어야 한다. 동시에 `RISK-12`~`RISK-15` 원칙(재시작 시 `OFF` 복귀, 워크스페이스 전환·닫기·앱 종료 시 브라우저 프로세스/프로필 즉시 파기, 세션 JSON 내 이미지 바이너리 `0B`, UI 전용 서비스의 AI 도구 미노출, `customBrowserPath` 공용 검증)을 앱 서비스와 Svelte 5 UI 전체에서 강제해야 한다.
+- **Decision (결정)**:
+  1. **UI 전용 `BrowserService` (`internal/app/browser_service.go`, 10번째 Wails 서비스)**: `GetStatus`, `SetMode`, `Disconnect`, `TestLocalPreview`, `GetCapturePreview`, `SaveBrowserConfig` 6개 메서드를 Wails 바인딩으로만 노출하고 `AdvisorToolDefsWithOptions`에는 절대 등록하지 않는다. `SaveBrowserConfig`는 `CustomBrowserPath`가 비어 있지 않을 때 저장 전에 `browser.ValidateBrowserExecutablePath`로 UNC/리파스/파일명(`msedge.exe`/`chrome.exe`)을 선검증하며, `ExportService` 역시 동일 `cfg.Browser.CustomBrowserPath`와 `export.ResolveBrowserExecutable` 경로를 공유해 PDF 내보내기와 설정 일원화를 달성한다.
+  2. **수명주기 및 동시성 격리 (`internal/app/bootstrap.go`)**: `Runtime`이 `BrowserManager`를 소유하며 `SetStatusCallback`으로 `codementor:browser:status` 이벤트를 발행한다. 앱 종료(`Shutdown`) 및 워크스페이스 전환·닫기·원격 브랜치 전환(`setWorkspace`, `setRemoteWorkspace`) 시 실행 중인 Headless 브라우저를 즉시 종료하고 `browser_tmp/` 및 메모리 링 버퍼를 소거한다. `Disconnect`는 스트리밍 중에도 비상 정지용으로 항상 허용하고, `SetMode`는 워크스페이스 전환 중 진입을 차단하며 `Manager.opMu`로 `SendMessage`와 직렬화한다.
+  3. **`420 × 680 px` 컴팩트 UI 통합 (`LocalPreviewBanner`, `ChatControlTelemetryBar`, `SettingsDrawer`, `MessageItem`, `VisualZoomModal`)**:
+     - `WorkspaceStrip` 직하단에 `mode === 'local_preview'`일 때만 슬림 `28px` `LocalPreviewBanner`와 1클릭 `[연결 해제]`를 노출한다.
+     - `ChatControlTelemetryBar` 2행에 `BROWSER (OFF|WEB|:port)▾` 칩과 `z=20` 3단 상호 배타 팝오버(`OFF` / `HTTPS` / `LOCAL` + 최근 루프백 칩 + `[연결 테스트]` + `[승인 및 연결]`)를 배치하고, `360px` 이하에서도 가로 오버플로가 나지 않도록 `flex-wrap` 및 반응형 텔레메트리 요약 규칙을 적용한다.
+     - `SettingsDrawer`에 6번째 `브라우저` 탭을 추가해 Edge/Chrome 실시간 진단, `customBrowserPath`, 기본 뷰포트(`desktop`/`tablet`/`mobile`), 유휴 종료 시간(`3..30분`), `allowArbitraryPublicHttps` 고급 토글을 제공한다.
+     - `MessageItem`에 접이식 `BROWSER · N건` 트레이스 카드를 추가하고, `captureId`가 있는 스크린샷은 펼칠 때만 `BrowserService.GetCapturePreview`로 메모리 Data URI를 지연 조회한다. 클릭 시 기존 `VisualZoomModal`(`z=80/85`, `kind: 'image'`)을 재사용해 확대 보기 및 수동 `ExportService.ExportImage` 저장을 제공하며, 연결 해제·모드 변경·링 버퍼 퇴출 시 `captureEpoch`·세대 토큰으로 카드 캐시와 열린 확대 모달(`VisualZoomModal`)의 이미지·저장 상태를 즉시 만료하고, 무효화 전 시작된 지연 `GetCapturePreview` 응답이 복원되지 않도록 차단하며, 재시작 후 만료된 캡처는 메타데이터 전용 안내만 표시한다.
+- **Alternatives and Reasons for Rejection (대안 및 기각 사유)**:
+  - *스크린샷 PNG/base64를 세션 JSON에 함께 저장*: 대화 기록 파일 크기 급증(수십 MiB) 및 로컬 캐시 비대화를 유발하므로 메모리 링 버퍼(`20`장) + `CaptureID` 지연 조회를 채택한다.
+  - *스크린샷 전용 별도 라이트박스 모달 신설*: 기존 `VisualZoomModal` (`z=80/85`)을 `image` 모드로 확장 재사용해 모달 z-index 충돌과 중복 코드를 제거한다.
+- **Consequences (영향)**: `420 × 680 px` 단일 창 레이아웃과 Zero-Edit/Fail-Closed 원칙을 손상하지 않으면서 라이브 웹·로컬 프리뷰 관찰부터 멀티모달 Vision 조언, 메모리 썸네일 검증 및 수동 이미지 내보내기까지 `v0.8.0` 전체 파이프라인이 완성된다.

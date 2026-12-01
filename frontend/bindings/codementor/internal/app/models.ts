@@ -3,6 +3,9 @@
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as browser$0 from "../browser/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as handoff$0 from "../handoff/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
@@ -16,6 +19,28 @@ import * as skills$0 from "../skills/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
 import * as workspace$0 from "../workspace/models.js";
+
+export interface BrowserReadEvent {
+    "sessionId": string;
+    "runId": string;
+    "messageId": string;
+    "record": session$0.BrowserReadRecord;
+}
+
+export interface BrowserStatusEvent {
+    "mode": browser$0.BrowserMode;
+    "connected": boolean;
+    "running": boolean;
+    "approvedOrigin"?: string;
+    "currentUrl"?: string;
+    "pageTitle"?: string;
+    "viewport": browser$0.ViewportPreset;
+    "captureEpoch"?: number;
+    "browserName"?: string;
+    "browserPath"?: string;
+    "diagnostics": browser$0.Diagnostics;
+    "error"?: string;
+}
 
 export interface ChatDeltaEvent {
     "sessionId": string;

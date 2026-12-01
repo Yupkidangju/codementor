@@ -3,6 +3,29 @@
 All notable changes to **CodeMentor** will be documented in this file.  
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - 2026-12-01 (Agent Browser Release)
+
+### Added
+- **Agent Browser 코어 및 공용 실행기 보안 (`Phase 1 · v0.7.1`, `internal/browser/`, `internal/export/browser_locator.go`)**:
+  - Windows 시스템 Edge/Chrome 탐색 및 `ValidateBrowserExecutablePath`/`ResolveBrowserExecutable`(UNC·심볼릭 링크·NTFS 정션 차단, `msedge.exe`/`chrome.exe` 한정, Fail-Closed)을 PDF 내보내기와 공용으로 통합
+  - `--headless=new` 격리 실행기(`%LOCALAPPDATA%\CodeMentor\browser_tmp\<rand>` 임시 프로필), Windows Job Object(`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), 유휴 자동 종료(`3..30분`, 기본 `10분`), 메모리 전용 링 버퍼(`20`장) 및 재시작 `OFF` 기본값 구현
+  - **2중 `RISK-12` 격리**: `--proxy-bypass-list=<-loopback>` + Go 루프백 강제 프록시(IP-pinned `DialContext` DNS Rebinding 방어) + CDP `Fetch.enable` 이중 게이트로 **외부 웹(`external_web`: `https://` 공인 IP 전용)** vs **로컬 프리뷰(`local_preview`: 단일 승인 `http://localhost|127.0.0.1:<port>` + 동일 오리진 `ws://` HMR + 공인 `https://` 서브요청, 타 로컬 포트/사설 IP/메타데이터 차단)** 상호 배타 모드 적용
+  - `POST`/`PUT`/`PATCH`/`DELETE` 쓰기 차단, 다운로드·권한·JS 다이얼로그·파일 선택기 차단, `SecretRedactor.Sanitize` 정화, 스냅샷 발급 `target_id` 기반 6단계 허용 목록 `click_safe` / `scroll` / `viewport` (최대 `1,024,000 px`, `1280×800` / `768×1024` / `390×844` 반응형 프리셋) 가드레일 구현
+- **Advisor 5종 브라우저 도구 · Mode A 출처 검증 · 3사 프로바이더 Vision 연동 (`Phase 2 · v0.7.2`, `internal/advisor/`, `internal/llm/`)**:
+  - `BrowserMode != off && SupportsTools`일 때만 `browser_open`, `browser_snapshot`(`<= 24 KiB`), `browser_screenshot`(`<= 2 MiB`), `browser_console_network`(`<= 16 KiB`), `browser_interact` 5종 도구 노출(턴당 브라우저 최대 `6`회·스크린샷 `2`장, 합산 턴 예산 `+4회 / +24 KiB`)
+  - `AllowArbitraryPublicHttps == false`(기본값)에서 사용자 발화(`role == "user"`) 및 같은 턴 `web_search` 결과 오리진만 허용하는 Mode A 출처 경계(`ERR_BROWSER_ORIGIN_NOT_GROUNDED`), Layer 6 동적 주입(Layer 1~3 KV 캐시 Prefix 바이트 100% 불변), `[UNTRUSTED BROWSER SNAPSHOT]` 신뢰 경계 래핑
+  - `llm.ToolResult.Parts` 확장 및 Anthropic(`tool_result` 블록 배열)·Gemini(형제 `inlineData`)·OpenAI 호환(연속 `role: "tool"` 후 단일 합성 `role: "user"` `image_url`) 멀티모달 스크린샷 전달 + 비-Vision 모델 `0B` 차단
+- **UI 전용 `BrowserService` & `420×680` 컴팩트 브라우저 UI (`Phase 3 · v0.8.0`, `internal/app/browser_service.go`, `frontend/`)**:
+  - Wails `10`번째 서비스 `BrowserService` (`GetStatus`, `SetMode`, `Disconnect`, `TestLocalPreview`, `GetCapturePreview`, `SaveBrowserConfig` — LLM 도구 미노출) 및 `codementor:chat:browser_read` / `codementor:browser:status` 이벤트 (`17`종) 추가
+  - 앱 종료·워크스페이스 전환·닫기·원격 브랜치 전환 시 실행 중인 브라우저 및 `browser_tmp/` 자동 파기(`go test -race` 레이스 `0`건, 세션 JSON 내 이미지 바이너리 `0B` 불변)
+  - `LocalPreviewBanner.svelte`(Mode B `28px` 고대비 배너 + 원클릭 `[연결 해제]`), `ChatControlTelemetryBar.svelte`(`BROWSER` 칩 & `z=20` 3단 상호 배타 팝오버 + `360px`/`420px` 반응형 래핑), `SettingsDrawer.svelte` 6번째 **`브라우저`** 탭(Edge/Chrome 진단·`customBrowserPath`·뷰포트·유휴 시간·Mode A 고급 토글), `MessageItem.svelte` 접이식 `BROWSER · N건` 트레이스(지연 메모리 썸네일 & 만료 안내), `VisualZoomModal.svelte` 스크린샷 확대 및 `ExportService.ExportImage` 저장 연동
+
+### Fixed (12·13차 감사 `audit_report_12.md` / `audit_report_13.md` 시정)
+- **최상위 문서 HTTP 상태 독립 보존 (`DBG-F023`, `internal/browser/console.go`, `internal/browser/manager.go`)**: `mainDocResponses`·`confirmedMainStatus`와 `unclassifiedDocs`(인덱스 0 보존)를 서브프레임 `Document` 응답 목록과 독립적으로 분리해 `64`개 이상 하위 프레임 순차 로드에서도 본문 `200`/`404` 상태를 보존하며, 동일 문서 내 `#` 프래그먼트 이동(`loaderId == ""` · 해시 일치) 시 직전 확정 상태를 유지하고 서브프레임 `>= 400` 오류는 `ConsoleAndNetwork`에 계속 집계 (`docs/audit/remediation_13.md`)
+- **연결 해제·모드 전환 시 캡처 즉시 만료 (`IMP-F021`, `internal/browser/`, `frontend/src/`)**: `Status.CaptureEpoch` 전파 및 세대/시퀀스 가드(`createCapturePreviewStore`, `expireImageZoomPayload`, `App.svelte` / `MessageItem.svelte` / `VisualZoomModal.svelte`)를 통해 열린 트레이스 카드 썸네일·저장 버튼과 `VisualZoomModal`을 즉시 만료시키고 지연 비동기 `GetCapturePreview` 복원을 차단
+- **브라우저 URL 시크릿 마스킹 (`SEC-F016`, `internal/browser/capture.go`, `internal/advisor/loop.go`, `internal/session/session_store.go`, `internal/app/`)**: 스크린샷·트레이스 이벤트 및 `SessionStore.Save` JSON 기록 시 `secret.Sanitize`를 적용해 URL 내 민감 쿼리·토큰을 마스킹
+- **반응형 뷰포트 및 모델 캡처 치수 기준 명확화 (`XPF-F006`, `spec.md`, `v0.8_roadmap_handoff.md`, `DESIGN_DECISIONS.md`, `audit_roadmap.md`, `SettingsDrawer.svelte`)**: 세로형 프리셋(`768×1024`, `390×844`)과 모델 전달 상한(`width <= 1280 px`, `height <= 1024 px`, 총 픽셀 `<= 1,024,000 px`, `<= 2 MiB`)을 분리 정의 (`docs/audit/remediation_12.md`)
+
 ## [0.7.0] - 2026-11-30 (v0.7.0 Phase 3 Release)
 
 ### Added

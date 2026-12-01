@@ -1,6 +1,6 @@
 # CodeMentor Implementation Summary (`IMPLEMENTATION_SUMMARY.md`)
 
-**문서 버전:** `0.7.0`  
+**문서 버전:** `0.8.0`  
 **기준 명세:** [spec.md](spec.md), [designs.md](designs.md), [DESIGN_DECISIONS.md](DESIGN_DECISIONS.md)
 
 ---
@@ -11,7 +11,7 @@
    - 최상단 `CODEMENTOR_ASKPASS_MODE == "1"` 분기 시 즉시 루프백 `GIT_ASKPASS` 응답 출력 후 종료(`RunAskPassClient` + `ZeroBytes`).
    - `%LOCALAPPDATA%\CodeMentor\` 경로 확보 및 Redacted 로거 초기화.
    - `SecretStore`(`dpapi_windows.go`)가 `HKCU\Software\CodeMentor\InstallSalt`를 읽거나 최초 실행 시 32바이트 난수 솔트를 생성한다.
-   - `config.json`, `model_cache.json`, `handoff_registry.json` 로드 후 `420 × 680 px` Wails v3 `WebviewWindow`를 생성하고 9개 서비스(`WorkspaceService`, `ConfigSecretService`, `SearchService`, `SkillService`, `GitService`, `ChatService`, `HandoffService`, `WindowService`, `ExportService`)를 등록한다.
+   - `config.json`, `model_cache.json`, `handoff_registry.json` 로드 후 `420 × 680 px` Wails v3 `WebviewWindow`를 생성하고 10개 서비스(`WorkspaceService`, `ConfigSecretService`, `SearchService`, `SkillService`, `GitService`, `ChatService`, `HandoffService`, `WindowService`, `ExportService`, `BrowserService`)를 등록한다(부팅 시 브라우저는 항상 `OFF`).
 2. **초기 설정 및 모델·검색·스킬·Git 조회 (`ConfigSecretService` / `SearchService` / `SkillService` / `GitService`)**:
    - UI가 `GetConfig()`와 `GetSecretStatuses()`를 호출해 키 등록 여부만 확인한다(평문 미전달).
    - 사용자가 API 키/검색 키/Git PAT/SSH 패스프레이즈를 입력하면 DPAPI + Entropy로 암호화해 `vault.bin` v2(`llm:`, `search:`, `git:pat:`, `git:ssh_passphrase:`)에 기록하고, UI는 입력값과 미저장 시크릿 입력 상태를 즉시 소거한다.
@@ -43,12 +43,13 @@
 | `internal/skills` | `agentskills.io` 표준 앱 전용 `SKILL.md` 파서·검증기(`gopkg.in/yaml.v3`), `%LOCALAPPDATA%\CodeMentor\skills\` `os.OpenRoot`+리파스 포인트 격리 저장소, 3단계 점진적 로딩(Catalog `8 KiB`/Body `32 KiB`/Resource `32 KiB` `references/`·`assets/`), `scripts/` 실행 영구 비활성, `allowed-tools` Read-Only 교집합, 2종 AI 바이브 초안 생성기(디스크 미기록) | `gopkg.in/yaml.v3`, `internal/llm`, `internal/session` | `scripts/` subprocess 실행, 리포 로컬 `.agents/skills`/`.claude/skills` 자동 로딩, Hand-off 승격 |
 | `internal/llm/catalog` | 3종 제공자 `/models` 동적 조회 및 `ModelSpec`(`supportsReasoning` 포함) 정규화 (Zero-Hardcoding) | `internal/secret`, `internal/llm` | 정적 모델 목록 상수 |
 | `internal/llm/multimodal` | 4-Tier 분류, 매직바이트 검증, Pure-Go OOXML(`.docx`/`.xlsx`/`.pptx`)·HWPX(`.hwpx`)·Jupyter(`.ipynb`)·PDF(`pdf_extract.go` 한국어 `ToUnicode`/CIDFont) 추출 + `CapExtractedDocument` 상한, 대용량 텍스트 스마트 프리뷰 연계, HTTPS/오리진 검증 기반 Gemini Files API 업로드/폴링/삭제 | `archive/zip`, `encoding/xml`, `internal/secret` | 외부 CLI 프로세스, 무허가 파일 읽기 |
-| `internal/export` | Pure-Go OOXML `.docx` 생성(`Malgun Gothic`/`Consolas`, PNG 임베드), `PNG`/`JPG` 매직·용량 검증, UNC/리파스 차단 Edge/Chrome 탐색 + 강제 CSP HTML `--headless=new --print-to-pdf` | `archive/zip`, `encoding/xml`, `image/png`, `internal/session` | 워크스페이스 자동 쓰기, LLM 도구 등록 |
-| `internal/llm/providers` | Gemini / Anthropic / OpenAI-compat SSE 스트리밍(오류·비정상 EOF 처리), 추론 파라미터/시그니처, 프롬프트 캐싱·Tool Call 직렬화 | `internal/llm`, `internal/secret` | 파일시스템 직접 접근 |
-| `internal/advisor` | 6-슬롯 계층 시스템 프롬프트(고정 Prefix ①~③ + 동적 Tail ④ 마스터 프롬프트 · ⑤ 웹 검색 · ⑥ 스킬 카탈로그/명시 힌트), 동적 `web_search` 스키마·조건부 `web_extract`, `read_skill`/`read_skill_resource`/`propose_skill_draft`, 턴별 Hand-off 이중 승인, 도구 상한(`8/48KiB`, 웹/스킬 ON `10/64KiB`, 동시 ON `12/80KiB`, 웹 `4`회) | `internal/workspace`, `internal/handoff`, `internal/search`, `internal/skills`, `internal/llm/*` | 워크스페이스 일반 파일 쓰기, 스킬 스크립트 실행, `ExportService` 도구 노출 |
-| `internal/session` | `%LOCALAPPDATA%\CodeMentor\` 내 설정(`SearchConfig`·`SkillsConfig`·`GitConfig`·`RecentRemoteRepos`)·확장 `Paths`(`skills/`, `repos/`, `remote_handoffs/`, `known_hosts`)·모델캐시·`prompt_profiles.json`·세션(`SearchReads`·`SkillReads` 포함)·텔레메트리 | `encoding/json`, `os` | 사용자 프로젝트 폴더 쓰기 |
-| `internal/app` | Wails v3 `9`개 서비스(`79` 메서드) 파사드(`SearchService` 6, `SkillService` 10, `GitService` 16, `ExportService` 4 포함), 통합 모델 해석(`resolveModelTarget`), 백엔드 단일 예산(`EstimateTurnBudget`), `15`개 이벤트 송출 | 위 모든 `internal/*` | 비즈니스 로직 중복 구현 |
-| `frontend/src` | 스위스 컴팩트 UI, `WorkspaceStrip`(`LOCAL`/`GITHUB`/`GITLAB`/`GIT`·원격 브랜치 팝오버·`[↻]`·`[열기 ▾]`), `RemoteRepoModal`(URL/SSH TOFU), `ChatControlTelemetryBar`(`SEARCH`/`SKILLS`/`[100%]` 배율 팝오버), `MessageItem`(`▸ SEARCH`·`▸ SKILL`·`Skill 초안 승인 카드`·`[복사 ▾]`·`[저장 ▾]`), `SelectionToolbar`, `Composer` (`/` 스킬), `SkillAuthorModal`, `SettingsDrawer` 5탭(`모델`·`검색`·`스킬`·`Git`·`일반`), `#codementor-print-stage` 격리 인쇄 | `@wailsio/runtime`, Wails 생성 바인딩 | 평문 API 키·PAT 보관, 파일 IO |
+| `internal/export` | Pure-Go OOXML `.docx` 생성(`Malgun Gothic`/`Consolas`, PNG 임베드), `PNG`/`JPG` 매직·용량 검증, `internal/browser` 공용 Edge/Chrome 로케이터 위임 + 강제 CSP HTML `--headless=new --print-to-pdf` | `archive/zip`, `encoding/xml`, `image/png`, `internal/browser`, `internal/session` | 워크스페이스 자동 쓰기, LLM 도구 등록 |
+| `internal/browser` | 공용 Windows Edge/Chrome 탐색·보안 검증(`customBrowserPath` UNC/리파스 차단), `--headless=new` + Windows Job Object + `browser_tmp/` 격리 프로필, `127.0.0.1` IP-pinned 강제 프록시 + CDP `Fetch.enable` 2중 게이트(`external_web`/`local_preview`), `POST`/다운로드/다이얼로그 차단, 6단계 `click_safe`, 메모리 링 버퍼(`20`장) 캡처 | `github.com/coder/websocket`, `internal/search`, `internal/secret`, `internal/session` | 개인 브라우저 프로필·쿠키, 세션 JSON 이미지 저장, 무제한/타 로컬 포트 접근 |
+| `internal/llm/providers` | Gemini / Anthropic / OpenAI-compat SSE 스트리밍(오류·비정상 EOF 처리), 추론 파라미터/시그니처, 3사 멀티모달 `ToolResult.Parts` 이미지 어댑터, 프롬프트 캐싱·Tool Call 직렬화 | `internal/llm`, `internal/secret` | 파일시스템 직접 접근 |
+| `internal/advisor` | 6-슬롯 계층 시스템 프롬프트(고정 Prefix ①~③ + 동적 Tail ④~⑥: 마스터 프롬프트 · 웹 검색 · 스킬 카탈로그 · Agent Browser 상태/정책), 동적 `web_search`/`web_extract` · `read_skill`/`propose_skill_draft` · `browser_*` 5종 도구(Mode A 출처 검증, 턴당 브라우저 `6`회/캡처 `2`장, 합산 `+4회/+24 KiB`, `[UNTRUSTED BROWSER SNAPSHOT]` 격리, 비-Vision `0B` 보호), 턴별 Hand-off 이중 승인 | `internal/workspace`, `internal/handoff`, `internal/search`, `internal/skills`, `internal/browser`, `internal/llm/*` | 워크스페이스 일반 파일 쓰기, 스킬 스크립트 실행, `ExportService`/`BrowserService` UI 메서드 노출 |
+| `internal/session` | `%LOCALAPPDATA%\CodeMentor\` 내 설정(`SearchConfig`·`SkillsConfig`·`GitConfig`·`BrowserConfig`·`RecentRemoteRepos`·`RecentLocalPreviews`)·확장 `Paths`(`skills/`, `repos/`, `remote_handoffs/`, `known_hosts`, `browser_tmp/`)·모델캐시·`prompt_profiles.json`·세션(`SearchReads`·`SkillReads`·`BrowserReads` `0B` 메타 전용)·텔레메트리 | `encoding/json`, `os` | 사용자 프로젝트 폴더 쓰기, 런타임 브라우저 활성 모드 영속화 |
+| `internal/app` | Wails v3 `10`개 서비스(`85` 메서드) 파사드(`SearchService` 6, `SkillService` 10, `GitService` 16, `ExportService` 4, `BrowserService` 6 포함), 통합 모델 해석(`resolveModelTarget`), 백엔드 단일 예산(`EstimateTurnBudget`), `17`개 이벤트 송출, 워크스페이스 전환/종료 시 브라우저 자동 파기 | 위 모든 `internal/*` | 비즈니스 로직 중복 구현 |
+| `frontend/src` | 스위스 컴팩트 UI, `WorkspaceStrip`, `LocalPreviewBanner`(`28px`), `RemoteRepoModal`, `ChatControlTelemetryBar`(`SEARCH`/`SKILLS`/`BROWSER` 팝오버/`[100%]` 배율), `MessageItem`(`▸ SEARCH`·`▸ SKILL`·`▸ BROWSER` 지연 메모리 썸네일·`Skill 초안 카드`·`[복사 ▾]`·`[저장 ▾]`), `SelectionToolbar`, `VisualZoomModal`(Mermaid/Chart/스크린샷 확대 및 저장), `Composer`, `SkillAuthorModal`, `SettingsDrawer` 6탭(`모델`·`검색`·`스킬`·`Git`·`브라우저`·`일반`), `#codementor-print-stage` 격리 인쇄 | `@wailsio/runtime`, Wails 생성 바인딩 | 평문 API 키·PAT 보관, 파일 IO, 이미지 바이너리 디스크 기록 |
 
 ---
 
@@ -64,6 +65,7 @@
 - **`HandoffService`**: `ListHandoffDocs`, `ReadHandoffDoc`, `CreateHandoffDoc`, `UpdateHandoffDoc`, `DeleteHandoffDoc`, `ForceDeleteHandoffDoc`, `DraftHandoffFromSession`, `OpenHandoffFolder`
 - **`WindowService`**: `SetAlwaysOnTop`, `GetWindowState`, `SetContentScale`
 - **`ExportService`** *(v0.7.0 Phase 3 · UI 전용)*: `GetExportCapabilities`, `ExportDOCX`, `ExportImage`, `ExportPDF`
+- **`BrowserService`** *(v0.8.0 · UI 전용)*: `GetStatus`, `SetMode`, `Disconnect`, `TestLocalPreview`, `GetCapturePreview`, `SaveBrowserConfig`
 
 ### 3.2 Wails v3 Event Channels (`internal/app/events.go`)
 - `codementor:chat:state` (`ChatStateEvent`)
@@ -74,6 +76,7 @@
 - `codementor:chat:skill_read` (`SkillReadEvent`)
 - `codementor:chat:skill_draft` (`SkillDraftEvent`)
 - `codementor:chat:handoff_action` (`HandoffActionEvent`)
+- `codementor:chat:browser_read` (`BrowserReadEvent`)
 - `codementor:chat:done` (`ChatDoneEvent`)
 - `codementor:chat:error` (`ChatErrorEvent`)
 - `codementor:media:status` (`MediaStatusEvent`)
@@ -81,6 +84,7 @@
 - `codementor:handoff:updated` (`HandoffUpdatedEvent`)
 - `codementor:skills:updated` (`SkillsUpdatedEvent`)
 - `codementor:git:progress` (`GitProgressEvent`)
+- `codementor:browser:status` (`BrowserStatusEvent`)
 
 ---
 
@@ -88,7 +92,7 @@
 
 | 파일 | 상세 책임 |
 | --- | --- |
-| `main.go` | `CODEMENTOR_ASKPASS_MODE=1` 조기 종료 훅, `application.New`, `WebviewWindowOptions{Width: 420, Height: 680, MinWidth: 360, MinHeight: 540}`, 9개 서비스 등록, 종료 훅 연결 |
+| `main.go` | `CODEMENTOR_ASKPASS_MODE=1` 조기 종료 훅, `application.New`, `WebviewWindowOptions{Width: 420, Height: 680, MinWidth: 360, MinHeight: 540}`, 10개 서비스 등록, 종료 훅 연결 |
 | `internal/secret/dpapi_windows.go` | `CryptProtectData` / `CryptUnprotectData` Win32 호출, `copyAndFreeDataBlob` 비관리 메모리 소거(`clear`+`LocalFree`), `HKCU\Software\CodeMentor\InstallSalt` 관리 |
 | `internal/secret/zero.go` | `ZeroBytes(b []byte)` (`clear(b)` + `runtime.KeepAlive(b)`) |
 | `internal/secret/redactor.go` | 로그/에러/검색 쿼리 문자열에서 API 키·PAT·단일 토큰 URL·`ssh://user:pass@` 패턴 마스킹 (`[REDACTED]`) |
@@ -106,10 +110,13 @@
 | `internal/llm/catalog/*.go` | `gemini_catalog.go`, `anthropic_catalog.go`, `openai_catalog.go` API 응답 → `ModelSpec` 변환 |
 | `internal/llm/multimodal/office_extract.go` | Pure-Go `.docx`/`xlsx`/`.pptx`/`.hwpx`/`.ipynb` 추출, `CapExtractedDocument` (`64 KiB`/가용 예산 40% 연동·하한 `8 KiB`) + Zip-Bomb 방어 |
 | `internal/llm/multimodal/gemini_files.go` | `POST /upload/v1beta/files` Resumable Upload, `ACTIVE` 폴링, `DELETE` 정리 |
-| `internal/advisor/loop.go` | `SendMessage` 비동기 파이프라인, 6-슬롯 계층 & Prefix Pinning, Read-Only/웹/스킬/Hand-off Tool 루프(`8`~`12`회), 적응형 추론 폴백, 취소 컨텍스트 관리 |
+| `internal/browser/{types,policy,fetch_guard,proxy,cdp,snapshot,capture,console,interact,locator,manager}.go` | Headless Edge/Chrome CDP 연결·세션 수명주기, Fail-Closed `OFF` 기본값, 루프백/SSRF·이그레스 가드, 메모리 한정 캡처 미리보기(`browser_tmp/` 격리), idle/워크스페이스 전환 자동 해제 |
+| `internal/app/browser_service.go` | UI 전용 `BrowserService` (`GetStatus`, `SetMode`, `Disconnect`, `TestLocalPreview`, `GetCapturePreview`, `SaveBrowserConfig`) 및 상태 이벤트 발행 |
+| `internal/export/browser_locator.go` | PDF 내보내기·Agent Browser 간 `config.browser.customBrowserPath` 우선 탐색 경로 공유(`ResolveBrowserExecutable`) |
+| `internal/advisor/loop.go` | `SendMessage` 비동기 파이프라인, 6-슬롯 계층 & Prefix Pinning, Read-Only/웹/브라우저/스킬/Hand-off Tool 루프(`8`~`12`회), 적응형 추론 폴백, 취소 컨텍스트 관리 |
 | `frontend/src/styles/tokens.css` | `designs.md` §4의 모든 CSS 변수 및 `--content-scale` 콘텐츠 전용 배율 토큰 정의 |
-| `frontend/src/lib/{bridge,clipboard,exportCapture,tokens,markdown,richRender}.ts` | Wails `9` 서비스·`15` 이벤트 래퍼, 2-모드/원문/TSV 클립보드, DOCX 블록/2x 이미지/A4 인쇄 내보내기 캡처, 토큰·캐시·컨텍스트 점유율 계산, `markdown-it`+`DOMPurify`+`highlight.js`+`KaTeX`+`Mermaid`+`Chart.js` 오프라인 렌더러 |
-| `frontend/src/components/` | `HeaderBar`, `WorkspaceStrip`, `ChatControlTelemetryBar`, `MessageFeed`, `MessageItem`, `Composer`, `SelectionToolbar`, `VisualZoomModal`, `SkillAuthorModal`, `RemoteRepoModal`, `FilesDrawer`, `HandoffDrawer`, `SessionsDrawer`, `SettingsDrawer` |
+| `frontend/src/lib/{bridge,browserUi,clipboard,exportCapture,tokens,markdown,richRender}.ts` | Wails `10` 서비스·`17` 이벤트 래퍼, 브라우저 칩/루프백 포맷 헬퍼, 2-모드/원문/TSV 클립보드, DOCX 블록/2x 이미지/A4 인쇄 내보내기 캡처, 토큰·캐시·컨텍스트 점유율 계산, `markdown-it`+`DOMPurify`+`highlight.js`+`KaTeX`+`Mermaid`+`Chart.js` 오프라인 렌더러 |
+| `frontend/src/components/` | `HeaderBar`, `WorkspaceStrip`, `LocalPreviewBanner`, `ChatControlTelemetryBar`, `MessageFeed`, `MessageItem`, `Composer`, `SelectionToolbar`, `VisualZoomModal`, `SkillAuthorModal`, `RemoteRepoModal`, `FilesDrawer`, `HandoffDrawer`, `SessionsDrawer`, `SettingsDrawer` |
 
 ---
 
@@ -266,3 +273,31 @@
 
 ### 13.3 Phase 3 잔여 확인 사항
 - 실제 인터넷상 GitHub/GitLab 유료/사내 서버에 대한 SSH/HTTPS 클론 및 `gh`/`glab` 실제 키체인 연동은 로컬 mock CLI/bare 동작 검증으로 대체되었으며, 실환경 검증은 대상 호스트 URL 연결 및 `Settings > Git > [연결 테스트]`로 확인한다.
+
+---
+
+## 14. 구현 및 검증 증빙 (`v0.8.0` Agent Browser)
+
+### 14.1 Phase 1~3 핵심 구현 요약 (`docs/handoff/v0.8_roadmap_handoff.md` 기준)
+- **Go 백엔드 (`internal/browser/`, `internal/export/browser_locator.go`, `internal/session/`, `internal/advisor/`, `internal/app/`)**: Headless Edge/Chrome CDP 세션 관리(`OFF` Fail-Closed 기본 부팅, `TestLocalPreview` 루프백 검증 및 `SetMode` 상호배타 전환), UI 전용 `BrowserService`(`GetStatus`, `SetMode`, `Disconnect`, `TestLocalPreview`, `GetCapturePreview`, `SaveBrowserConfig`)와 채팅 어드바이저 도구 경계 분리, `config.browser.customBrowserPath`의 PDF 내보내기·브라우저 간 경로 공유(`ResolveBrowserExecutable`), 워크스페이스 전환/닫기·앱 `Shutdown` 시 자동 `Disconnect`, 메모리 한정 캡처 미리보기(`Disconnect` 시 만료 및 세션 JSON 바이너리 `0B` 유지), `codementor:chat:browser_read`·`codementor:browser:status` 포함 `17`개 이벤트 채널 연동.
+- **프론트엔드 UI (`frontend/src/`)**: `bridge.ts` (`10` 서비스·`17` 이벤트 래퍼), `browserUi.ts` 순수 포맷·검증 헬퍼, `LocalPreviewBanner.svelte`(`ModeLocalPreview` 상시 연결 해제 배너), `ChatControlTelemetryBar.svelte` (`BROWSER` 칩/3-모드 팝오버/`420×680`·`360px` 반응형 줄바꿈), `SettingsDrawer.svelte` (`브라우저` 6번째 탭), `MessageItem.svelte` (`BROWSER · N건` 접이식 트레이스·지연 캡처 조회·만료 placeholder), `VisualZoomModal.svelte` (스크린샷 확대 및 이미지 저장).
+
+### 14.2 `v0.8.0` 마감 검증 게이트 및 바이너리 산출물
+1. **클린 Windows 릴리즈 빌드 & 통합 `-race` 검증 (`$env:GOFLAGS="-p=1"; .\build.ps1 -Clean -Race`, MinGW `gcc`, `Elapsed: 2,074.66s`)**:
+   - `Version metadata`: `0.8.0`
+   - `npm run check` (`svelte-check --tsconfig ./tsconfig.json`): `0 errors and 0 warnings`
+   - `npm test`: `5/5` 스크립트 통과 (`markdown.ts + DOMPurify(jsdom)` `44.57ms`, `skillMarkdown.ts`, `test-clipboard.mjs`, `test-export.mjs`, `browserUi assertions passed.`)
+   - `npm run build` (`vite v8.4.0`): `1887 modules transformed` (`7m` / `419.9s`)
+   - `go vet ./...`: 경고 `0`건 통과
+   - `go test -race -count=1 ./internal/...`: `15/15` 패키지 전체 통과, 데이터 경합 `0`건 (`advisor` `2.463s`, `app` `10.029s`, `browser` `15.280s`, `export` `4.101s`, `gitremote` `2.756s`, `handoff` `1.846s`, `llm` `2.166s`, `llm/catalog` `2.387s`, `llm/multimodal` `9.708s`, `llm/providers` `2.539s`, `search` `2.570s`, `secret` `1.966s`, `session` `2.276s`, `skills` `2.832s`, `workspace` `2.335s`)
+   - `wails3 generate bindings -f '-tags production -trimpath -buildvcs=false -ldflags="-w -s -H windowsgui"' -clean=true -ts -i`: `Processed: 275 Packages, 10 Services, 85 Methods, 13 Enums, 90 Models, 17 Events in 13.3052997s` (`frontend/bindings/` 잔여 `.js` `0`건)
+2. **프로덕션 실행 파일 (`D:\go\CodeMentor\bin\CodeMentor.exe`)**:
+   - 크기: `24,145,408 bytes (23.03 MiB)`
+   - SHA-256: `DDB48253B1AA8098BF62D7DA0E6FACD6C0AA1DB01C4C7450F90C42F17782EAB1`
+   - 버전 메타데이터: `ProductName = CodeMentor`, `ProductVersion = 0.8.0`, `FileVersion = 0.8.0`
+3. **감사 시정 기록**:
+   - 12차 감사: [`docs/audit/remediation_12.md`](file:///d:/go/CodeMentor/docs/audit/remediation_12.md) (`DBG-F023`, `IMP-F021`, `SEC-F016`, `XPF-F006` 시정)
+   - 13차 감사: [`docs/audit/remediation_13.md`](file:///d:/go/CodeMentor/docs/audit/remediation_13.md) (`DBG-F023` 잔여 — `64+` 하위 프레임 로드 및 동일 문서 `#` 프래그먼트 이동 본문 HTTP 상태 보존 시정, 13차·12차 통합 회귀 PASS)
+
+### 14.3 `v0.8.0` 잔여 수동 확인 사항
+- 가시적 Windows 데스크톱 WebView2 실창(`420×680` / `360×540`)에서의 라이브 HTTPS 대상 및 로컬 개발 서버 E2E 렌더링·상호작용 확인은 수동 데스크톱 실행 점검 항목으로 남아 있다.

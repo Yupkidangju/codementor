@@ -56,6 +56,7 @@ type ToolResult struct {
 	CallID  string
 	Name    string
 	Content string
+	Parts   []ContentPart // optional transient multimodal parts (never stored in session JSON)
 	IsError bool
 }
 

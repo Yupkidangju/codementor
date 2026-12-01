@@ -8,10 +8,11 @@
 
   interface Props {
     visual: VisualZoomPayload | null;
+    onSaveImage?: (dataUri: string, mimeType: string, suggestedName: string, captureId?: string) => void;
     onClose: () => void;
   }
 
-  let { visual, onClose }: Props = $props();
+  let { visual, onSaveImage, onClose }: Props = $props();
 
   let showSource = $state(false);
   let copied = $state(false);
@@ -30,7 +31,7 @@
     const el = stageEl;
     const current = visual;
     const isSource = showSource;
-    if (!el || !current || isSource) return;
+    if (!el || !current || isSource || current.kind === 'image') return;
 
     let aborted = false;
     void renderVisualIntoContainer(el, current.kind, current.code, {
@@ -79,22 +80,57 @@
   >
     <header class="zoom-head">
       <div class="zoom-title-wrap">
-        <span class="zoom-badge mono">{visual.kind === 'mermaid' ? 'MERMAID' : 'CHART.JS'}</span>
-        <span class="zoom-title">확대 보기</span>
+        <span class="zoom-badge mono">
+          {visual.kind === 'image' ? 'SCREENSHOT' : visual.kind === 'mermaid' ? 'MERMAID' : 'CHART.JS'}
+        </span>
+        <span class="zoom-title">{visual.title || '확대 보기'}</span>
       </div>
       <div class="zoom-actions">
-        <button type="button" class="z-btn" onclick={() => (showSource = !showSource)}>
-          {showSource ? '렌더 보기' : '코드 보기'}
-        </button>
-        <button type="button" class="z-btn" onclick={copySource}>
-          {copied ? '복사됨' : '복사'}
-        </button>
+        {#if visual.kind === 'image'}
+          {#if onSaveImage && visual.imageDataUri && !visual.imageExpired}
+            <button
+              type="button"
+              class="z-btn"
+              onclick={() =>
+                onSaveImage?.(
+                  visual?.imageDataUri || '',
+                  visual?.imageMimeType || 'image/png',
+                  visual?.title || 'browser_screenshot',
+                  visual?.captureId
+                )
+              }
+            >
+              이미지 저장
+            </button>
+          {/if}
+        {:else}
+          <button type="button" class="z-btn" onclick={() => (showSource = !showSource)}>
+            {showSource ? '렌더 보기' : '코드 보기'}
+          </button>
+          <button type="button" class="z-btn" onclick={copySource}>
+            {copied ? '복사됨' : '복사'}
+          </button>
+        {/if}
         <button type="button" class="z-btn primary" onclick={onClose}>닫기</button>
       </div>
     </header>
 
     <div class="zoom-body">
-      {#if showSource}
+      {#if visual.kind === 'image'}
+        <div class="zoom-stage">
+          {#if visual.imageDataUri && !visual.imageExpired}
+            <img
+              class="zoom-image"
+              src={visual.imageDataUri}
+              alt={visual.title || '브라우저 스크린샷'}
+            />
+          {:else}
+            <div class="zoom-expired mono" role="status">
+              연결 해제 또는 세션 만료로 이미지를 표시할 수 없습니다 (메타데이터만 보관)
+            </div>
+          {/if}
+        </div>
+      {:else if showSource}
         <pre class="zoom-source"><code>{visual.code}</code></pre>
       {:else}
         <div class="zoom-stage" bind:this={stageEl}></div>
@@ -205,6 +241,33 @@
   .zoom-stage :global(svg) {
     max-width: 100%;
     height: auto;
+  }
+
+  .zoom-image {
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-surface);
+  }
+
+  .zoom-expired {
+    padding: 14px 16px;
+    border: 1px dashed var(--border-strong);
+    background: var(--bg-surface);
+    color: var(--ink-muted);
+    font-size: 11.5px;
+    text-align: center;
+  }
+
+  .zoom-title-wrap {
+    min-width: 0;
+  }
+
+  .zoom-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .zoom-source {

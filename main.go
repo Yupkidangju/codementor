@@ -36,6 +36,7 @@ func main() {
 			application.NewService(rt.HandoffService),
 			application.NewService(rt.WindowService),
 			application.NewService(rt.ExportService),
+			application.NewService(rt.BrowserService),
 		},
 		Assets: application.AssetOptions{
 			Handler: application.AssetFileServerFS(assets),

@@ -168,6 +168,8 @@ func (s *ChatService) EstimateTurnBudget(req EstimateTurnBudgetRequest) (multimo
 		EnabledSkillIDs:              enabledSkillIDs,
 		SkillsCatalog:                skillCat.Text,
 		ExplicitSkills:               explicitSkills,
+		Browser:                      s.rt.BrowserManager,
+		BrowserConfig:                cfg.Browser,
 		History:                      sess.Messages,
 		UserPrompt:                   estPrompt,
 	}, attachToks)
@@ -580,6 +582,8 @@ func (s *ChatService) SendMessage(req SendMessageRequest) (SendMessageAck, error
 			EnabledSkillIDs:              enabledSkillIDs,
 			SkillsCatalog:                skillCat.Text,
 			ExplicitSkills:               explicitSkills,
+			Browser:                      s.rt.BrowserManager,
+			BrowserConfig:                cfg.Browser,
 			History:                      priorHistory,
 			UserPrompt:                   effectivePrompt,
 		}, estAttachToks)
@@ -613,6 +617,7 @@ func (s *ChatService) SendMessage(req SendMessageRequest) (SendMessageAck, error
 		var collectedSearchReads []session.SearchReadRecord
 		var collectedSkillReads []session.SkillReadRecord
 		var collectedSkillDrafts []skills.SkillDraft
+		var collectedBrowserReads []session.BrowserReadRecord
 		var collectedHandoffs []session.HandoffActionRecord
 
 		turnRes, turnErr := advisor.ExecuteTurn(runCtx, advisor.TurnRequest{
@@ -647,6 +652,8 @@ func (s *ChatService) SendMessage(req SendMessageRequest) (SendMessageAck, error
 			EnabledSkillIDs:              enabledSkillIDs,
 			SkillsCatalog:                skillCat.Text,
 			ExplicitSkills:               explicitSkills,
+			Browser:                      s.rt.BrowserManager,
+			BrowserConfig:                cfg.Browser,
 			History:                      priorHistory,
 			ExistingRefs:                 sess.RemoteFiles,
 			UserPrompt:                   effectivePrompt,
@@ -712,6 +719,16 @@ func (s *ChatService) SendMessage(req SendMessageRequest) (SendMessageAck, error
 					Draft:     draft,
 				})
 			},
+			OnBrowserRead: func(rec session.BrowserReadRecord) {
+				rec.URL = secret.Sanitize(rec.URL)
+				collectedBrowserReads = append(collectedBrowserReads, rec)
+				s.rt.emit(EventChatBrowserRead, BrowserReadEvent{
+					SessionID: sessID,
+					RunID:     runID,
+					MessageID: assistantMsgID,
+					Record:    rec,
+				})
+			},
 			OnHandoffAction: func(act session.HandoffActionRecord) {
 				collectedHandoffs = append(collectedHandoffs, act)
 				_ = ws.Rescan()
@@ -756,6 +773,7 @@ func (s *ChatService) SendMessage(req SendMessageRequest) (SendMessageAck, error
 			len(collectedSearchReads) > 0 ||
 			len(collectedSkillReads) > 0 ||
 			len(collectedSkillDrafts) > 0 ||
+			len(collectedBrowserReads) > 0 ||
 			len(collectedHandoffs) > 0
 
 		if turnErr != nil {
@@ -771,7 +789,7 @@ func (s *ChatService) SendMessage(req SendMessageRequest) (SendMessageAck, error
 						ws.WorkspaceHash(), sessID, assistantMsgID, mode, spec.ID, reasoning,
 						promptProfile.ID, promptProfile.Name,
 						"cancelled", "", partialBody, turnRes.ThoughtText,
-						collectedReads, collectedSearchReads, collectedSkillReads, toSkillDraftRecords(collectedSkillDrafts), collectedHandoffs, turnRes,
+						collectedReads, collectedSearchReads, collectedSkillReads, toSkillDraftRecords(collectedSkillDrafts), collectedBrowserReads, collectedHandoffs, turnRes,
 					); saveErr != nil {
 						s.rt.emit(EventChatError, ChatErrorEvent{
 							SessionID: sessID,
@@ -819,7 +837,7 @@ func (s *ChatService) SendMessage(req SendMessageRequest) (SendMessageAck, error
 					ws.WorkspaceHash(), sessID, assistantMsgID, mode, spec.ID, reasoning,
 					promptProfile.ID, promptProfile.Name,
 					"error", sanErr, partialBody, turnRes.ThoughtText,
-					collectedReads, collectedSearchReads, collectedSkillReads, toSkillDraftRecords(collectedSkillDrafts), collectedHandoffs, turnRes,
+					collectedReads, collectedSearchReads, collectedSkillReads, toSkillDraftRecords(collectedSkillDrafts), collectedBrowserReads, collectedHandoffs, turnRes,
 				); saveErr != nil {
 					saveFailed = true
 					sanErr = secret.Sanitize(fmt.Sprintf("%s (부분 답변 저장 실패 — 화면의 응답을 복사해 보존하세요: %v)", sanErr, saveErr))
@@ -857,7 +875,7 @@ func (s *ChatService) SendMessage(req SendMessageRequest) (SendMessageAck, error
 			ws.WorkspaceHash(), sessID, assistantMsgID, mode, spec.ID, reasoning,
 			promptProfile.ID, promptProfile.Name,
 			"complete", "", turnRes.AssistantText, turnRes.ThoughtText,
-			turnRes.ToolReads, turnRes.SearchReads, turnRes.SkillReads, toSkillDraftRecords(turnRes.SkillDrafts), turnRes.HandoffActions, turnRes,
+			turnRes.ToolReads, turnRes.SearchReads, turnRes.SkillReads, toSkillDraftRecords(turnRes.SkillDrafts), turnRes.BrowserReads, turnRes.HandoffActions, turnRes,
 		); saveErr != nil {
 			s.rt.emit(EventChatError, ChatErrorEvent{
 				SessionID: sessID,
@@ -1015,6 +1033,7 @@ func (s *ChatService) appendAssistantAndSave(
 	searchReads []session.SearchReadRecord,
 	skillReads []session.SkillReadRecord,
 	skillDrafts []session.SkillDraftRecord,
+	browserReads []session.BrowserReadRecord,
 	handoffs []session.HandoffActionRecord,
 	res advisor.TurnResult,
 ) error {
@@ -1054,6 +1073,15 @@ func (s *ChatService) appendAssistantAndSave(
 		sess.SessionUsage.ContextTokens = usage.ContextTokens
 	}
 
+	var cleanBrowserReads []session.BrowserReadRecord
+	if len(browserReads) > 0 {
+		cleanBrowserReads = make([]session.BrowserReadRecord, len(browserReads))
+		copy(cleanBrowserReads, browserReads)
+		for i := range cleanBrowserReads {
+			cleanBrowserReads[i].URL = secret.Sanitize(cleanBrowserReads[i].URL)
+		}
+	}
+
 	sess.Messages = append(sess.Messages, session.ChatMessage{
 		MessageID:         msgID,
 		Role:              "assistant",
@@ -1070,6 +1098,7 @@ func (s *ChatService) appendAssistantAndSave(
 		SearchReads:       searchReads,
 		SkillReads:        skillReads,
 		SkillDrafts:       skillDrafts,
+		BrowserReads:      cleanBrowserReads,
 		HandoffActions:    handoffs,
 		Usage:             &usage,
 		CreatedAt:         now,

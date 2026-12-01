@@ -24,20 +24,32 @@ type ExportService struct {
 
 func newExportService(rt *Runtime) *ExportService {
 	s := &ExportService{
-		rt:         rt,
-		findBrowse: export.LocateSystemBrowser,
+		rt: rt,
 	}
 	s.saveDialog = s.defaultSaveFileDialog
 	return s
 }
 
+func (s *ExportService) resolveBrowser() (string, string, bool) {
+	if s.findBrowse != nil {
+		return s.findBrowse()
+	}
+	customPath := ""
+	if s.rt != nil && s.rt.ConfigStore != nil {
+		if cfg, err := s.rt.ConfigStore.LoadConfig(); err == nil {
+			customPath = strings.TrimSpace(cfg.Browser.CustomBrowserPath)
+		}
+	}
+	name, exePath, err := export.ResolveBrowserExecutable(customPath)
+	if err != nil {
+		return "", "", false
+	}
+	return name, exePath, true
+}
+
 // GetExportCapabilities reports whether direct headless browser PDF export is available locally.
 func (s *ExportService) GetExportCapabilities() (export.Capabilities, error) {
-	finder := s.findBrowse
-	if finder == nil {
-		finder = export.LocateSystemBrowser
-	}
-	name, exePath, ok := finder()
+	name, exePath, ok := s.resolveBrowser()
 	return export.Capabilities{
 		PDFDirectAvailable: ok,
 		BrowserName:        name,
@@ -106,11 +118,7 @@ func (s *ExportService) ExportPDF(req export.PDFExportRequest) (export.ExportRes
 	if strings.TrimSpace(req.BodyHTML) == "" {
 		return export.ExportResult{}, export.ErrEmptyExportContent
 	}
-	finder := s.findBrowse
-	if finder == nil {
-		finder = export.LocateSystemBrowser
-	}
-	_, browserPath, ok := finder()
+	_, browserPath, ok := s.resolveBrowser()
 	if !ok {
 		return export.ExportResult{
 			FallbackPrintRequired: true,

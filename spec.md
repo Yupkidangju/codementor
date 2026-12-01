@@ -1,8 +1,8 @@
 # CodeMentor Master Specification (`spec.md`)
 
-**문서 버전:** `0.7.0`  
-**기준일:** 2026-11-30  
-**상태:** v0.7.0 Release Specification (`ExportService` UI-only `DOCX`/`PNG·JPG`/`PDF` 파일 내보내기 & 한국어 PDF 텍스트 레이어 추출 통합)
+**문서 버전:** `0.8.0`  
+**기준일:** 2026-12-01  
+**상태:** v0.8.0 Release Specification (`Agent Browser` — Headless Edge/Chrome 경량 CDP 라이브 웹·로컬 프리뷰 멀티모달 그라운딩 통합)
 
 ---
 
@@ -20,7 +20,7 @@
 | 항목 | 확정 값 |
 | --- | --- |
 | **프로젝트명** | `CodeMentor` |
-| **기준 버전** | `0.7.0` |
+| **기준 버전** | `0.8.0` |
 | **제품 성격** | 원본 코드·로컬 데이터 비수정(Zero-Edit) 워크스페이스 기반 AI 코드·산출물 리뷰/설계 조언자 데스크톱 앱 |
 | **실행 형태** | 단일 GUI 데스크톱 애플리케이션 (Windows 10/11 우선 지원) |
 | **대상 사용자** | IDE나 작업창 옆에 작은 창을 띄워 독립된 제3자의 코드 리뷰, 설계 트레이드오프 검토, 산출물 평가, Hand-off 문서 초안 작성을 받고 싶은 개발자/기획자 |
@@ -787,13 +787,39 @@ type RecentRemoteEntry struct {
     LastOpenedAt string `json:"lastOpenedAt"`
 }
 
+// BrowserConfig, BrowserReadRecord (v0.7.1 Phase 1 선행 스키마 — 런타임 모드/승인 오리진은 비영속, 이미지 바이너리 0B)
+type BrowserConfig struct {
+    CustomBrowserPath         string `json:"customBrowserPath,omitempty"`
+    DefaultViewport           string `json:"defaultViewport"`           // "desktop" | "tablet" | "mobile" (기본 "desktop")
+    IdleTimeoutMinutes        int    `json:"idleTimeoutMinutes"`        // 기본 10 (3..30)
+    AllowArbitraryPublicHttps bool   `json:"allowArbitraryPublicHttps"` // 기본 false
+}
+
+type BrowserReadRecord struct {
+    ToolName    string `json:"toolName"`
+    Mode        string `json:"mode"`
+    Action      string `json:"action,omitempty"`
+    URL         string `json:"url"`
+    Viewport    string `json:"viewport,omitempty"`
+    StatusCode  int    `json:"statusCode,omitempty"`
+    ConsoleErrs int    `json:"consoleErrs,omitempty"`
+    NetworkErrs int    `json:"networkErrs,omitempty"`
+    BytesRead   int    `json:"bytesRead"`
+    Width       int    `json:"width,omitempty"`
+    Height      int    `json:"height,omitempty"`
+    CaptureID   string `json:"captureId,omitempty"`
+    MimeType    string `json:"mimeType,omitempty"`
+    DurationMs  int64  `json:"durationMs"`
+    ErrorCode   string `json:"errorCode,omitempty"`
+}
+
 // ChatMessageStatus: "" | "complete" | "cancelled" | "error"
-// ChatMessage: ..., ToolReads, SearchReads, SkillReads, SkillDrafts, HandoffActions, Usage
+// ChatMessage: ..., ToolReads, SearchReads, SkillReads, SkillDrafts, BrowserReads, HandoffActions, Usage
 // ChatSession: ..., PromptProfileID, PinnedProjectMap, PinnedWorkspaceRules, PinnedWorkspaceRulesToks, PinnedWorkspaceRuleFiles, PinnedWorkspaceRulesCaptured
-// AppConfig: ..., ActivePromptProfileID, AutoLoadWorkspaceRules, Search, Skills, Git, LastWorkspace, RecentRemoteRepos
+// AppConfig: ..., ActivePromptProfileID, AutoLoadWorkspaceRules, Search, Skills, Git, Browser, LastWorkspace, RecentRemoteRepos, RecentLocalPreviews
 ```
 
-### 11.3 Wails v3 Service Method Contracts (`9` 서비스, `79` 메서드)
+### 11.3 Wails v3 Service Method Contracts (`10` 서비스, `85` 메서드)
 
 | 서비스명 | 메서드 시그니처 | 설명 |
 | --- | --- | --- |
@@ -872,12 +898,18 @@ type RecentRemoteEntry struct {
 | | `DeleteCachedRepo(repoKey string) error` | 개별 캐시 삭제 (현재 열린 레포면 연결 해제 후 삭제, `.unrecovered` 마커 정리) |
 | | `ListLegacyRemoteHistories() ([]LegacyRemoteHistoryCandidate, error)` | 포트 구분 이전 형식의 모호·미연결 원격 대화/인계 문서 복구 후보 조회 |
 | | `AdoptLegacyRemoteHistory(legacyHash string) (workspace.WorkspaceSummary, error)` | 사용자가 확인한 구버전 원격 대화·인계 문서를 현재 열린 원격 저장소로 승계 (일부 실패 시 남은 수량 경고 갱신 및 `ERR_LEGACY_MIGRATION_PARTIAL` 반환) |
-| `ExportService` | `GetExportCapabilities() (export.Capabilities, error)` | 검증된 로컬 Edge/Chrome 실행 파일 유무(`pdfDirectAvailable`) 및 지원 내보내기 포맷 조회 *(UI 전용, LLM 도구 미등록)* |
+| `ExportService` | `GetExportCapabilities() (export.Capabilities, error)` | 검증된 로컬 Edge/Chrome 실행 파일 유무(`pdfDirectAvailable`, `config.browser.customBrowserPath` 공용 경로 반영) 및 지원 내보내기 포맷 조회 *(UI 전용, LLM 도구 미등록)* |
 | | `ExportDOCX(req export.DocxExportRequest) (export.ExportResult, error)` | 구조화 문서 블록(`ExportBlock`, 문단·인용·목록의 `TextRun` 인라인 서식 `Runs`/`ItemRuns`, 다단계 중첩 목록 `ListItems`[`Depth`/`Ordered`/`Index`/`Runs`] 포함) + 검증된 PNG 이미지를 Pure-Go OOXML(`.docx`)로 생성 후 OS `SaveFileDialog` 경로에 원자 저장(단독 시각/코드 블록 루트 및 선택 영역 라이브 차트/인라인 조상 서식 실체화 전달 포함) *(UI 전용)* |
 | | `ExportImage(req export.ImageExportRequest) (export.ExportResult, error)` | 프론트엔드 2x 캡처 PNG/JPG(base64 ≤ 25 MiB, 매직 바이트 검증)를 OS `SaveFileDialog` 경로에 원자 저장 *(UI 전용)* |
-| | `ExportPDF(req export.PDFExportRequest) (export.ExportResult, error)` | DOMPurify+Go 재정화 HTML + 강제 CSP 메타(`default-src 'none'`)를 격리 Edge/Chrome `--headless=new --disable-javascript --print-to-pdf`로 변환 후 `SaveFileDialog` 저장 (브라우저 부재 시 `FallbackPrintRequired: true` 반환) *(UI 전용)* |
+| | `ExportPDF(req export.PDFExportRequest) (export.ExportResult, error)` | DOMPurify+Go 재정화 HTML + 강제 CSP 메타(`default-src 'none'`)를 격리 Edge/Chrome(`config.browser.customBrowserPath` 공용 경로 반영) `--headless=new --disable-javascript --print-to-pdf`로 변환 후 `SaveFileDialog` 저장 (브라우저 부재 시 `FallbackPrintRequired: true` 반환) *(UI 전용)* |
+| `BrowserService` | `GetStatus() (browser.Status, error)` | 현재 런타임 브라우저 모드(`off`/`external_web`/`local_preview`), 연결·실행 상태, 승인 오리진, 현재 URL/제목, 뷰포트 및 시스템 Edge/Chrome 진단(`Diagnostics`) 조회 *(UI 전용, LLM 도구 미등록)* |
+| | `SetMode(mode browser.BrowserMode, approvedLocalOrigin string) (browser.Status, error)` | 상호 배타 브라우저 모드 전환(전환 시 기존 브라우저·임시 프로필·메모리 캡처 즉시 파기; `local_preview` 시 단일 루프백 오리진 정규화·검증 및 `recentLocalPreviews` 기록; 워크스페이스 전환 중 차단) *(UI 전용)* |
+| | `Disconnect() (browser.Status, error)` | 실행 중 Headless 브라우저 즉시 종료, `browser_tmp/` 삭제, 메모리 링 버퍼 소거 후 `mode = "off"` 복귀 및 `codementor:browser:status` 발행 *(UI 전용, 비상 정지용 항상 허용)* |
+| | `TestLocalPreview(rawOrigin string) (browser.LocalProbeResult, error)` | 사용자 명시 `[연결 테스트]` 시 루프백 단일 오리진(`http://localhost:<port>`/`127.0.0.1:<port>`) 1회 HTTP GET 연결 및 제목/상태 확인(타 호스트·리다이렉트 차단) *(UI 전용)* |
+| | `GetCapturePreview(captureID string) (browser.CapturePreview, error)` | 현재 앱 세션 메모리 링 버퍼(`20`장)의 캡처 PNG/JPEG Data URI 조회(재시작·만료·모드 해제 시 `Expired: true`, 디스크 미보관) *(UI 전용)* |
+| | `SaveBrowserConfig(cfg session.BrowserConfig) (session.BrowserConfig, error)` | `CustomBrowserPath`(비어 있지 않으면 `ValidateBrowserExecutablePath` 선검증), `DefaultViewport`, `IdleTimeoutMinutes(3..30)`, `AllowArbitraryPublicHttps` 정규화·저장 및 `codementor:browser:status` 갱신 발행 *(UI 전용)* |
 
-### 11.4 Wails v3 Event Contracts
+### 11.4 Wails v3 Event Contracts (`17`종)
 
 | 이벤트명 | 페이로드 타입 | 발행 시점 및 핵심 필드 |
 | --- | --- | --- |
@@ -888,6 +920,7 @@ type RecentRemoteEntry struct {
 | `codementor:chat:search_read` | `SearchReadEvent` | `{ sessionId, runId, messageId, record: SearchReadRecord }` — `web_search`/`web_extract` 실행 직후 (성공·폴백·`ERR_SEARCH_QUOTA` 포함) |
 | `codementor:chat:skill_read` | `SkillReadEvent` | `{ sessionId, runId, messageId, record: SkillReadRecord }` — `read_skill`/`read_skill_resource` 실행 직후 |
 | `codementor:chat:skill_draft` | `SkillDraftEvent` | `{ sessionId, runId, messageId, draft: SkillDraft }` — 채팅 중 `propose_skill_draft` 호출 시 승인 카드 표시(디스크 미기록) |
+| `codementor:chat:browser_read` | `BrowserReadEvent` | `{ sessionId, runId, messageId, record: BrowserReadRecord }` — `browser_open`/`snapshot`/`screenshot`/`console_network`/`interact` 실행 직후 (메타데이터 전용) |
 | `codementor:chat:handoff_action` | `HandoffActionEvent` | `{ sessionId, runId, messageId, action: HandoffActionRecord }` — AI가 `_codementor_handoff/` 문서 자동 생성/갱신 직후 |
 | `codementor:chat:done` | `ChatDoneEvent` | `{ sessionId, runId, messageId, finishReason, usage: TokenUsage, handoffEligible }` |
 | `codementor:chat:error` | `ChatErrorEvent` | `{ sessionId, runId, code, message, retryable }` (Redactor 통과 필수) |
@@ -896,12 +929,13 @@ type RecentRemoteEntry struct {
 | `codementor:handoff:updated` | `HandoffUpdatedEvent` | `{ workspaceHash, docs: []HandoffDocMeta }` — 생성/수정/삭제 직후 |
 | `codementor:skills:updated` | `SkillsUpdatedEvent` | `{ skills: []SkillMeta, catalogBytes, exceedsRecommended }` — 스킬 저장·삭제·토글·가져오기 직후 |
 | `codementor:git:progress` | `GitProgressEvent` | `{ stage: "diagnosing" \| "cloning" \| "syncing" \| "scanning", message, percent }` — 원격 Git 작업 진행 중 |
+| `codementor:browser:status` | `BrowserStatusEvent` | `{ mode, connected, running, approvedOrigin, currentUrl, pageTitle, viewport, browserName, browserPath, diagnostics, error }` — 브라우저 모드 전환·연결 해제·유휴 종료·설정 저장 시 |
 
 ---
 
 ## 12. 영속성, 설정 및 수명주기 정책 (Persistence & Lifecycle Policies)
 
-1. **저장 위치 원칙**: 모든 앱 상태(`vault.bin` v2, `config.json`, `model_cache.json`, `prompt_profiles.json`, `handoff_registry.json`, `sessions/`, `logs/` 및 확장 폴더 `skills/`, `repos/`, `remote_handoffs/`)는 `%LOCALAPPDATA%\CodeMentor\`에 저장한다. 사용자 프로젝트 폴더에는 사용자가 명시적으로 생성한 `_codementor_handoff/*.md` 외 어떤 파일도 쓰지 않는다.
+1. **저장 위치 원칙**: 모든 앱 상태(`vault.bin` v2, `config.json`, `model_cache.json`, `prompt_profiles.json`, `handoff_registry.json`, `sessions/`, `logs/` 및 확장 폴더 `skills/`, `repos/`, `remote_handoffs/`)는 `%LOCALAPPDATA%\CodeMentor\`에 저장한다. Agent Browser용 격리 프로필은 일시 디렉터리 `%LOCALAPPDATA%\CodeMentor\browser_tmp\`에만 생성되며 종료·연결 해제·앱 재기동 시 즉시 삭제된다. 사용자 프로젝트 폴더에는 사용자가 명시적으로 생성한 `_codementor_handoff/*.md` 외 어떤 파일도 쓰지 않는다.
 2. **초기 기본값 (`AppConfig` Defaults)**:
    - `activeProvider`: `""` (미설정 상태로 시작, 첫 실행 시 Settings 드로어 안내 배너 노출)
    - `activePromptProfileId`: `"builtin_default"`
@@ -909,6 +943,7 @@ type RecentRemoteEntry struct {
    - `search`: `{ activeEngine: "", autoFallback: false, fallbackOrder: ["exa","tavily","serper","firecrawl","brave"], maxResults: 5 }`
    - `skills`: `{ enabledIds: [] }`
    - `git`: `{ customGitPath: "", maxRepoSizeMiB: 500, hosts: [{ host: "github.com", platform: "github", authMode: "auto" }, { host: "gitlab.com", platform: "gitlab", authMode: "auto" }] }`
+   - `browser`: `{ customBrowserPath: "", defaultViewport: "desktop", idleTimeoutMinutes: 10, allowArbitraryPublicHttps: false }` (런타임 모드/승인 로컬 오리진은 미저장, 부팅 시 항상 `OFF`)
    - `endpoints`:
      - `gemini`: `"https://generativelanguage.googleapis.com"`
      - `anthropic`: `"https://api.anthropic.com"`
@@ -917,6 +952,7 @@ type RecentRemoteEntry struct {
    - `media`: `{ maxUploadMiB: 200, inlineThresholdMiB: 15, enableGeminiNativeOffice: false, autoDeleteRemoteOnSessionClose: false }`
    - `lastWorkspace`: `""` (`omitempty` 미사용으로 명시적 해제 상태 보존; `"lastWorkspace"` 키가 없던 레거시 설정만 최초 1회 `recentWorkspaces[0]`로 마이그레이션)
    - `recentWorkspaces`: 최대 `5`개 보관 (`WorkspaceService` 시작/열기 시 디스크 비실존 경로 자동 정리)
+   - `recentLocalPreviews`: 최대 `5`개 유효 루프백 오리진 보관(`http://localhost:<port>` / `http://127.0.0.1:<port>`)
 3. **초기화/복구 정책**:
    - **작업 폴더 자동 복원 및 실시간 소실 복구 (`IMP-F008`, `DBG-F010`)**: 앱 시작 시 `RestoreLastWorkspace()`가 `lastWorkspace`의 디스크 디렉터리 실존 여부를 검증해 유효할 때만 `os.OpenRoot`를 자동 연결하고, 폴더가 삭제·이동되었으면 `lastWorkspace = ""`로 비우고 죽은 경로를 `recentWorkspaces`에서 제거해 UI를 깨끗한 빈 상태(`"연결된 폴더 없음"`)로 시작한다. 또한 연결 중이던 폴더가 외부에서 삭제/치환되면 `RescanWorkspace`/`GetWorkspaceTree`/`SendMessage`가 `VerifyRootAccessible` 실패 시 즉시 런타임 연결을 해제하고 오류를 알린다.
    - `vault.bin` 손상 또는 다른 Windows 사용자 계정 복사본으로 DPAPI 복호화 실패 시: 앱 크래시 대신 `ERR_VAULT_UNREADABLE` 배너를 메인 화면과 설정 서랍에 띄우고, 사용자 확인 후 `vault.bin` 재초기화(기존 손상 파일은 `vault.bin.corrupt.<ts>`로 백업) 경로를 제공한다.
@@ -1242,7 +1278,7 @@ source_files:
 | **v0.6.1 (`v0.7.0` Phase 1)** | 원본 비수정 정비, 로컬 문서 추출·도구 보강 | 정체성 문구(`원본 코드·로컬 데이터 비수정`), `.pptx`/`.hwpx`/`.ipynb` Pure-Go 추출, `CapExtractedDocument`(`64 KiB`/예산 연동), 대용량 `CSV`/`TSV`/`JSON`/`LOG` 스마트 프리뷰, `read_file` 장문 1줄 수정, `search_text` `regex`/`path_prefix`/`context_lines` |
 | **v0.6.2 (`v0.7.0` Phase 2)** | 텍스트 배율 팝오버, 2-모드 복사 & 드래그 선택 바 | 콘텐츠 전용 `--content-scale` (`50%~200%`, 10% 단위, `WindowService.SetContentScale` + `Ctrl +/-/0`), `clipboard.ts`(`서식 유지 HTML` + `CJK 폭 표 보존 텍스트` + `MD 원문` + 표 `TSV`), `SelectionToolbar` (`z=30`), `HandoffDrawer` `[복사 ▾]` |
 | **v0.7.0 (Phase 3 · 릴리스)** | 파일 내보내기(`DOCX`/`PNG·JPG`/`PDF`) & 한국어 PDF 텍스트 추출 | UI 전용 `ExportService` 4메서드 + `SaveFileDialog`, Pure-Go OOXML `.docx` 생성(`Malgun Gothic`/`Consolas`/PNG 임베드), 2x `PNG`/`JPG` 캡처(`<= 25 MiB`), 격리 Edge/Chrome `--print-to-pdf` + `#codementor-print-stage` 인쇄 폴백, Pure-Go 한국어 PDF 텍스트 추출(`ObjStm`/`Identity-H`/`ToUnicode`/`ERR_PDF_SCANNED_NO_TEXT`) |
-| **v0.8.0+ (차후 설계)** | Agent Browser (CDP 라이브 웹·로컬 프리뷰 그라운딩) | 시스템 Edge/Chrome CDP 경량 연동, 뷰포트 스크린샷+AX Tree+콘솔/네트워크 멀티모달 투입, 외부 웹 SSRF 격리 vs 사용자 명시 로컬 프리뷰 이원화, 비파괴 가드레일 — 상세 설계: `docs/handoff/v0.7_roadmap_handoff.md` §7 |
+| **v0.8.0 (Phase 3 · 릴리스)** | Agent Browser (CDP 라이브 웹·로컬 프리뷰 그라운딩) | Headless 시스템 Edge/Chrome 경량 CDP 연동(`v0.7.1`→`v0.7.2`→`v0.8.0`), Go 프록시+CDP Fetch 2-모드 상호 배타 격리(`RISK-12`), Advisor 5종 도구·Mode A 출처 경계·3사 Vision `ToolResult.Parts`, UI 전용 `BrowserService` 6메서드 + `420×680` `BROWSER` 팝오버/`LocalPreviewBanner`/6탭 `SettingsDrawer`/메모리 전용 썸네일 & `VisualZoom` 저장 |
 
 ---
 
@@ -1278,6 +1314,12 @@ source_files:
    - `.docx`/`.xlsx` ZIP 파싱 시 압축 해제 총 바이트 `50 MiB`, 엔트리 수 `500`개, 중첩 깊이 `1`을 초과하면 즉시 `ERR_ARCHIVE_LIMIT`로 중단한다.
 6. **미디어 프라이버시 경계**:
    - Read-Only Tool(`list_dir`, `read_file`, `search_text`)은 미디어 파일의 존재와 크기만 조회할 수 있으며, 바이너리 파일을 자동으로 외부 API에 업로드하거나 base64로 전송할 수 없다.
+7. **Agent Browser Phase 1 (`v0.7.1`) 공용 탐색기, CDP 코어 및 2중 `RISK-12` 격리 경계**:
+   - **실행기 탐색 공용화 (`internal/browser/locator.go` + `internal/export/browser_locator.go` 위임)**: Windows 표준 경로 Edge/Chrome 탐색 및 `ValidateBrowserExecutablePath`/`ResolveBrowserExecutable`(UNC·심볼릭 링크·NTFS 리파스 포인트 차단, 파일명 `msedge.exe`/`chrome.exe` 한정, 비-폴백 Fail-Closed)을 PDF 내보내기와 공용으로 사용한다.
+   - **격리 프로세스·스토리지 계약**: `--headless=new` 전용으로 `%LOCALAPPDATA%\CodeMentor\browser_tmp\<rand>` (`Paths.BrowserTmpDir`) 임시 프로필만 사용하며 Windows Job Object(`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`)·유휴 타임아웃·`Disconnect`/`SetMode` 시 즉시 프로세스 종료 및 임시 디렉터리를 삭제한다. `BrowserConfig`와 `BrowserReadRecord`는 런타임 활성 모드/승인 오리진과 이미지 바이너리(세션 JSON 내 `0B`, 메모리 링 버퍼 `20`장 한정)를 디스크에 저장하지 않는다. 스크린샷 URL(`Screenshot`, `CapturedFrame`, `GetCapturePreview`, `BrowserReadRecord`, `SessionStore.Save`) 역시 저장·반환·이벤트 경계마다 `secret.Sanitize`를 통과해 민감 토큰 원문을 마스킹하고 안전한 오리진·경로만 남긴다.
+   - **2중 `RISK-12` 네트워크·비파괴 가드레일 (`internal/browser/` 코어)**: `--proxy-bypass-list=<-loopback>` 기반 Go 루프백 강제 프록시(IP-pinned `DialContext`로 DNS Rebinding 차단)와 CDP `Fetch.enable` 2중 게이트로 Mode A(`https://` 공인 IP 전용) vs Mode B(단일 승인 `http://localhost|127.0.0.1:<port>` + 동일 오리진 `ws://` HMR + 공인 `https://` 서브요청 허용, 타 로컬 포트·사설 IP·`file://`/`chrome://` 전면 차단), `POST`/`PUT`/`PATCH`/`DELETE` 차단, 다운로드·권한·다이얼로그 거부, 스냅샷 발급 `target_id` 기반 6단계 `click_safe` 검증, `SecretRedactor.Sanitize` 정화를 강제한다. 최상위 문서 HTTP 상태(`OpenResult.StatusCode`)는 해당 탐색의 최상위 프레임(`mainFrameID`) 및 `loaderId`에 대응하는 전용 최상위 응답 이력(`mainDocResponses`)과 확정 상태(`confirmedMainStatus`)에 서브프레임(`iframe`) `Document` 응답과 독립적으로 보관·확정한다. 따라서 `64`개 이상의 하위 문서가 순차 로드되더라도 이미 확정된 본문 상태(`200`·`404`)가 밀려나 `0`으로 초기화되지 않으며, 새 최상위 탐색(`loaderId` 변경)이 시작될 때만 새 탐색의 상태로 전환한다. 또한 동일 문서 내 프래그먼트 이동(`loaderId == ""`이며 `#` 제외 정규화 URL이 직전 확정 문서와 동일한 경우)에서는 직전 확정 본문 HTTP 상태를 유지하며, 서브프레임의 `Document` 응답은 본문 상태를 덮어쓰지 않고 `>= 400` 오류만 `ConsoleAndNetwork` 네트워크 실패 기록에 별도 집계한다.
+   - **Agent Browser Phase 2 (`v0.7.2`) 도구 루프·Mode A 출처 경계·3사 Vision 전달 (`internal/advisor/`, `internal/llm/providers/`)**: `BrowserMode != ModeOff`일 때만 5종 도구(`browser_open`, `browser_snapshot`, `browser_screenshot`, `browser_console_network`, `browser_interact`)를 노출하며, 턴당 브라우저 호출 최대 `6`회·스크린샷 최대 `2`장(반응형 측정 뷰포트 3프리셋 `desktop 1280×800` / `tablet 768×1024` / `mobile 390×844`, `deviceScaleFactor=1`, `fullPage=false`; 모델 전달 이미지 상한 축별 `<= 1280×1024 px` · 총 픽셀 `<= 1,024,000 px` · `<= 2 MiB`; 합산 턴 상한 `+4회 / +24 KiB`)을 적용한다. Mode A는 `allowArbitraryPublicHttps == false` 기본값에서 사용자 발화(`role == "user"`) 및 같은 턴 `web_search` 결과에 근거한 `https://` 오리진만 허용(`ERR_BROWSER_ORIGIN_NOT_GROUNDED`)하고, 모든 브라우저 출력은 Layer 6 동적 tail 및 `--- [UNTRUSTED BROWSER SNAPSHOT] ---`로 격리한다. `ToolResult.Parts` 스크린샷은 `!caps.SupportsVision`일 때 `0B`로 차단하며 Vision 모델에 한해 Anthropic(`tool_result` 블록 배열)·Gemini(형제 `inlineData`)·OpenAI 호환(연속 `role: "tool"` 후 단일 합성 `role: "user"` `image_url`) 규격으로 전달한다.
+   - **Agent Browser Phase 3 (`v0.8.0`) `BrowserService` UI-Only 경계·워크스페이스 수명주기·컴팩트 UI (`internal/app/`, `main.go`, `frontend/`)**: 10번째 UI 전용 Wails 서비스 `BrowserService` 6메서드(`AdvisorToolDefsWithOptions` 미등록)와 `codementor:chat:browser_read`/`codementor:browser:status` 이벤트를 연결하고, `ExportService`가 `cfg.Browser.CustomBrowserPath`를 공유한다. 워크스페이스 열기·전환·닫기·원격 브랜치 전환·앱 종료 시 `BrowserManager.Disconnect()`/`Close()`로 프로세스와 `browser_tmp/`를 즉시 정리하며, 연결 해제·모드 변경·링 버퍼 퇴출 시 `captureEpoch` 및 프론트엔드 카드·열린 확대 모달(`VisualZoomModal`)의 캐시·저장 상태를 즉시 무효화(지연 비동기 응답 복원 차단 포함)한다. `SendMessage`와 `SetMode`/`Disconnect` 간 레이스 프리(`go test -race`) 및 세션 JSON 내 이미지 바이너리/base64 `0B` 불변식을 강제한다.
 
 ---
 
@@ -1293,3 +1335,7 @@ source_files:
 | `RISK-06` | `web_extract`는 봇 차단·로그인 월·유료 페이월 사이트 본문을 읽지 못할 수 있음 | 추출 실패 시 모델에게 명확한 오류 문자열을 반환해 다른 검색 결과로 우회하도록 안내 |
 | `RISK-07` | 외부 `git`/`gh`/`glab` CLI의 구형 버전에서는 일부 플래그나 credential 출력 형식이 다를 수 있음 | 진단 단계에서 `--version` 확인, 타임아웃 `5s`/`120s` 제한 및 비파괴 오류 메시지로 자체 PAT/SSH 분기 안내 |
 | `RISK-08` | 초대형 모노레포는 `--depth 1`이라도 체크아웃 용량이 `500 MiB`를 초과할 수 있음 | `AppConfig.Git.MaxRepoSizeMiB` (`100~2048 MiB`) 사용자 조정 및 디스크 캐시 일괄 삭제 UI 제공 |
+| `RISK-12` | 로컬 프리뷰(Mode B) 또는 외부 웹(Mode A)에서 타 로컬 포트·사설 IP·클라우드 메타데이터 접근 또는 DNS Rebinding 우회 | Go 루프백 강제 프록시(IP-pinned `DialContext` + `--proxy-bypass-list=<-loopback>`) + CDP `Fetch.enable` 2중 게이트 + 상호 배타 단일 모드 강제 |
+| `RISK-13` | Headless 브라우저가 DOM/SVG/이미지 렌더링 또는 다중 리다이렉트 중 과도한 CPU·메모리·프로세스 고아화 유발 | `15s` 페이지 타임아웃, `idleTimeoutMinutes` 자동 종료, Windows Job Object 커널 자동 정리, 기동 시 고아 `browser_tmp/*` 스윕, 허용 뷰포트 3프리셋 고정(`desktop 1280×800`, `tablet 768×1024`, `mobile 390×844` · 축별 `<= 1280×1024 px` · 총 픽셀 `<= 1,024,000 px` · `<= 2 MiB`) |
+| `RISK-14` | 로그인이 필요한 SPA·사내 대시보드는 Headless 격리 프로필에서 인증 화면만 보일 수 있음 | 개인 브라우저 프로필 미접근 원칙에 따른 의도적 비목표로 명시(문서화 + UI 안내)하며, 로컬 개발 서버 프리뷰와 공개 웹 해부에 집중 |
+| `RISK-15` | 외부 웹/프리뷰 콘솔·DOM 내 프롬프트 인젝션 또는 민감 헤더/토큰 노출 | `[UNTRUSTED BROWSER SNAPSHOT]` 래핑, `SEC-F001` 격리, `secret.Sanitize` 전수 통과, Mode A 기본 출처 제한으로 임의 호스트 코드 유출 차단 |

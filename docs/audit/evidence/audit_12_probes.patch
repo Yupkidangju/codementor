@@ -1,0 +1,391 @@
+diff --git a/internal/browser/audit12_test.go b/internal/browser/audit12_test.go
+new file mode 100644
+--- /dev/null
++++ b/internal/browser/audit12_test.go
+@@ -0,0 +1,158 @@
++package browser
++
++import (
++	"bytes"
++	"context"
++	"fmt"
++	"image"
++	_ "image/jpeg"
++	_ "image/png"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++	"time"
++
++	"codementor/internal/session"
++	"github.com/coder/websocket"
++)
++
++// The only origin in this test is a temporary, read-only documentation preview.
++func TestAudit12ApprovedPreview(t *testing.T) {
++	mux := http.NewServeMux()
++	mux.HandleFunc("/updates", func(w http.ResponseWriter, r *http.Request) {
++		conn, err := websocket.Accept(w, r, nil)
++		if err != nil {
++			return
++		}
++		defer conn.CloseNow()
++		_ = conn.Write(r.Context(), websocket.MessageText, []byte("HMR_FIXTURE_READY"))
++		_ = conn.Close(websocket.StatusNormalClosure, "done")
++	})
++	mux.HandleFunc("/child", func(w http.ResponseWriter, r *http.Request) {
++		w.Header().Set("Content-Type", "text/html")
++		if r.URL.Query().Get("missing") == "yes" {
++			w.WriteHeader(http.StatusNotFound)
++		}
++		fmt.Fprint(w, "<title>Help detail</title>Embedded help")
++	})
++	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
++		w.Header().Set("Content-Type", "text/html; charset=utf-8")
++		if r.URL.Query().Get("main") == "missing" {
++			w.WriteHeader(http.StatusNotFound)
++		}
++		fmt.Fprint(w, `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Design review</title><style>body{background:#477766}</style><main><h1>Design review</h1><details><summary>Color guide</summary>COLOR_DETAIL_VISIBLE</details><p id="note">Waiting for preview</p></main>`)
++		if child := r.URL.Query().Get("child"); child != "" {
++			fmt.Fprintf(w, `<iframe src="/child?missing=%s" title="Help"></iframe>`, child)
++		}
++		fmt.Fprint(w, `<script>console.warn("AUDIT12_UI");const ws=new WebSocket("ws://"+location.host+"/updates");ws.onmessage=e=>document.getElementById("note").textContent=e.data</script>`)
++	})
++	site := httptest.NewServer(mux)
++	defer site.Close()
++	paths := session.NewPaths(t.TempDir())
++	if err := paths.EnsureDirs(); err != nil {
++		t.Fatal(err)
++	}
++	manager := NewManager(paths, session.NewConfigStore(paths), nil)
++	defer manager.Close()
++	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
++	defer cancel()
++	probe, err := manager.TestLocalPreview(ctx, site.URL)
++	if err != nil || !probe.Reachable || probe.StatusCode != 200 {
++		t.Fatalf("probe=%v err=%v", probe, err)
++	}
++	if _, err = manager.SetMode(ModeLocalPreview, site.URL); err != nil {
++		t.Fatal(err)
++	}
++	for _, c := range []struct {
++		name, path string
++		want       int
++	}{
++		{"plain200", "/", 200}, {"frame404", "/?child=yes", 200}, {"plain404", "/?main=missing", 404}, {"frame200", "/?main=missing&child=no", 404},
++	} {
++		t.Run(c.name, func(t *testing.T) {
++			opened, err := manager.Open(ctx, site.URL+c.path, ViewportDesktop)
++			if err != nil {
++				t.Fatal(err)
++			}
++			netlog, err := manager.ConsoleAndNetwork(ctx)
++			if err != nil {
++				t.Fatal(err)
++			}
++			t.Logf("main=%d reported=%d networkErrors=%d title=%q", c.want, opened.StatusCode, netlog.NetworkErrs, opened.Title)
++			if c.want != opened.StatusCode {
++				t.Errorf("wrong top-level HTTP status")
++			}
++		})
++	}
++	if _, err = manager.Open(ctx, site.URL, ViewportDesktop); err != nil {
++		t.Fatal(err)
++	}
++	var snap SnapshotResult
++	deadline := time.Now().Add(4 * time.Second)
++	for {
++		snap, err = manager.Snapshot(ctx)
++		if err != nil {
++			t.Fatal(err)
++		}
++		if strings.Contains(snap.Text, "HMR_FIXTURE_READY") || time.Now().After(deadline) {
++			break
++		}
++		time.Sleep(100 * time.Millisecond)
++	}
++	t.Logf("same-origin live update visible=%v", strings.Contains(snap.Text, "HMR_FIXTURE_READY"))
++	if !strings.Contains(snap.Text, "HMR_FIXTURE_READY") {
++		t.Error("missing same-origin live update")
++	}
++	var id string
++	for _, target := range snap.Targets {
++		if target.Name == "Color guide" {
++			id = target.TargetID
++		}
++	}
++	if id == "" {
++		t.Error("no target for native details summary")
++	} else {
++		_, err = manager.Interact(ctx, InteractRequest{Action: InteractClickSafe, TargetID: id})
++		if err != nil {
++			t.Error(err)
++		} else {
++			after, err := manager.Snapshot(ctx)
++			if err != nil || !strings.Contains(after.Text, "COLOR_DETAIL_VISIBLE") {
++				t.Errorf("summary did not expand")
++			}
++		}
++	}
++	var last string
++	for _, preset := range []ViewportPreset{ViewportDesktop, ViewportTablet, ViewportMobile} {
++		shot, err := manager.Screenshot(ctx, preset)
++		if err != nil {
++			t.Fatal(err)
++		}
++		img, _, err := image.DecodeConfig(bytes.NewReader(shot.Data))
++		if err != nil {
++			t.Fatal(err)
++		}
++		if img.Width != shot.Width || img.Height != shot.Height || len(shot.Data) > MaxScreenshotBytes {
++			t.Error("capture metadata mismatch")
++		}
++		if dir := os.Getenv("CM_AUDIT12_OUTPUT"); dir != "" {
++			if err = os.WriteFile(filepath.Join(dir, string(preset)+".png"), shot.Data, 0600); err != nil {
++				t.Fatal(err)
++			}
++		}
++		t.Logf("preset=%s decoded=%dx%d bytes=%d", preset, img.Width, img.Height, len(shot.Data))
++		last = shot.CaptureID
++	}
++	if manager.GetCapturePreview(last).Expired {
++		t.Error("live image expired early")
++	}
++	off := manager.Disconnect()
++	entries, err := os.ReadDir(paths.BrowserTmpDir)
++	if err != nil || len(entries) != 0 || off.Mode != ModeOff || !manager.GetCapturePreview(last).Expired {
++		t.Errorf("disconnect did not clear preview")
++	}
++	t.Logf("disconnected=%t previewExpired=%t profiles=%d", off.Mode == ModeOff, manager.GetCapturePreview(last).Expired, len(entries))
++}
+diff --git a/audit12-fixture/setup-browser.py b/audit12-fixture/setup-browser.py
+new file mode 100644
+--- /dev/null
++++ b/audit12-fixture/setup-browser.py
+@@ -0,0 +1,51 @@
++from pathlib import Path
++import json,sys
++root=Path(sys.argv[1]).resolve()
++src=Path.cwd()/'main.go'
++text=src.read_text(encoding='utf-8')
++text=text.replace('"embed"', '"embed"\n "context"\n "encoding/json"\n "path/filepath"\n "time"')
++anchor='rt.AttachApp(wailsApp, mainWin)'
++assert text.count(anchor)==1
++text=text.replace(anchor,anchor+'\n go auditPreviewSample(rt)')
++text += """
++// Test-only producer. Capture and expiry use the product manager and service.
++func auditPreviewSample(rt *app.Runtime) {
++    dir := os.Getenv("CM_AUDIT12_FIXTURE")
++    if dir == "" {return}
++    wait := func(name string) bool {
++        deadline:=time.Now().Add(90*time.Second)
++        for time.Now().Before(deadline) {
++            if _,err:=os.Stat(filepath.Join(dir,name));err==nil{return true}
++            time.Sleep(50*time.Millisecond)
++        }
++        return false
++    }
++    record := func(name string, v any) {
++        raw,_:=json.Marshal(v)
++        dst:=filepath.Join(dir,name)
++        _=os.WriteFile(dst+".tmp",raw,0600)
++        _=os.Rename(dst+".tmp",dst)
++    }
++    if !wait("capture.request") {return}
++    ctx,cancel:=context.WithTimeout(context.Background(),25*time.Second)
++    defer cancel()
++    status:=rt.BrowserManager.Status()
++    _,err:=rt.BrowserManager.Open(ctx,status.ApprovedOrigin+"/preview","desktop")
++    if err!=nil{record("capture.json",map[string]any{"error":err.Error()});return}
++    pic,err:=rt.BrowserManager.Screenshot(ctx,"desktop")
++    if err!=nil{record("capture.json",map[string]any{"error":err.Error()});return}
++    record("capture.json",map[string]any{"id":pic.CaptureID,"width":pic.Width,"height":pic.Height,"bytes":pic.SizeBytes})
++    if wait("expired.request") {
++        result,err:=rt.BrowserService.GetCapturePreview(pic.CaptureID)
++        record("expired.json",map[string]any{"expired":result.Expired,"empty":result.DataURI=="","ok":err==nil})
++    }
++}
++"""
++overlay=root/'main-sample.go'
++overlay.write_text(text,encoding='utf-8')
++(root/'capture-overlay.json').write_text(json.dumps({'Replace':{str(src):str(overlay)}}),encoding='utf-8')
++seed=next((root/'local/CodeMentor/sessions').rglob('sess_audit10.json'))
++doc=json.loads(seed.read_text(encoding='utf-8'))
++doc.update(sessionId='sess_audit12',title='Twelve preview',createdAt='2020-01-01T00:00:00Z',updatedAt='2020-01-01T00:00:00Z')
++doc['messages']=doc['messages'][:2]
++seed.with_name('sess_audit12.json').write_text(json.dumps(doc),encoding='utf-8')
+diff --git a/audit12-fixture/screen.cjs b/audit12-fixture/screen.cjs
+new file mode 100644
+--- /dev/null
++++ b/audit12-fixture/screen.cjs
+@@ -0,0 +1,83 @@
++const {chromium} = require(process.env.CM_AUDIT_PLAYWRIGHT || 'playwright-core');
++const fs = require('node:fs'), path = require('node:path'), http = require('node:http');
++const cp = require('node:child_process');
++const delay = n => new Promise(r=>setTimeout(r,n));
++async function readLater(name) {
++  for(let n=0;n<250 && !fs.existsSync(name);n++) await delay(120);
++  return JSON.parse(fs.readFileSync(name,'utf8'));
++}
++async function listen(s) {
++  await new Promise(resolve=>s.listen(0,'127.0.0.1',resolve));
++  return s.address().port;
++}
++async function run(root) {
++  const results={};
++  const site=http.createServer((req,res)=>{
++    res.writeHead(200,{'content-type':'text/html; charset=utf-8'});
++    res.end('<title>Local sample twelve</title><body style="background:#477766"><h1>Offline sample</h1></body>');
++  });
++  const origin='http://127.0.0.1:'+await listen(site);
++  const reserve=http.createServer(); const port=await listen(reserve);
++  await new Promise(resolve=>reserve.close(resolve));
++  const app=cp.spawn(path.join(root,'audit-server.exe'),[],{cwd:root,windowsHide:true,stdio:'ignore',
++    env:{...process.env,WAILS_SERVER_HOST:'127.0.0.1',WAILS_SERVER_PORT:String(port),LOCALAPPDATA:path.join(root,'local'),APPDATA:path.join(root,'roaming'),CM_AUDIT12_FIXTURE:root}});
++  let browser;
++  try {
++    const url='http://127.0.0.1:'+port;
++    for(let i=0;i<80;i++){try{if((await fetch(url)).ok)break}catch{}await delay(150)}
++    browser=await chromium.launch({channel:'msedge',headless:true});
++    const page=await browser.newPage({viewport:{width:420,height:680}});
++    page.setDefaultTimeout(6500);
++    await page.goto(url);
++    await page.getByRole('article').nth(1).waitFor();
++    await page.locator('.browser-chip').click();
++    let dialog=page.getByRole('dialog',{name:'Agent Browser 모드 선택'});
++    await dialog.getByPlaceholder('http://localhost:5173').fill(origin);
++    await dialog.getByRole('button',{name:'연결 테스트'}).click();
++    await dialog.locator('.bp-probe-ok').waitFor();
++    results.probe=(await dialog.locator('.bp-probe-ok').innerText()).includes('200');
++    await dialog.getByRole('button',{name:'승인 및 연결'}).click();
++    const banner=page.locator('[data-banner="local-preview"]');
++    await banner.waitFor();
++    results.connected=(await banner.innerText()).includes(origin);
++    fs.writeFileSync(path.join(root,'capture.request'),'1');
++    const captured=await readLater(path.join(root,'capture.json'));
++    if(!captured.id)throw Error(captured.error || 'no capture');
++    const sessions=path.join(root,'local','CodeMentor','sessions');
++    const bucket=fs.readdirSync(sessions)[0];
++    const f=path.join(sessions,bucket,'sess_audit12.json');
++    const doc=JSON.parse(fs.readFileSync(f,'utf8'));
++    for(const msg of doc.messages){
++      msg.browserReads=[{toolName:'browser_screenshot',mode:'local_preview',captureId:captured.id,viewport:'desktop',width:captured.width,height:captured.height,url:origin+'/preview',bytesRead:captured.bytes}];
++    }
++    fs.writeFileSync(f,JSON.stringify(doc));
++    await page.locator('[title^="대화 세션 관리"]').click();
++    await page.getByText('Twelve preview',{exact:true}).first().click();
++    const back=page.getByRole('button',{name:'Sessions 드로어 닫기'});
++    if(await back.isVisible())await page.getByRole('button',{name:'닫기',exact:true}).last().click();
++    const cards=page.locator('.browser-box');
++    const first=cards.nth(0),second=cards.nth(1);
++    await first.locator('.reads-toggle').click();
++    await first.locator('img').waitFor();
++    results.liveImage=await first.locator('img').evaluate(el=>el.naturalWidth>0);
++    await banner.getByRole('button',{name:'연결 해제'}).click();
++    await banner.waitFor({state:'hidden'});
++    fs.writeFileSync(path.join(root,'expired.request'),'1');
++    results.backend=await readLater(path.join(root,'expired.json'));
++    await first.locator('.reads-toggle').click(); await first.locator('.reads-toggle').click();
++    await second.locator('.reads-toggle').click();
++    await second.getByText(/메타데이터만 보관/).waitFor();
++    results.oldImageVisible=await first.locator('img').isVisible();
++    results.oldSaveVisible=await first.getByRole('button',{name:'이미지 저장'}).isVisible();
++    results.freshExpired=await second.getByText(/메타데이터만 보관/).isVisible();
++    results.oldExpired=await first.getByText(/메타데이터만 보관/).isVisible();
++    await first.screenshot({path:path.join(root,'opened-card.png')});
++    await second.screenshot({path:path.join(root,'fresh-card.png')});
++    await page.screenshot({path:path.join(root,'after-disconnect.png')});
++    if(results.oldImageVisible || !results.oldExpired)process.exitCode=1;
++  } finally {
++    fs.writeFileSync(path.join(root,'screen.json'),JSON.stringify(results,null,2));
++    if(browser)await browser.close();app.kill();site.close();
++  }
++}
++run(path.resolve(process.argv[2])).catch(e=>{console.error(e.message);process.exitCode=2});
+diff --git a/audit12-fixture/make-extra.py b/audit12-fixture/make-extra.py
+new file mode 100644
+--- /dev/null
++++ b/audit12-fixture/make-extra.py
+@@ -0,0 +1,38 @@
++from pathlib import Path
++import json,sys
++base=Path(sys.argv[1])
++work=base/'extra'
++p=next((work/'local/CodeMentor/sessions').rglob('sess_audit10.json'))
++s=json.loads(p.read_text(encoding='utf-8'))
++body=s['messages'][0]['content']
++start=body.index('```chart')
++end=body.index('```',start+3)+3
++block=body[start:end]
++s['messages'][0]['content']=body[:end]+'\n\nPICKSTART\n\n'+block.replace('#ff0000','#0000ff')+'\n\nPICKEND\n\nNormal **BOLDMARK** plain.'
++p.write_text(json.dumps(s),encoding='utf-8')
++driver=Path('audit10-fixture/capture.cjs').read_text(encoding='utf-8-sig')
++driver=driver.replace("const chart = articles.first().locator('.md-visual-block');","const chart = articles.first().locator('.md-visual-block').first();")
++left=driver.index("    await save(0, 'docx', 'wholeDoc');")
++right=driver.index('  } finally {',left)
++bodyjs="""
++    const body = articles.first().locator('.md-body');
++    const toolbar = page.getByRole('toolbar',{name:'선택 영역 복사 도구'});
++    for (const which of ['second','partial']) {
++      const selector = which === 'second' ? body.getByText('PICKSTART',{exact:true}) : body.locator('strong');
++      await selector.scrollIntoViewIfNeeded();
++      await selector.evaluate((el,mode)=>{
++        const r = document.createRange();
++        if (mode==='second') {
++          const end = Array.from(el.closest('.md-body').querySelectorAll('p')).find(e=>e.textContent==='PICKEND');
++          r.setStart(el.firstChild,0);r.setEnd(end.firstChild,end.firstChild.length);
++        } else {r.setStart(el.firstChild,1);r.setEnd(el.firstChild,5)}
++        const s=window.getSelection();s.removeAllRanges();s.addRange(r);
++      },which);
++      await toolbar.getByRole('button',{name:'저장 ▾'}).click();
++      await toolbar.getByRole('button',{name:/^docx/i}).click();
++      const dest=path.join(output,'capture.docx');
++      for(let i=0;i<120 && !fs.existsSync(dest);i++)await delay(120);
++      fs.renameSync(dest,path.join(output, which+'.docx'));
++    }
++"""
++(base/'extra.cjs').write_text(driver[:left]+bodyjs+driver[right:],encoding='utf-8')
+diff --git a/audit12-fixture/verify-extra.py b/audit12-fixture/verify-extra.py
+new file mode 100644
+--- /dev/null
++++ b/audit12-fixture/verify-extra.py
+@@ -0,0 +1,36 @@
++from pathlib import Path
++from io import BytesIO
++import json,sys,zipfile,xml.etree.ElementTree as ET
++from PIL import Image,ImageChops
++work=Path(sys.argv[1])
++out=work/'extra/output'
++ns='{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
++with zipfile.ZipFile(out/'second.docx') as doc:
++    media=[n for n in doc.namelist() if n.startswith('word/media/')]
++    assert len(media)==1,media
++    image=Image.open(BytesIO(doc.read(media[0]))).convert('RGB')
++    r,g,b=image.split()
++    def colored(ch,other):
++        lo=other.point(lambda x:255 if x<100 else 0)
++        green=g.point(lambda x:255 if x<100 else 0)
++        hi=ch.point(lambda x:255 if x>180 else 0)
++        return ImageChops.multiply(ImageChops.multiply(lo,green),hi).histogram()[255]
++    red,blue=colored(r,b),colored(b,r)
++with zipfile.ZipFile(out/'partial.docx') as doc:
++    tree=ET.fromstring(doc.read('word/document.xml'))
++    paragraph=list(tree.iter(ns+'p'))[-1]
++    runs=[(''.join(t.text or '' for t in e.iter(ns+'t')),e.find(ns+'rPr/'+ns+'b') is not None) for e in paragraph.iter(ns+'r')]
++with zipfile.ZipFile(work/'adj/output/whole.docx') as doc:
++    tree=ET.fromstring(doc.read('word/document.xml'))
++    indents={}
++    for e in tree.iter(ns+'p'):
++        text=''.join(t.text or '' for t in e.iter(ns+'t'))
++        ind=e.find(ns+'pPr/'+ns+'ind')
++        if ind is not None and any(marker in text for marker in ['PARENT_','CHILD_']):
++            indents[text]=int(ind.get(ns+'left'))
++values={'DOCXSecondChart':{'embeddedImages':len(media),'redPixels':red,'bluePixels':blue},'partialWord':runs,'nestedListIndentsTwips':indents}
++(work/'extra.json').write_text(json.dumps(values,ensure_ascii=False,indent=2),encoding='utf-8')
++print(json.dumps(values,ensure_ascii=True))
++assert blue>0 and red==0 and runs==[('OLDM',True)]
++depths=list(indents.values())
++assert len(depths)==4 and depths[0]==depths[3] and depths[1]==depths[2] and depths[1]>depths[0]

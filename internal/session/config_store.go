@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -497,6 +498,110 @@ func NormalizeGitConfig(gc GitConfig) GitConfig {
 	}
 }
 
+// BrowserConfig configures non-secret Agent Browser settings (always boots OFF fail-closed).
+type BrowserConfig struct {
+	CustomBrowserPath         string `json:"customBrowserPath,omitempty"`
+	DefaultViewport           string `json:"defaultViewport"`           // "desktop" | "tablet" | "mobile"
+	IdleTimeoutMinutes        int    `json:"idleTimeoutMinutes"`        // default 10 (clamped 3..30)
+	AllowArbitraryPublicHttps bool   `json:"allowArbitraryPublicHttps"` // default false
+}
+
+// IsValidBrowserViewport reports whether v is a supported Agent Browser viewport preset.
+func IsValidBrowserViewport(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "desktop", "tablet", "mobile":
+		return true
+	default:
+		return false
+	}
+}
+
+// DefaultBrowserConfig returns safe initial Agent Browser preferences.
+func DefaultBrowserConfig() BrowserConfig {
+	return BrowserConfig{
+		CustomBrowserPath:         "",
+		DefaultViewport:           "desktop",
+		IdleTimeoutMinutes:        10,
+		AllowArbitraryPublicHttps: false,
+	}
+}
+
+// NormalizeBrowserConfig normalizes viewport preset and clamps IdleTimeoutMinutes to 3..30.
+func NormalizeBrowserConfig(bc BrowserConfig) BrowserConfig {
+	vp := strings.ToLower(strings.TrimSpace(bc.DefaultViewport))
+	if !IsValidBrowserViewport(vp) {
+		vp = "desktop"
+	}
+	idle := bc.IdleTimeoutMinutes
+	if idle <= 0 {
+		idle = 10
+	} else if idle < 3 {
+		idle = 3
+	} else if idle > 30 {
+		idle = 30
+	}
+	custom := strings.TrimSpace(bc.CustomBrowserPath)
+	if custom != "" && !strings.HasPrefix(custom, `\\`) && !strings.HasPrefix(custom, "//") {
+		custom = filepath.Clean(custom)
+	}
+	return BrowserConfig{
+		CustomBrowserPath:         custom,
+		DefaultViewport:           vp,
+		IdleTimeoutMinutes:        idle,
+		AllowArbitraryPublicHttps: bc.AllowArbitraryPublicHttps,
+	}
+}
+
+// NormalizeLocalPreviewOrigin validates and normalizes strict loopback origins
+// of the form http://localhost:<port> or http://127.0.0.1:<port> (port 1..65535).
+func NormalizeLocalPreviewOrigin(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", false
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return "", false
+	}
+	if !strings.EqualFold(u.Scheme, "http") || u.User != nil || strings.Contains(u.Host, "@") {
+		return "", false
+	}
+	if u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+		return "", false
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host != "localhost" && host != "127.0.0.1" {
+		return "", false
+	}
+	portStr := strings.TrimSpace(u.Port())
+	if portStr == "" {
+		return "", false
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 1 || port > 65535 {
+		return "", false
+	}
+	return fmt.Sprintf("http://%s:%d", host, port), true
+}
+
+// NormalizeRecentLocalPreviews validates, deduplicates, and bounds recent Mode B origins to 5 entries.
+func NormalizeRecentLocalPreviews(list []string) []string {
+	cleaned := make([]string, 0, maxRecentWorkspaces)
+	seen := make(map[string]bool, maxRecentWorkspaces)
+	for _, raw := range list {
+		norm, ok := NormalizeLocalPreviewOrigin(raw)
+		if !ok || seen[norm] {
+			continue
+		}
+		seen[norm] = true
+		cleaned = append(cleaned, norm)
+		if len(cleaned) >= maxRecentWorkspaces {
+			break
+		}
+	}
+	return cleaned
+}
+
 // AppConfig holds all non-secret application settings persisted to config.json.
 type AppConfig struct {
 	SchemaVersion          int                   `json:"schemaVersion"`
@@ -512,9 +617,11 @@ type AppConfig struct {
 	Search                 SearchConfig          `json:"search"`
 	Skills                 SkillsConfig          `json:"skills"`
 	Git                    GitConfig             `json:"git"`
+	Browser                BrowserConfig         `json:"browser"`
 	LastWorkspace          string                `json:"lastWorkspace"`
 	RecentWorkspaces       []string              `json:"recentWorkspaces"`
 	RecentRemoteRepos      []RecentRemoteEntry   `json:"recentRemoteRepos"`
+	RecentLocalPreviews    []string              `json:"recentLocalPreviews,omitempty"`
 }
 
 // ProviderModelCache stores the latest dynamically fetched models for one provider.
@@ -556,12 +663,14 @@ func DefaultConfig() AppConfig {
 			EnableGeminiNativeOffice:       false,
 			AutoDeleteRemoteOnSessionClose: false,
 		},
-		Search:            DefaultSearchConfig(),
-		Skills:            DefaultSkillsConfig(),
-		Git:               DefaultGitConfig(),
-		LastWorkspace:     "",
-		RecentWorkspaces:  []string{},
-		RecentRemoteRepos: []RecentRemoteEntry{},
+		Search:              DefaultSearchConfig(),
+		Skills:              DefaultSkillsConfig(),
+		Git:                 DefaultGitConfig(),
+		Browser:             DefaultBrowserConfig(),
+		LastWorkspace:       "",
+		RecentWorkspaces:    []string{},
+		RecentRemoteRepos:   []RecentRemoteEntry{},
+		RecentLocalPreviews: []string{},
 	}
 }
 
@@ -826,6 +935,29 @@ func (s *ConfigStore) RemoveRecentRemoteRepo(rawURL string) (AppConfig, error) {
 	return cfg, nil
 }
 
+// AddRecentLocalPreview validates and prepends a strict loopback origin to RecentLocalPreviews (deduped, max 5).
+func (s *ConfigStore) AddRecentLocalPreview(rawOrigin string) (AppConfig, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	norm, ok := NormalizeLocalPreviewOrigin(rawOrigin)
+	if !ok {
+		return AppConfig{}, errors.New("ERR_BROWSER_LOCAL_ORIGIN_MISMATCH: http://localhost:<port> 또는 http://127.0.0.1:<port> 형식만 허용됩니다")
+	}
+
+	cfg, err := s.loadConfigUnlocked()
+	if err != nil {
+		return AppConfig{}, err
+	}
+	next := append([]string{norm}, cfg.RecentLocalPreviews...)
+	cfg.RecentLocalPreviews = NormalizeRecentLocalPreviews(next)
+	normalizeConfig(&cfg)
+	if err := s.saveConfigUnlocked(cfg); err != nil {
+		return AppConfig{}, err
+	}
+	return cfg, nil
+}
+
 // LoadModelCache reads model_cache.json or returns an empty ModelCache if absent.
 func (s *ConfigStore) LoadModelCache() (ModelCache, error) {
 	s.mu.Lock()
@@ -899,6 +1031,8 @@ func normalizeConfig(cfg *AppConfig) {
 	cfg.Search = NormalizeSearchConfig(cfg.Search)
 	cfg.Skills = NormalizeSkillsConfig(cfg.Skills)
 	cfg.Git = NormalizeGitConfig(cfg.Git)
+	cfg.Browser = NormalizeBrowserConfig(cfg.Browser)
+	cfg.RecentLocalPreviews = NormalizeRecentLocalPreviews(cfg.RecentLocalPreviews)
 	cfg.LastWorkspace = strings.TrimSpace(cfg.LastWorkspace)
 	if cfg.LastWorkspace != "" {
 		cfg.LastWorkspace = filepath.Clean(cfg.LastWorkspace)

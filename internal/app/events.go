@@ -1,6 +1,7 @@
 package app
 
 import (
+	"codementor/internal/browser"
 	"codementor/internal/handoff"
 	"codementor/internal/session"
 	"codementor/internal/skills"
@@ -16,6 +17,7 @@ const (
 	EventChatSearchRead   = "codementor:chat:search_read"
 	EventChatSkillRead    = "codementor:chat:skill_read"
 	EventChatSkillDraft   = "codementor:chat:skill_draft"
+	EventChatBrowserRead  = "codementor:chat:browser_read"
 	EventHandoffAction    = "codementor:chat:handoff_action"
 	EventChatDone         = "codementor:chat:done"
 	EventChatError        = "codementor:chat:error"
@@ -24,6 +26,7 @@ const (
 	EventHandoffUpdated   = "codementor:handoff:updated"
 	EventSkillsUpdated    = "codementor:skills:updated"
 	EventGitProgress      = "codementor:git:progress"
+	EventBrowserStatus    = "codementor:browser:status"
 )
 
 type ChatStateEvent struct {
@@ -73,6 +76,13 @@ type SkillDraftEvent struct {
 	RunID     string            `json:"runId"`
 	MessageID string            `json:"messageId"`
 	Draft     skills.SkillDraft `json:"draft"`
+}
+
+type BrowserReadEvent struct {
+	SessionID string                    `json:"sessionId"`
+	RunID     string                    `json:"runId"`
+	MessageID string                    `json:"messageId"`
+	Record    session.BrowserReadRecord `json:"record"`
 }
 
 type HandoffActionEvent struct {
@@ -130,6 +140,21 @@ type GitProgressEvent struct {
 	Percent int    `json:"percent"`
 }
 
+type BrowserStatusEvent struct {
+	Mode           browser.BrowserMode    `json:"mode"`
+	Connected      bool                   `json:"connected"`
+	Running        bool                   `json:"running"`
+	ApprovedOrigin string                 `json:"approvedOrigin,omitempty"`
+	CurrentURL     string                 `json:"currentUrl,omitempty"`
+	PageTitle      string                 `json:"pageTitle,omitempty"`
+	Viewport       browser.ViewportPreset `json:"viewport"`
+	CaptureEpoch   uint64                 `json:"captureEpoch,omitempty"`
+	BrowserName    string                 `json:"browserName,omitempty"`
+	BrowserPath    string                 `json:"browserPath,omitempty"`
+	Diagnostics    browser.Diagnostics    `json:"diagnostics"`
+	Error          string                 `json:"error,omitempty"`
+}
+
 func init() {
 	application.RegisterEvent[ChatStateEvent](EventChatState)
 	application.RegisterEvent[ChatDeltaEvent](EventChatDelta)
@@ -138,6 +163,7 @@ func init() {
 	application.RegisterEvent[SearchReadEvent](EventChatSearchRead)
 	application.RegisterEvent[SkillReadEvent](EventChatSkillRead)
 	application.RegisterEvent[SkillDraftEvent](EventChatSkillDraft)
+	application.RegisterEvent[BrowserReadEvent](EventChatBrowserRead)
 	application.RegisterEvent[HandoffActionEvent](EventHandoffAction)
 	application.RegisterEvent[ChatDoneEvent](EventChatDone)
 	application.RegisterEvent[ChatErrorEvent](EventChatError)
@@ -146,4 +172,5 @@ func init() {
 	application.RegisterEvent[HandoffUpdatedEvent](EventHandoffUpdated)
 	application.RegisterEvent[SkillsUpdatedEvent](EventSkillsUpdated)
 	application.RegisterEvent[GitProgressEvent](EventGitProgress)
+	application.RegisterEvent[BrowserStatusEvent](EventBrowserStatus)
 }

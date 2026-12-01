@@ -14,6 +14,8 @@ export {
 export type {
     AppConfig,
     AttachmentInput,
+    BrowserConfig,
+    BrowserReadRecord,
     ChatMessage,
     ChatSession,
     GitConfig,

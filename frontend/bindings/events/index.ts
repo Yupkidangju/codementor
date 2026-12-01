@@ -9,6 +9,16 @@ import type {} from "../github.com/wailsapp/wails/v3/internal/eventdata.js";
 import "../github.com/wailsapp/wails/v3/internal/eventcreate.js";
 
 /**
+ * Name of the custom event "codementor:browser:status".
+ */
+export const CodementorBrowserStatus = "codementor:browser:status";
+
+/**
+ * Name of the custom event "codementor:chat:browser_read".
+ */
+export const CodementorChatBrowserRead = "codementor:chat:browser_read";
+
+/**
  * Name of the custom event "codementor:chat:delta".
  */
 export const CodementorChatDelta = "codementor:chat:delta";

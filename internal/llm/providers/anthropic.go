@@ -149,10 +149,45 @@ func buildAnthropicPayload(req llm.ChatRequest) ([]byte, error) {
 			for i < len(req.Messages) && req.Messages[i].Role == "tool" {
 				tr := req.Messages[i].ToolResult
 				if tr != nil {
+					var contentVal any = tr.Content
+					if len(tr.Parts) > 0 {
+						cBlocks := make([]map[string]any, 0, len(tr.Parts)+1)
+						if tr.Content != "" {
+							cBlocks = append(cBlocks, map[string]any{
+								"type": "text",
+								"text": tr.Content,
+							})
+						}
+						for _, pt := range tr.Parts {
+							switch pt.Kind {
+							case llm.PartText:
+								if pt.Text != "" {
+									cBlocks = append(cBlocks, map[string]any{
+										"type": "text",
+										"text": pt.Text,
+									})
+								}
+							case llm.PartInlineBinary:
+								if len(pt.Data) > 0 {
+									cBlocks = append(cBlocks, map[string]any{
+										"type": "image",
+										"source": map[string]string{
+											"type":       "base64",
+											"media_type": pt.MimeType,
+											"data":       base64.StdEncoding.EncodeToString(pt.Data),
+										},
+									})
+								}
+							}
+						}
+						if len(cBlocks) > 0 {
+							contentVal = cBlocks
+						}
+					}
 					blocks = append(blocks, map[string]any{
 						"type":        "tool_result",
 						"tool_use_id": tr.CallID,
-						"content":     tr.Content,
+						"content":     contentVal,
 						"is_error":    tr.IsError,
 					})
 				}

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"codementor/internal/browser"
 	"codementor/internal/handoff"
 	"codementor/internal/llm"
 	"codementor/internal/llm/multimodal"
@@ -37,9 +38,17 @@ const (
 	MaxToolCallsPerTurnWithWebAndSkills = 12
 	// MaxToolOutputBytesPerTurnWithWebAndSkills caps cumulative tool output bytes per turn when both web search and skills are ON.
 	MaxToolOutputBytesPerTurnWithWebAndSkills = 80000
+	// MaxBrowserToolCallsPerTurn caps browser_* calls per turn when Agent Browser is active.
+	MaxBrowserToolCallsPerTurn = 6
+	// MaxBrowserScreenshotsPerTurn caps viewport screenshots per turn.
+	MaxBrowserScreenshotsPerTurn = 2
+	// BrowserBonusToolCalls expands combined turn call budget when Agent Browser is enabled.
+	BrowserBonusToolCalls = 4
+	// BrowserBonusOutputBytes expands cumulative turn tool output cap when Agent Browser is enabled.
+	BrowserBonusOutputBytes = 24000
 )
 
-// TurnCallbacks surfaces live state, streaming text/thoughts, media uploads, reads, web searches, skill reads/drafts, handoff writes, and created remote refs.
+// TurnCallbacks surfaces live state, streaming text/thoughts, media uploads, reads, web searches, skill reads/drafts, browser reads, handoff writes, and created remote refs.
 type TurnCallbacks struct {
 	OnState             func(state session.ChatRunState, detail string)
 	OnDelta             func(textDelta string)
@@ -48,6 +57,7 @@ type TurnCallbacks struct {
 	OnSearchRead        func(rec session.SearchReadRecord)
 	OnSkillRead         func(rec session.SkillReadRecord)
 	OnSkillDraft        func(draft skills.SkillDraft)
+	OnBrowserRead       func(rec session.BrowserReadRecord)
 	OnHandoffAction     func(act session.HandoffActionRecord)
 	OnRemoteRefUpdate   func(ref session.RemoteFileRef) error
 	OnRemoteRefsCreated func(refs []session.RemoteFileRef)
@@ -87,13 +97,15 @@ type TurnRequest struct {
 	EnabledSkillIDs              []string
 	SkillsCatalog                string
 	ExplicitSkills               []string
+	Browser                      BrowserController
+	BrowserConfig                session.BrowserConfig
 	History                      []session.ChatMessage
 	ExistingRefs                 []session.RemoteFileRef
 	UserPrompt                   string
 	AttachPaths                  []string
 }
 
-// TurnResult returns the completed assistant reply, thinking summary, tool records, web search records, skill reads/drafts, handoff actions,
+// TurnResult returns the completed assistant reply, thinking summary, tool records, web search records, skill reads/drafts, browser reads, handoff actions,
 // pinned prefix map & workspace rules (if newly generated), learned reasoning param mode, and token telemetry.
 type TurnResult struct {
 	AssistantText                string
@@ -104,6 +116,7 @@ type TurnResult struct {
 	SearchReads                  []session.SearchReadRecord
 	SkillReads                   []session.SkillReadRecord
 	SkillDrafts                  []skills.SkillDraft
+	BrowserReads                 []session.BrowserReadRecord
 	HandoffActions               []session.HandoffActionRecord
 	PinnedProjectMap             string
 	PinnedProjectMapToks         int
@@ -128,6 +141,7 @@ type PromptAssembly struct {
 	PinnedWorkspaceRulesCaptured bool
 	InjectedWorkspaceRules       string
 	InjectedWorkspaceRulesToks   int
+	BrowserCaps                  *BrowserPromptContext
 	HistoryTokens                int
 	TotalEstTokens               int
 	Budget                       multimodal.BudgetCheckResult
@@ -175,6 +189,20 @@ func AssembleAndEvaluateBudget(req TurnRequest, attachmentEstTokens int) PromptA
 		injectedRulesToks = pinnedRulesToks
 	}
 
+	caps := multimodal.ResolveCapabilities(req.Model)
+	var browserCaps *BrowserPromptContext
+	if req.Browser != nil {
+		st := req.Browser.Status()
+		if st.Mode != "" && st.Mode != browser.ModeOff {
+			browserCaps = &BrowserPromptContext{
+				Mode:                      st.Mode,
+				ApprovedLocalOrigin:       st.ApprovedOrigin,
+				AllowArbitraryPublicHttps: req.BrowserConfig.AllowArbitraryPublicHttps,
+				SupportsVision:            caps.SupportsVision,
+			}
+		}
+	}
+
 	sysPrompt := BuildLayeredSystemPromptFull(LayeredPromptInput{
 		ProjectMap:      projectMap,
 		WorkspaceRules:  injectedRules,
@@ -184,6 +212,7 @@ func AssembleAndEvaluateBudget(req TurnRequest, attachmentEstTokens int) PromptA
 		SearchCaps:      req.SearchCaps,
 		SkillsCatalog:   req.SkillsCatalog,
 		ExplicitSkills:  req.ExplicitSkills,
+		BrowserCaps:     browserCaps,
 	})
 
 	historyTokens := 0
@@ -208,6 +237,7 @@ func AssembleAndEvaluateBudget(req TurnRequest, attachmentEstTokens int) PromptA
 		PinnedWorkspaceRulesCaptured: rulesCaptured,
 		InjectedWorkspaceRules:       injectedRules,
 		InjectedWorkspaceRulesToks:   injectedRulesToks,
+		BrowserCaps:                  browserCaps,
 		HistoryTokens:                historyTokens,
 		TotalEstTokens:               totalEstTokens,
 		Budget:                       budget,
@@ -362,6 +392,14 @@ func runChatAndToolLoop(
 	skillsEnabled := req.SkillStore != nil && len(enabledSkillSet) > 0
 	skillProposalEnabled := req.SkillStore != nil
 
+	browserMode := browser.ModeOff
+	browserApprovedOrigin := ""
+	if assembly.BrowserCaps != nil {
+		browserMode = assembly.BrowserCaps.Mode
+		browserApprovedOrigin = assembly.BrowserCaps.ApprovedLocalOrigin
+	}
+	browserEnabled := req.Browser != nil && browserMode != "" && browserMode != browser.ModeOff
+
 	maxCalls := MaxToolCallsPerTurn
 	maxTotalBytes := MaxToolOutputBytesPerTurn
 	switch {
@@ -375,6 +413,10 @@ func runChatAndToolLoop(
 		maxCalls = MaxToolCallsPerTurnWithSkills
 		maxTotalBytes = MaxToolOutputBytesPerTurnWithSkills
 	}
+	if browserEnabled {
+		maxCalls += BrowserBonusToolCalls
+		maxTotalBytes += BrowserBonusOutputBytes
+	}
 
 	var tools []llm.ToolDef
 	if req.Workspace != nil && caps.SupportsTools {
@@ -383,6 +425,8 @@ func runChatAndToolLoop(
 			SearchCaps:          activeSearchCaps,
 			EnableSkillRead:     skillsEnabled,
 			EnableSkillProposal: skillProposalEnabled,
+			BrowserMode:         browserMode,
+			BrowserVision:       caps.SupportsVision,
 		})
 	}
 	currentToolNames := make([]string, 0, len(tools))
@@ -415,6 +459,8 @@ func runChatAndToolLoop(
 	totalToolBytes := 0
 	toolCallsCount := 0
 	webCallsCount := 0
+	browserCallsCount := 0
+	browserScreenshotsCount := 0
 	failedSearchEngines := map[search.EngineID]bool{}
 
 	for iteration := 0; iteration <= maxCalls; iteration++ {
@@ -426,10 +472,17 @@ func runChatAndToolLoop(
 		activeTools := tools
 		if toolCallsCount >= maxCalls || totalToolBytes >= maxTotalBytes {
 			activeTools = nil
-		} else if searchEnabled && webCallsCount >= MaxWebToolCallsPerTurn && len(tools) > 0 {
+		} else if len(tools) > 0 && ((searchEnabled && webCallsCount >= MaxWebToolCallsPerTurn) ||
+			(browserEnabled && (browserCallsCount >= MaxBrowserToolCallsPerTurn || browserScreenshotsCount >= MaxBrowserScreenshotsPerTurn))) {
 			filtered := make([]llm.ToolDef, 0, len(tools))
 			for _, td := range tools {
-				if td.Name == "web_search" || td.Name == "web_extract" {
+				if searchEnabled && webCallsCount >= MaxWebToolCallsPerTurn && (td.Name == "web_search" || td.Name == "web_extract") {
+					continue
+				}
+				if browserEnabled && browserCallsCount >= MaxBrowserToolCallsPerTurn && isBrowserToolName(td.Name) {
+					continue
+				}
+				if browserEnabled && browserScreenshotsCount >= MaxBrowserScreenshotsPerTurn && td.Name == "browser_screenshot" {
 					continue
 				}
 				filtered = append(filtered, td)
@@ -622,6 +675,84 @@ func runChatAndToolLoop(
 						CallID:  tc.ID,
 						Name:    tc.Name,
 						Content: output,
+						IsError: isErr,
+					},
+				})
+				continue
+			}
+
+			if isBrowserToolName(tc.Name) {
+				if !browserEnabled {
+					bRec := session.BrowserReadRecord{
+						ToolName:  tc.Name,
+						Mode:      string(browser.ModeOff),
+						ErrorCode: browser.CodeBrowserDisabled,
+					}
+					result.BrowserReads = append(result.BrowserReads, bRec)
+					if cb.OnBrowserRead != nil {
+						cb.OnBrowserRead(bRec)
+					}
+					msgs = append(msgs, llm.Message{
+						Role: "tool",
+						ToolResult: &llm.ToolResult{
+							CallID:  tc.ID,
+							Name:    tc.Name,
+							Content: browser.ErrBrowserDisabled.Error(),
+							IsError: true,
+						},
+					})
+					continue
+				}
+				if browserCallsCount >= MaxBrowserToolCallsPerTurn {
+					msgs = append(msgs, llm.Message{
+						Role: "tool",
+						ToolResult: &llm.ToolResult{
+							CallID:  tc.ID,
+							Name:    tc.Name,
+							Content: fmt.Sprintf("Browser tool budget exhausted (max %d browser tool calls per turn); answer using already gathered facts.", MaxBrowserToolCallsPerTurn),
+							IsError: true,
+						},
+					})
+					continue
+				}
+				if tc.Name == "browser_screenshot" && browserScreenshotsCount >= MaxBrowserScreenshotsPerTurn {
+					msgs = append(msgs, llm.Message{
+						Role: "tool",
+						ToolResult: &llm.ToolResult{
+							CallID:  tc.ID,
+							Name:    tc.Name,
+							Content: fmt.Sprintf("Browser screenshot budget exhausted (max %d screenshots per turn); inspect already captured screenshots or call browser_snapshot.", MaxBrowserScreenshotsPerTurn),
+							IsError: true,
+						},
+					})
+					continue
+				}
+
+				toolCallsCount++
+				browserCallsCount++
+				output, extraParts, bRec, isErr := executeBrowserTool(
+					ctx,
+					req,
+					browserMode,
+					browserApprovedOrigin,
+					caps.SupportsVision,
+					result.SearchReads,
+					tc,
+					&browserScreenshotsCount,
+					emitState,
+				)
+				output = boundTurnToolOutput(output, &totalToolBytes, maxTotalBytes)
+				result.BrowserReads = append(result.BrowserReads, bRec)
+				if cb.OnBrowserRead != nil {
+					cb.OnBrowserRead(bRec)
+				}
+				msgs = append(msgs, llm.Message{
+					Role: "tool",
+					ToolResult: &llm.ToolResult{
+						CallID:  tc.ID,
+						Name:    tc.Name,
+						Content: output,
+						Parts:   extraParts,
 						IsError: isErr,
 					},
 				})
@@ -1200,5 +1331,204 @@ func executeReadOnlyTool(ctx context.Context, ws *workspace.Workspace, tc llm.To
 	default:
 		rec.DurationMs = time.Since(start).Milliseconds()
 		return fmt.Sprintf("unknown or disallowed tool %q", tc.Name), rec, true
+	}
+}
+
+func isBrowserToolName(name string) bool {
+	switch name {
+	case "browser_open", "browser_snapshot", "browser_screenshot", "browser_console_network", "browser_interact":
+		return true
+	default:
+		return false
+	}
+}
+
+func executeBrowserTool(
+	ctx context.Context,
+	req TurnRequest,
+	mode browser.BrowserMode,
+	approvedOrigin string,
+	supportsVision bool,
+	searchReads []session.SearchReadRecord,
+	tc llm.ToolCall,
+	screenshotsCount *int,
+	emitState func(session.ChatRunState, string),
+) (string, []llm.ContentPart, session.BrowserReadRecord, bool) {
+	start := time.Now()
+	rec := session.BrowserReadRecord{
+		ToolName: tc.Name,
+		Mode:     string(mode),
+	}
+	originHint := approvedOrigin
+	if st := req.Browser.Status(); st.CurrentURL != "" {
+		if k := browser.OriginKey(st.CurrentURL); k != "" {
+			originHint = k
+		}
+		rec.URL = st.CurrentURL
+	}
+
+	switch tc.Name {
+	case "browser_open":
+		var args struct {
+			URL      string                 `json:"url"`
+			Viewport browser.ViewportPreset `json:"viewport"`
+		}
+		if err := json.Unmarshal([]byte(tc.ArgsJSON), &args); err != nil {
+			rec.DurationMs = time.Since(start).Milliseconds()
+			rec.ErrorCode = browser.ClassifyErrorCode(err)
+			return "invalid JSON arguments: " + err.Error(), nil, rec, true
+		}
+		rec.Action = "open"
+		rec.URL = secret.Sanitize(strings.TrimSpace(args.URL))
+		rec.Viewport = string(args.Viewport)
+		emitState(session.RunStateToolReading, fmt.Sprintf("BROWSER · open %s", rec.URL))
+
+		if mode == browser.ModeExternalWeb {
+			grounded := ExtractGroundedHTTPSOrigins(req.History, req.UserPrompt, searchReads)
+			if err := ValidateModeAGroundedURL(args.URL, req.BrowserConfig.AllowArbitraryPublicHttps, grounded); err != nil {
+				rec.DurationMs = time.Since(start).Milliseconds()
+				rec.ErrorCode = browser.ClassifyErrorCode(err)
+				return "browser_open error: " + secret.Sanitize(err.Error()), nil, rec, true
+			}
+		}
+
+		res, err := req.Browser.Open(ctx, args.URL, args.Viewport)
+		rec.DurationMs = time.Since(start).Milliseconds()
+		if err != nil {
+			rec.ErrorCode = browser.ClassifyErrorCode(err)
+			return "browser_open error: " + secret.Sanitize(err.Error()), nil, rec, true
+		}
+		rec.URL = secret.Sanitize(res.URL)
+		rec.Viewport = string(res.Viewport)
+		rec.StatusCode = res.StatusCode
+		rec.ConsoleErrs = res.ConsoleErrs
+		rec.NetworkErrs = res.NetworkErrs
+		wrapped := WrapUntrustedBrowserOutput(mode, browser.OriginKey(rec.URL), res.Summary)
+		rec.BytesRead = len(wrapped)
+		return wrapped, nil, rec, false
+
+	case "browser_snapshot":
+		rec.Action = "snapshot"
+		emitState(session.RunStateToolReading, "BROWSER · snapshot")
+		res, err := req.Browser.Snapshot(ctx)
+		rec.DurationMs = time.Since(start).Milliseconds()
+		if err != nil {
+			rec.ErrorCode = browser.ClassifyErrorCode(err)
+			return "browser_snapshot error: " + secret.Sanitize(err.Error()), nil, rec, true
+		}
+		rec.URL = secret.Sanitize(res.URL)
+		rec.Viewport = string(res.Viewport)
+		rec.ConsoleErrs = res.ConsoleErrs
+		rec.NetworkErrs = res.NetworkErrs
+		wrapped := WrapUntrustedBrowserOutput(mode, browser.OriginKey(rec.URL), res.Text)
+		rec.BytesRead = len(wrapped)
+		return wrapped, nil, rec, false
+
+	case "browser_screenshot":
+		var args struct {
+			Viewport browser.ViewportPreset `json:"viewport"`
+		}
+		if strings.TrimSpace(tc.ArgsJSON) != "" {
+			if err := json.Unmarshal([]byte(tc.ArgsJSON), &args); err != nil {
+				rec.DurationMs = time.Since(start).Milliseconds()
+				rec.ErrorCode = browser.ClassifyErrorCode(err)
+				return "invalid JSON arguments: " + err.Error(), nil, rec, true
+			}
+		}
+		if !supportsVision {
+			rec.Action = "vision_skipped"
+			rec.DurationMs = time.Since(start).Milliseconds()
+			msg := WrapUntrustedBrowserOutput(mode, originHint,
+				"Vision is disabled on this model profile; viewport screenshot image attachment skipped (0 bytes attached). Use browser_snapshot and browser_console_network instead.")
+			rec.BytesRead = len(msg)
+			return msg, nil, rec, false
+		}
+
+		*screenshotsCount++
+		rec.Action = "screenshot"
+		rec.Viewport = string(args.Viewport)
+		emitState(session.RunStateToolReading, "BROWSER · screenshot")
+
+		shot, err := req.Browser.Screenshot(ctx, args.Viewport)
+		rec.DurationMs = time.Since(start).Milliseconds()
+		if err != nil {
+			rec.ErrorCode = browser.ClassifyErrorCode(err)
+			return "browser_screenshot error: " + secret.Sanitize(err.Error()), nil, rec, true
+		}
+		safeShotURL := secret.Sanitize(shot.URL)
+		rec.URL = safeShotURL
+		rec.Viewport = string(shot.Viewport)
+		rec.Width = shot.Width
+		rec.Height = shot.Height
+		rec.CaptureID = shot.CaptureID
+		rec.MimeType = shot.MimeType
+		rec.BytesRead = shot.SizeBytes
+
+		meta := fmt.Sprintf("Captured viewport screenshot %s (%dx%d, %s, %d bytes, capture_id=%s). Attached visual image part for inspection.",
+			shot.Viewport, shot.Width, shot.Height, shot.MimeType, shot.SizeBytes, shot.CaptureID)
+		wrapped := WrapUntrustedBrowserOutput(mode, browser.OriginKey(safeShotURL), meta)
+		parts := []llm.ContentPart{
+			{
+				Kind:          llm.PartInlineBinary,
+				MimeType:      shot.MimeType,
+				Data:          shot.Data,
+				SourceRelPath: safeShotURL,
+			},
+		}
+		return wrapped, parts, rec, false
+
+	case "browser_console_network":
+		rec.Action = "console_network"
+		emitState(session.RunStateToolReading, "BROWSER · console & network")
+		res, err := req.Browser.ConsoleAndNetwork(ctx)
+		rec.DurationMs = time.Since(start).Milliseconds()
+		if err != nil {
+			rec.ErrorCode = browser.ClassifyErrorCode(err)
+			return "browser_console_network error: " + secret.Sanitize(err.Error()), nil, rec, true
+		}
+		rec.URL = secret.Sanitize(res.URL)
+		rec.ConsoleErrs = res.ConsoleErrs
+		rec.NetworkErrs = res.NetworkErrs + res.BlockedCount
+		wrapped := WrapUntrustedBrowserOutput(mode, browser.OriginKey(rec.URL), res.Text)
+		rec.BytesRead = len(wrapped)
+		return wrapped, nil, rec, false
+
+	case "browser_interact":
+		var args struct {
+			Action    browser.InteractAction `json:"action"`
+			Direction string                 `json:"direction"`
+			Preset    browser.ViewportPreset `json:"preset"`
+			TargetID  string                 `json:"target_id"`
+		}
+		if err := json.Unmarshal([]byte(tc.ArgsJSON), &args); err != nil {
+			rec.DurationMs = time.Since(start).Milliseconds()
+			rec.ErrorCode = browser.ClassifyErrorCode(err)
+			return "invalid JSON arguments: " + err.Error(), nil, rec, true
+		}
+		rec.Action = string(args.Action)
+		emitState(session.RunStateToolReading, fmt.Sprintf("BROWSER · interact (%s)", args.Action))
+		res, err := req.Browser.Interact(ctx, browser.InteractRequest{
+			Action:    args.Action,
+			Direction: args.Direction,
+			Preset:    args.Preset,
+			TargetID:  args.TargetID,
+		})
+		rec.DurationMs = time.Since(start).Milliseconds()
+		if err != nil {
+			rec.ErrorCode = browser.ClassifyErrorCode(err)
+			return "browser_interact error: " + secret.Sanitize(err.Error()), nil, rec, true
+		}
+		rec.URL = secret.Sanitize(res.URL)
+		rec.Viewport = string(res.Viewport)
+		rec.ConsoleErrs = res.ConsoleErrs
+		rec.NetworkErrs = res.NetworkErrs
+		wrapped := WrapUntrustedBrowserOutput(mode, browser.OriginKey(res.URL), res.Summary)
+		rec.BytesRead = len(wrapped)
+		return wrapped, nil, rec, false
+
+	default:
+		rec.DurationMs = time.Since(start).Milliseconds()
+		rec.ErrorCode = "ERR_BROWSER_INTERNAL"
+		return fmt.Sprintf("unsupported browser tool %q", tc.Name), nil, rec, true
 	}
 }

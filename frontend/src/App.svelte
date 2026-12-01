@@ -21,6 +21,7 @@
     WorkspaceSummary,
   } from '../bindings/codementor/internal/workspace/models.js';
   import { GroundingKind } from '../bindings/codementor/internal/workspace/models.js';
+  import { BrowserMode, type LocalProbeResult, type Status as BrowserStatus } from '../bindings/codementor/internal/browser/models.js';
   import type { HandoffDocMeta } from '../bindings/codementor/internal/handoff/models.js';
   import type { SearchCapabilities } from '../bindings/codementor/internal/search/models.js';
   import type { SecretStatus, SlotStatus } from '../bindings/codementor/internal/secret/models.js';
@@ -40,6 +41,7 @@
     type DrawerID,
     type SSHHostKeyPrompt,
   } from './lib/bridge.js';
+  import { expireImageZoomPayload, shouldInvalidateCapturePreviews } from './lib/browserUi.js';
   import { estimateTextTokens, resolveClientBudget } from './lib/tokens.js';
   import {
     buildPrintableHTML,
@@ -49,10 +51,11 @@
     triggerIsolatedPrint,
     type ExportFormat,
   } from './lib/exportCapture.js';
-  import type { ImageFormat } from '../bindings/codementor/internal/export/models.js';
+  import { ImageFormat } from '../bindings/codementor/internal/export/models.js';
   import type { BlockExportPayload, VisualZoomPayload } from './lib/richRender.js';
   import HeaderBar from './components/HeaderBar.svelte';
   import WorkspaceStrip from './components/WorkspaceStrip.svelte';
+  import LocalPreviewBanner from './components/LocalPreviewBanner.svelte';
   import ChatControlTelemetryBar from './components/ChatControlTelemetryBar.svelte';
   import MessageFeed from './components/MessageFeed.svelte';
   import Composer from './components/Composer.svelte';
@@ -102,12 +105,20 @@
         { host: 'gitlab.com', platform: 'gitlab', authMode: 'auto', sshKeyPath: '' },
       ],
     },
+    browser: {
+      customBrowserPath: '',
+      defaultViewport: 'desktop',
+      idleTimeoutMinutes: 10,
+      allowArbitraryPublicHttps: false,
+    },
     lastWorkspace: '',
     recentWorkspaces: [],
     recentRemoteRepos: [],
+    recentLocalPreviews: [],
   };
 
   let config = $state<AppConfig>(defaultConfig);
+  let browserStatus = $state<BrowserStatus | null>(null);
   let modelCache = $state<ModelCache>({});
   let secretStatuses = $state<SecretStatus[]>([]);
   let searchCaps = $state<SearchCapabilities[]>([]);
@@ -159,6 +170,40 @@
   let handoffDraft = $state<HandoffDraft | null>(null);
   let handoffOpenDocId = $state('');
   let zoomVisual = $state<VisualZoomPayload | null>(null);
+  let browserCaptureEpoch = $state(0);
+  let browserCaptureRefreshTick = $state(0);
+  let zoomRevalidateSeq = 0;
+
+  function invalidateBrowserCaptures() {
+    browserCaptureEpoch += 1;
+    zoomRevalidateSeq += 1;
+    zoomVisual = expireImageZoomPayload(zoomVisual);
+  }
+
+  function applyBrowserStatus(next: BrowserStatus | null) {
+    const prev = browserStatus;
+    browserStatus = next;
+    if (shouldInvalidateCapturePreviews(prev, next)) {
+      invalidateBrowserCaptures();
+    }
+  }
+
+  async function revalidateOpenZoomCapture(captureId: string) {
+    const cleanID = (captureId || '').trim();
+    if (!cleanID) return;
+    const mySeq = ++zoomRevalidateSeq;
+    try {
+      const res = await bridge.browser.GetCapturePreview(cleanID);
+      if (mySeq !== zoomRevalidateSeq) return;
+      if (!res || res.expired || !res.dataUri) {
+        zoomVisual = expireImageZoomPayload(zoomVisual, cleanID);
+      }
+    } catch {
+      if (mySeq === zoomRevalidateSeq) {
+        zoomVisual = expireImageZoomPayload(zoomVisual, cleanID);
+      }
+    }
+  }
 
   let isRemoteWorkspace = $derived(
     workspace !== null &&
@@ -212,6 +257,10 @@
     serverBudget = null;
     handoffDraft = null;
     handoffOpenDocId = '';
+    if (zoomVisual?.kind === 'image') {
+      zoomVisual = null;
+    }
+    invalidateBrowserCaptures();
     if (activeDrawer === 'files' || activeDrawer === 'handoff' || activeDrawer === 'sessions') {
       activeDrawer = 'none';
     }
@@ -304,6 +353,8 @@
     const profilesRef = promptProfiles;
     const autoRules = config.autoLoadWorkspaceRules;
     const activeSearchEngine = config.search?.activeEngine ?? '';
+    const activeBrowserMode = browserStatus?.mode ?? BrowserMode.ModeOff;
+    const activeBrowserOrigin = browserStatus?.approvedOrigin ?? '';
     const enabledSkillsKey = skills
       .filter((s) => s.enabled && s.valid)
       .map((s) => s.name)
@@ -322,6 +373,8 @@
     void profilesRef;
     void autoRules;
     void activeSearchEngine;
+    void activeBrowserMode;
+    void activeBrowserOrigin;
     void enabledSkillsKey;
     void profilesMap;
     void refreshTick;
@@ -400,6 +453,7 @@
       content: '',
       thoughtContent: '',
       toolReads: [],
+      browserReads: [],
       handoffActions: [],
       createdAt: new Date().toISOString(),
     };
@@ -462,6 +516,32 @@
           [ev.messageId]: [...prev, ev.draft],
         };
       },
+      onBrowserRead: (ev) => {
+        if (activeSession && ev.sessionId && ev.sessionId !== activeSession.sessionId) return;
+        const base = ensureStreamingMessage(ev.messageId);
+        streamingMessage = {
+          ...base,
+          browserReads: [...(base.browserReads ?? []), ev.record],
+        };
+        if (ev.record?.url && browserStatus) {
+          browserStatus = {
+            ...browserStatus,
+            running: true,
+            currentUrl: ev.record.url,
+          };
+        }
+        if (ev.record?.captureId) {
+          browserCaptureRefreshTick += 1;
+          if (zoomVisual?.kind === 'image' && zoomVisual.captureId && !zoomVisual.imageExpired) {
+            void revalidateOpenZoomCapture(zoomVisual.captureId);
+          }
+        }
+      },
+      onBrowserStatus: (ev) => {
+        applyBrowserStatus(ev as unknown as BrowserStatus);
+        serverBudget = null;
+        budgetRefreshTick += 1;
+      },
       onHandoffAction: (ev) => {
         if (activeSession && ev.sessionId !== activeSession.sessionId) return;
         const base = ensureStreamingMessage(ev.messageId);
@@ -480,7 +560,12 @@
           await refreshSessionAndList(workspace.workspaceHash, ev.sessionId);
         }
         try {
-          config = await bridge.config.GetConfig();
+          const [latestCfg, latestBrowserSt] = await Promise.all([
+            bridge.config.GetConfig(),
+            bridge.browser.GetStatus(),
+          ]);
+          config = latestCfg;
+          applyBrowserStatus(latestBrowserSt);
         } catch {
           // Non-fatal; next action syncs config
         }
@@ -608,17 +693,19 @@
     inManualWorkspaceTransition = true;
     const opSeq = ++workspaceOpSeq;
     try {
-      const [restored, cache, winState, profiles, sCaps, skillList] = await Promise.all([
+      const [restored, cache, winState, profiles, sCaps, skillList, initBrowserSt] = await Promise.all([
         bridge.workspace.RestoreLastWorkspace(),
         bridge.config.GetModelCache(),
         bridge.window.GetWindowState(),
         bridge.config.ListPromptProfiles(),
         bridge.search.GetSearchCapabilities(),
         bridge.skills.ListSkills(),
+        bridge.browser.GetStatus(),
       ]);
       const cfg = await bridge.config.GetConfig();
       if (opSeq !== workspaceOpSeq) return;
       config = cfg;
+      applyBrowserStatus(initBrowserSt ?? null);
       modelCache = cache ?? {};
       alwaysOnTop = winState.alwaysOnTop;
       contentScalePct = normalizeContentScale(winState.contentScalePct || cfg.window?.contentScalePct || 100);
@@ -1498,6 +1585,75 @@
     pendingBlockExport = payload;
   }
 
+  async function setBrowserMode(mode: BrowserMode, approvedLocalOrigin: string) {
+    const st = await bridge.browser.SetMode(mode, approvedLocalOrigin);
+    applyBrowserStatus(st);
+    if (mode === BrowserMode.ModeLocalPreview) {
+      try {
+        config = await bridge.config.GetConfig();
+      } catch {
+        // Non-fatal; recentLocalPreviews syncs on next config refresh.
+      }
+    }
+    serverBudget = null;
+    budgetRefreshTick += 1;
+  }
+
+  async function disconnectBrowser() {
+    invalidateBrowserCaptures();
+    try {
+      applyBrowserStatus(await bridge.browser.Disconnect());
+      serverBudget = null;
+      budgetRefreshTick += 1;
+    } catch (err) {
+      errorBanner = extractErrorMessage(err);
+    }
+  }
+
+  async function testLocalPreview(rawOrigin: string): Promise<LocalProbeResult> {
+    return bridge.browser.TestLocalPreview(rawOrigin);
+  }
+
+  async function saveBrowserImage(
+    dataUri: string,
+    mimeType: string,
+    suggestedName: string,
+    captureId?: string
+  ) {
+    if (!dataUri) return;
+    try {
+      let exportDataUri = dataUri;
+      let exportMime = mimeType;
+      const cleanCapID = (captureId || '').trim();
+      if (cleanCapID) {
+        const latest = await bridge.browser.GetCapturePreview(cleanCapID);
+        if (!latest || latest.expired || !latest.dataUri) {
+          zoomVisual = expireImageZoomPayload(zoomVisual, cleanCapID);
+          browserCaptureRefreshTick += 1;
+          errorBanner = '연결 해제 또는 만료로 인해 해당 캡처 이미지를 저장할 수 없습니다.';
+          return;
+        }
+        exportDataUri = latest.dataUri;
+        exportMime = latest.mimeType || exportMime;
+      }
+
+      const isJpeg = (exportMime || '').toLowerCase().includes('jpeg') || (exportMime || '').toLowerCase().includes('jpg');
+      const fmt = isJpeg ? ImageFormat.ImageJPG : ImageFormat.ImagePNG;
+      const ext = isJpeg ? '.jpg' : '.png';
+      const cleanTitle = suggestExportTitle(suggestedName, 'browser_screenshot');
+      const res = await bridge.export.ExportImage({
+        format: fmt,
+        dataBase64: exportDataUri,
+        suggestedName: `${cleanTitle}${ext}`,
+      });
+      if (!res.canceled && res.savedPath) {
+        showExportNotice(`${res.message || '이미지 저장 완료'} (${res.savedPath})`);
+      }
+    } catch (err) {
+      errorBanner = extractErrorMessage(err);
+    }
+  }
+
   function openHandoffDoc(docId: string) {
     handoffOpenDocId = docId;
     activeDrawer = 'handoff';
@@ -1529,6 +1685,8 @@
     onOpenSettings={() => openSettingsTab('general')}
   />
 
+  <LocalPreviewBanner status={browserStatus} onDisconnect={() => void disconnectBrowser()} />
+
   <ChatControlTelemetryBar
     {config}
     {modelCache}
@@ -1546,6 +1704,8 @@
     {searchCaps}
     {searchStatuses}
     {skills}
+    {browserStatus}
+    recentLocalPreviews={config.recentLocalPreviews ?? []}
     {contentScalePct}
     disabled={isBusy}
     onSelectModel={(prov, mid) => {
@@ -1558,6 +1718,10 @@
     onSelectPromptProfile={selectPromptProfile}
     onSelectSearchEngine={selectSearchEngine}
     onToggleSkill={toggleSkillGlobal}
+    onSetBrowserMode={setBrowserMode}
+    onDisconnectBrowser={disconnectBrowser}
+    onTestLocalPreview={testLocalPreview}
+    onOpenBrowserSettings={() => openSettingsTab('browser')}
     onChangeContentScale={changeContentScale}
     onOpenSkillsSettings={() => openSettingsTab('skills')}
     onOpenSettings={() => openSettingsTab('model')}
@@ -1580,6 +1744,8 @@
     {searchCaps}
     {searchStatuses}
     {skillDraftsByMsg}
+    {browserCaptureEpoch}
+    {browserCaptureRefreshTick}
     onSwitchSearchEngine={selectSearchEngine}
     onDismissError={() => (errorBanner = '')}
     onRetryLegacyMigration={retryLegacyMigration}
@@ -1596,6 +1762,9 @@
     onApproveSkillDraft={approveSkillDraftCard}
     onOpenHandoffDoc={openHandoffDoc}
     onZoomVisual={(v) => (zoomVisual = v)}
+    onSaveBrowserImage={(dataUri, mimeType, suggestedName, captureId) =>
+      void saveBrowserImage(dataUri, mimeType, suggestedName, captureId)
+    }
     onExportContent={(fmt, src, titleHint) => void handleExportContent(fmt, src, titleHint)}
     onExportBlock={handleBlockExportTrigger}
   />
@@ -1671,6 +1840,7 @@
     {skills}
     {skillsCatalogBytes}
     {skillsExceedsRecommended}
+    {browserStatus}
     {vaultCorruptError}
     {contentScalePct}
     onChangeContentScale={changeContentScale}
@@ -1697,6 +1867,7 @@
       budgetRefreshTick += 1;
       void refreshPreviewMeta(attachedPaths);
     }}
+    onBrowserStatusUpdated={(st) => applyBrowserStatus(st)}
     onPromptProfilesUpdated={(list) => (promptProfiles = list)}
     onCacheUpdated={(cache) => (modelCache = cache)}
     onStatusesUpdated={(st) => (secretStatuses = st)}
@@ -1790,7 +1961,13 @@
     </div>
   {/if}
 
-  <VisualZoomModal visual={zoomVisual} onClose={() => (zoomVisual = null)} />
+  <VisualZoomModal
+    visual={zoomVisual}
+    onSaveImage={(dataUri, mimeType, suggestedName, captureId) =>
+      void saveBrowserImage(dataUri, mimeType, suggestedName, captureId)
+    }
+    onClose={() => (zoomVisual = null)}
+  />
 </main>
 
 <div id="codementor-print-stage" aria-hidden="true"></div>

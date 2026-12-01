@@ -33,9 +33,11 @@ export interface AppConfig {
     "search": SearchConfig;
     "skills": SkillsConfig;
     "git": GitConfig;
+    "browser": BrowserConfig;
     "lastWorkspace": string;
     "recentWorkspaces": string[] | null;
     "recentRemoteRepos": RecentRemoteEntry[] | null;
+    "recentLocalPreviews"?: string[] | null;
 }
 
 /**
@@ -71,6 +73,50 @@ export enum AttachmentKind {
 };
 
 /**
+ * BrowserConfig configures non-secret Agent Browser settings (always boots OFF fail-closed).
+ */
+export interface BrowserConfig {
+    "customBrowserPath"?: string;
+
+    /**
+     * "desktop" | "tablet" | "mobile"
+     */
+    "defaultViewport": string;
+
+    /**
+     * default 10 (clamped 3..30)
+     */
+    "idleTimeoutMinutes": number;
+
+    /**
+     * default false
+     */
+    "allowArbitraryPublicHttps": boolean;
+}
+
+/**
+ * BrowserReadRecord captures metadata for one browser observation or safe UI interaction call.
+ * Privacy/storage invariant: zero image binary or base64 data is persisted to session JSON.
+ */
+export interface BrowserReadRecord {
+    "toolName": string;
+    "mode": string;
+    "action"?: string;
+    "url": string;
+    "viewport"?: string;
+    "statusCode"?: number;
+    "consoleErrs"?: number;
+    "networkErrs"?: number;
+    "bytesRead": number;
+    "width"?: number;
+    "height"?: number;
+    "captureId"?: string;
+    "mimeType"?: string;
+    "durationMs": number;
+    "errorCode"?: string;
+}
+
+/**
  * ChatMessage represents a single user or advisor message in a session.
  */
 export interface ChatMessage {
@@ -98,6 +144,7 @@ export interface ChatMessage {
     "searchReads"?: SearchReadRecord[] | null;
     "skillReads"?: SkillReadRecord[] | null;
     "skillDrafts"?: SkillDraftRecord[] | null;
+    "browserReads"?: BrowserReadRecord[] | null;
     "handoffActions"?: HandoffActionRecord[] | null;
     "usage"?: TokenUsage | null;
     "createdAt": string;

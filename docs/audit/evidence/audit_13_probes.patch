@@ -1,0 +1,207 @@
+diff --git a/internal/browser/audit13_navigation_test.go b/internal/browser/audit13_navigation_test.go
+new file mode 100644
+--- /dev/null
++++ b/internal/browser/audit13_navigation_test.go
+@@ -0,0 +1,128 @@
++package browser
++
++import (
++	"context"
++	"fmt"
++	"net/http"
++	"net/http/httptest"
++	"strconv"
++	"strings"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"codementor/internal/session"
++)
++
++// A gallery of independent, same-origin HTML previews, each with a distinct URL.
++func TestAudit13TopLevelNavigation(t *testing.T) {
++	var tiles, documents atomic.Int32
++	mux := http.NewServeMux()
++	mux.HandleFunc("/sample", func(w http.ResponseWriter, r *http.Request) {
++		tiles.Add(1)
++		w.Header().Set("Content-Type", "text/html")
++		fmt.Fprint(w, "<p>Component preview</p>")
++	})
++	// Keep the illustrated page loading while it renders its same-origin thumbnails.
++	ready := make(chan struct{}, 1)
++	mux.HandleFunc("/ready", func(w http.ResponseWriter, r *http.Request) {
++		select {
++		case ready <- struct{}{}:
++		default:
++		}
++		w.WriteHeader(http.StatusNoContent)
++	})
++	mux.HandleFunc("/illustration.svg", func(w http.ResponseWriter, r *http.Request) {
++		select {
++		case <-ready:
++		case <-r.Context().Done():
++			return
++		case <-time.After(9 * time.Second):
++		}
++		w.Header().Set("Content-Type", "image/svg+xml")
++		fmt.Fprint(w, `<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>`)
++	})
++	mux.HandleFunc("/gallery", func(w http.ResponseWriter, r *http.Request) {
++		documents.Add(1)
++		w.Header().Set("Content-Type", "text/html; charset=utf-8")
++		n, _ := strconv.Atoi(r.URL.Query().Get("items"))
++		if r.URL.Query().Get("page") == "missing" {
++			w.WriteHeader(http.StatusNotFound)
++		}
++		fmt.Fprint(w, "<title>Gallery</title><h1 id='index'>Preview index</h1>")
++		if n > 0 {
++			fmt.Fprintf(w, `<img src="/illustration.svg?n=%d"><div id="examples"></div>
++              <script>
++                const examples=document.querySelector('#examples');
++                async function renderAll(){
++                  for (let i=0;i<%d;i++){
++                    const frame=document.createElement('iframe');
++                    await new Promise(resolve=>{
++                      frame.onload=resolve;
++                      frame.src='/sample?item='+i;
++                      examples.appendChild(frame);
++                    });
++                  }
++                  await fetch('/ready');
++                }
++                renderAll();
++              </script>`, n, n)
++		}
++	})
++	mux.HandleFunc("/go", func(w http.ResponseWriter, r *http.Request) {
++		http.Redirect(w, r, "/gallery?items=1&page=missing", http.StatusFound)
++	})
++	srv := httptest.NewServer(mux)
++	defer srv.Close()
++	paths := session.NewPaths(t.TempDir())
++	if err := paths.EnsureDirs(); err != nil {
++		t.Fatal(err)
++	}
++	m := NewManager(paths, session.NewConfigStore(paths), nil)
++	defer m.Close()
++	if _, err := m.SetMode(ModeLocalPreview, srv.URL); err != nil {
++		t.Fatal(err)
++	}
++	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
++	defer cancel()
++	for _, c := range []struct {
++		name, route        string
++		httpCode, children int
++	}{
++		{"redirect", "/go", 404, 1},
++		{"63_previews", "/gallery?items=63", 200, 63},
++		{"64_previews", "/gallery?items=64", 200, 64},
++		{"64_previews_on_404", "/gallery?items=64&page=missing", 404, 64},
++	} {
++		t.Run(c.name, func(t *testing.T) {
++			before := tiles.Load()
++			page, err := m.Open(ctx, srv.URL+c.route, ViewportDesktop)
++			if err != nil {
++				t.Fatal(err)
++			}
++			count := int(tiles.Load() - before)
++			t.Logf("top=%d observed=%d children=%d title=%q", c.httpCode, page.StatusCode, count, page.Title)
++			if count != c.children || page.Title != "Gallery" {
++				t.Fatal("gallery fixture did not finish loading")
++			}
++			if page.StatusCode != c.httpCode {
++				t.Errorf("top-level document response lost: %s", page.Summary)
++			}
++		})
++	}
++	t.Run("same_document", func(t *testing.T) {
++		plain, err := m.Open(ctx, srv.URL+"/gallery?items=0", ViewportDesktop)
++		if err != nil {
++			t.Fatal(err)
++		}
++		count := documents.Load()
++		anchor, err := m.Open(ctx, srv.URL+"/gallery?items=0#index", ViewportDesktop)
++		if err != nil {
++			t.Fatal(err)
++		}
++		t.Logf("first=%d fragment=%d additionalHTTPRequests=%d", plain.StatusCode, anchor.StatusCode, documents.Load()-count)
++		if plain.StatusCode != 200 || !strings.HasSuffix(anchor.URL, "#index") {
++			t.Error("fragment navigation did not reach the right document")
++		}
++	})
++}
+diff --git a/audit13-fixture/setup-zoom.py b/audit13-fixture/setup-zoom.py
+new file mode 100644
+--- /dev/null
++++ b/audit13-fixture/setup-zoom.py
+@@ -0,0 +1,29 @@
++from pathlib import Path
++import sys
++root=Path(sys.argv[1])
++original=Path.cwd()/'audit12-fixture'
++ui=root/'zoom'
++src=(ui/'main-sample.go').read_text(encoding='utf-8')
++anchor='if wait("expired.request") {'
++assert src.count(anchor)==1
++(ui/'main-sample.go').write_text(src.replace(anchor, anchor+'\n        _, _ = rt.BrowserService.Disconnect()'),encoding='utf-8')
++js=(original/'screen.cjs').read_text(encoding='utf-8-sig')
++start=js.index("    await banner.getByRole('button',{name:'연결 해제'}).click();")
++end=js.index('  } finally {', start)
++replace="""    await first.getByRole('button',{name:'확대',exact:true}).click();
++    await page.locator('img.zoom-image').waitFor();
++    results.openZoomImage = await page.locator('img.zoom-image').isVisible();
++    results.openZoomSave = await page.getByRole('dialog').getByRole('button',{name:'이미지 저장'}).isVisible();
++    fs.writeFileSync(path.join(root,'expired.request'),'1');
++    results.backend=await readLater(path.join(root,'expired.json'));
++    await banner.waitFor({state:'hidden'});
++    await page.locator('.zoom-expired').waitFor();
++    results.zoomExpired=await page.locator('.zoom-expired').isVisible();
++    results.zoomImageAfter=await page.locator('img.zoom-image').isVisible();
++    results.zoomSaveAfter=await page.getByRole('dialog').getByRole('button',{name:'이미지 저장'}).isVisible();
++    await page.screenshot({path:path.join(root,'zoom-expired.png')});
++    await page.getByRole('dialog').getByRole('button',{name:'닫기',exact:true}).click();
++    results.cardExpired=await first.getByText(/메타데이터만 보관/).isVisible();
++    if(!results.openZoomImage || !results.openZoomSave || !results.zoomExpired || results.zoomImageAfter || results.zoomSaveAfter || !results.cardExpired) process.exitCode=1;
++"""
++(root/'zoom.cjs').write_text(js[:start]+replace+js[end:],encoding='utf-8')
+diff --git a/audit13-fixture/observe-url.py b/audit13-fixture/observe-url.py
+new file mode 100644
+--- /dev/null
++++ b/audit13-fixture/observe-url.py
+@@ -0,0 +1,35 @@
++from pathlib import Path
++import json, sys
++
++root = Path(sys.argv[1]).resolve()
++source = Path('internal/app/browser_service_test.go').resolve()
++text = source.read_text(encoding='utf-8')
++needle = 'rawSessionStr := string(rawSessionBytes)'
++start = text.index('func TestBrowserScreenshotURLSanitizedInEventsAndSessionJSON')
++assert text[start:].count(needle) == 1
++text = text.replace('import (', 'import (\n "encoding/json"', 1)
++start = text.index('func TestBrowserScreenshotURLSanitizedInEventsAndSessionJSON')
++addition = '''
++    var saved session.ChatSession
++    if err := json.Unmarshal(rawSessionBytes, &saved); err != nil { t.Fatal(err) }
++    captured := ""
++    for _, event := range readsCopy {
++        if event.ToolName == "browser_screenshot" && event.CaptureID != "" && event.ErrorCode == "" { captured = event.CaptureID }
++    }
++    if captured == "" { t.Fatal("missing successful screenshot event") }
++    found := false
++    for _, msg := range saved.Messages {
++        for _, rec := range msg.BrowserReads {
++            if rec.CaptureID != captured || rec.ToolName != "browser_screenshot" { continue }
++            found = true
++            if !strings.Contains(rec.URL, "[REDACTED]") || !strings.Contains(rec.URL,"tab=overview") ||
++                strings.Contains(rec.URL, "AUDIT13_DEMO") { t.Fatal("persisted capture URL did not satisfy the contract") }
++        }
++    }
++    if !found { t.Fatal("screenshot event ID absent from disk") }
++    t.Log("successfulScreenshotEvent=true sameCaptureOnDisk=true safeQueryKept=true syntheticValueMasked=true")
++    '''
++text = text[:start] + text[start:].replace(needle, needle+'\n'+addition).replace('SYNTHETIC_KEY_AUDIT12','AUDIT13_DEMO')
++fixture = root/'observed_url_test.go'
++fixture.write_text(text,encoding='utf-8')
++(root/'url-overlay.json').write_text(json.dumps({'Replace': {str(source):str(fixture)}}), encoding='utf-8')

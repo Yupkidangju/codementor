@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy, untrack } from 'svelte';
   import {
     ReasoningLevel,
     type ChatMessage,
@@ -6,7 +7,12 @@
   import type { SearchCapabilities } from '../../bindings/codementor/internal/search/models.js';
   import type { SlotStatus } from '../../bindings/codementor/internal/secret/models.js';
   import type { SkillDraft } from '../../bindings/codementor/internal/skills/models.js';
-  import { extractErrorMessage } from '../lib/bridge.js';
+  import { bridge, extractErrorMessage } from '../lib/bridge.js';
+  import {
+    createCapturePreviewStore,
+    summarizeBrowserReads,
+    type CapturePreviewLike,
+  } from '../lib/browserUi.js';
   import {
     copyMarkdownRaw,
     copyPlainTextPreservingTables,
@@ -38,8 +44,11 @@
     onApproveSkillDraft?: (draft: SkillDraft) => Promise<void>;
     onOpenHandoffDoc: (docId: string) => void;
     onZoomVisual?: (payload: VisualZoomPayload) => void;
+    onSaveBrowserImage?: (dataUri: string, mimeType: string, suggestedName: string, captureId?: string) => void;
     onExportContent?: (format: ExportFormat, source: ParentNode, title: string) => void;
     onExportBlock?: (payload: BlockExportPayload) => void;
+    captureEpoch?: number;
+    captureRefreshTick?: number;
   }
 
   let {
@@ -58,13 +67,19 @@
     onApproveSkillDraft,
     onOpenHandoffDoc,
     onZoomVisual,
+    onSaveBrowserImage,
     onExportContent,
     onExportBlock,
+    captureEpoch = 0,
+    captureRefreshTick = 0,
   }: Props = $props();
 
   let readsExpanded = $state(false);
   let searchExpanded = $state(false);
   let skillsExpanded = $state(false);
+  let browserExpanded = $state(false);
+  let capturePreviews = $state<Record<string, CapturePreviewLike>>({});
+  let captureLoading = $state<Record<string, boolean>>({});
   let thoughtExpanded = $state(false);
   let expandedDraftPreview = $state<Record<number, boolean>>({});
   let savingDraftIdx = $state<number | null>(null);
@@ -127,6 +142,51 @@
 
   let searchReads = $derived(message.searchReads ?? []);
   let skillReads = $derived(message.skillReads ?? []);
+  let browserReads = $derived(message.browserReads ?? []);
+  let browserSummary = $derived(summarizeBrowserReads(browserReads));
+
+  const previewStore = createCapturePreviewStore(
+    (id) => bridge.browser.GetCapturePreview(id),
+    (state) => {
+      capturePreviews = state.previews;
+      captureLoading = state.loading;
+    }
+  );
+  onDestroy(() => {
+    previewStore.dispose();
+  });
+
+  let lastAppliedEpoch = -1;
+  let lastAppliedRefreshTick = -1;
+
+  $effect(() => {
+    const epoch = captureEpoch;
+    const refreshTick = captureRefreshTick;
+    const expanded = browserExpanded;
+    const ids = browserReads.map((r) => (r.captureId || '').trim()).filter(Boolean);
+
+    untrack(() => {
+      if (lastAppliedEpoch !== epoch) {
+        lastAppliedEpoch = epoch;
+        lastAppliedRefreshTick = refreshTick;
+        previewStore.invalidate();
+        if (!expanded) return;
+      } else if (!expanded) {
+        const cur = previewStore.getState();
+        if (Object.keys(cur.previews).length > 0 || Object.keys(cur.loading).length > 0) {
+          previewStore.invalidate();
+        }
+        lastAppliedRefreshTick = refreshTick;
+        return;
+      }
+
+      const forceRevalidate = lastAppliedRefreshTick !== refreshTick;
+      lastAppliedRefreshTick = refreshTick;
+      for (const capID of ids) {
+        void previewStore.request(capID, forceRevalidate);
+      }
+    });
+  });
 
   let quotaFailedEngines = $derived.by<string[]>(() => {
     const set = new Set<string>();
@@ -360,6 +420,133 @@
                   {/if}
                 </span>
                 <span class="read-bytes">{formatBytes(sr.bytesRead)} · {sr.durationMs}ms</span>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </div>
+    {/if}
+
+    {#if browserReads.length > 0}
+      <div class="reads-box browser-box">
+        <button
+          type="button"
+          class="reads-toggle mono"
+          aria-expanded={browserExpanded}
+          onclick={() => (browserExpanded = !browserExpanded)}
+        >
+          <span class="search-summary">
+            {browserExpanded ? '▾' : '▸'} BROWSER · {browserSummary.count}건 ({browserSummary.modeLabel}{#if browserSummary.errCount > 0}
+              {' '}· err {browserSummary.errCount}
+            {/if}{#if browserSummary.failedCount > 0}
+              {' '}· 차단 {browserSummary.failedCount}
+            {/if})
+          </span>
+        </button>
+        {#if browserExpanded}
+          <ul class="search-list">
+            {#each browserReads as br, bidx (`${br.toolName}-${br.captureId || br.url}-${bidx}`)}
+              {@const preview = br.captureId ? capturePreviews[br.captureId] : null}
+              <li class="search-entry">
+                <div class="search-entry-head mono">
+                  <span class="read-tool">{br.toolName}</span>
+                  <span class="browser-mode-badge" class:local={br.mode === 'local_preview'}>
+                    {br.mode === 'local_preview' ? 'LOCAL' : 'WEB'}
+                  </span>
+                  {#if br.action}
+                    <span class="browser-act-tag">{br.action}</span>
+                  {/if}
+                  {#if br.viewport}
+                    <span class="read-bytes">{br.viewport}</span>
+                  {/if}
+                  {#if (br.consoleErrs || 0) > 0}
+                    <span class="search-err">console:{br.consoleErrs}</span>
+                  {/if}
+                  {#if (br.networkErrs || 0) > 0}
+                    <span class="search-err">net:{br.networkErrs}</span>
+                  {/if}
+                  <span class="read-bytes">{formatBytes(br.bytesRead)} · {br.durationMs}ms</span>
+                </div>
+                {#if br.url}
+                  <div class="search-query mono">{br.url}</div>
+                {/if}
+                {#if br.errorCode}
+                  <div class="search-err mono">{br.errorCode}</div>
+                {/if}
+                {#if br.captureId}
+                  <div class="browser-cap-box">
+                    {#if captureLoading[br.captureId]}
+                      <span class="browser-cap-muted mono">메모리 프리뷰 불러오는 중...</span>
+                    {:else if preview && !preview.expired && preview.dataUri}
+                      <button
+                        type="button"
+                        class="browser-thumb-btn"
+                        onclick={() =>
+                          onZoomVisual?.({
+                            kind: 'image',
+                            code: '',
+                            imageDataUri: preview.dataUri,
+                            imageMimeType: preview.mimeType || br.mimeType || 'image/png',
+                            captureId: br.captureId,
+                            imageExpired: false,
+                            title: br.url || br.captureId || 'browser_screenshot',
+                          })
+                        }
+                        title="클릭하여 원본 해상도 확대"
+                      >
+                        <img
+                          class="browser-thumb-img"
+                          src={preview.dataUri}
+                          alt={`브라우저 캡처 (${br.viewport || ''})`}
+                        />
+                      </button>
+                      <div class="browser-cap-actions mono">
+                        <span class="browser-cap-meta">
+                          {br.width || preview.width || 0}×{br.height || preview.height || 0}
+                        </span>
+                        <button
+                          type="button"
+                          class="ho-open-btn"
+                          onclick={() =>
+                            onZoomVisual?.({
+                              kind: 'image',
+                              code: '',
+                              imageDataUri: preview.dataUri,
+                              imageMimeType: preview.mimeType || br.mimeType || 'image/png',
+                              captureId: br.captureId,
+                              imageExpired: false,
+                              title: br.url || br.captureId || 'browser_screenshot',
+                            })
+                          }
+                        >
+                          확대
+                        </button>
+                        {#if onSaveBrowserImage}
+                          <button
+                            type="button"
+                            class="ho-open-btn"
+                            onclick={() =>
+                              onSaveBrowserImage?.(
+                                preview.dataUri || '',
+                                preview.mimeType || br.mimeType || 'image/png',
+                                br.url || br.captureId || 'browser_screenshot',
+                                br.captureId
+                              )
+                            }
+                          >
+                            이미지 저장
+                          </button>
+                        {/if}
+                      </div>
+                    {:else if preview}
+                      <span class="browser-cap-muted mono">
+                        만료된 캡처 (메타데이터만 보관 · {br.width || 0}×{br.height || 0})
+                      </span>
+                    {:else}
+                      <span class="browser-cap-muted mono">메모리 프리뷰 확인 중...</span>
+                    {/if}
+                  </div>
+                {/if}
               </li>
             {/each}
           </ul>
@@ -1123,5 +1310,75 @@
     font-size: 10.5px;
     font-weight: 700;
     color: var(--status-ro-ink);
+  }
+
+  .browser-mode-badge {
+    padding: 0 4px;
+    font-size: 9.5px;
+    font-weight: 700;
+    background: var(--accent-tint);
+    color: var(--accent-primary);
+    border: 1px solid var(--border-hairline);
+  }
+
+  .browser-mode-badge.local {
+    background: var(--status-warn-bg);
+    color: var(--status-warn-ink);
+    border-color: #f0d7a8;
+  }
+
+  .browser-act-tag {
+    color: var(--ink-secondary);
+    font-size: 10px;
+  }
+
+  .browser-cap-box {
+    margin-top: 4px;
+    padding: 5px 6px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-hairline);
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .browser-thumb-btn {
+    display: block;
+    width: 100%;
+    padding: 0;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-canvas);
+    overflow: hidden;
+    text-align: center;
+  }
+
+  .browser-thumb-btn:hover {
+    border-color: var(--accent-primary);
+  }
+
+  .browser-thumb-img {
+    display: block;
+    max-width: 100%;
+    max-height: 150px;
+    margin: 0 auto;
+    object-fit: contain;
+  }
+
+  .browser-cap-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px;
+    font-size: 10px;
+  }
+
+  .browser-cap-meta {
+    color: var(--ink-muted);
+    margin-right: auto;
+  }
+
+  .browser-cap-muted {
+    font-size: 10px;
+    color: var(--ink-muted);
   }
 </style>

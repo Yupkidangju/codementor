@@ -1,0 +1,175 @@
+{
+  "generated": "2026-12-01T13:46:33+09:00",
+  "baseline": {
+    "head": "bf34fd440c49ff3541e2d785094f85f69891bc6c",
+    "version": "0.8.0",
+    "bytes": 24117248,
+    "sha256": "F5C03F56D19D2F9366EFCAA376525E8B85CA1F721276D0F30466C4B085007EE4",
+    "rebuiltSHA256": "F5C03F56D19D2F9366EFCAA376525E8B85CA1F721276D0F30466C4B085007EE4",
+    "previousEvidenceRows": 42,
+    "previousEvidenceMatches": 42
+  },
+  "build": {
+    "packages": [
+      "codementor/internal/advisor",
+      "codementor/internal/app",
+      "codementor/internal/browser",
+      "codementor/internal/export",
+      "codementor/internal/gitremote",
+      "codementor/internal/handoff",
+      "codementor/internal/llm",
+      "codementor/internal/llm/catalog",
+      "codementor/internal/llm/multimodal",
+      "codementor/internal/llm/providers",
+      "codementor/internal/search",
+      "codementor/internal/secret",
+      "codementor/internal/session",
+      "codementor/internal/skills",
+      "codementor/internal/workspace"
+    ],
+    "frontend": [
+      "svelte-check found 0 errors and 0 warnings",
+      "markdown.ts + DOMPurify(jsdom) verification PASS (27.48ms for tricky fences)",
+      "skillMarkdown.ts YAML 1.2 round-trip verification PASS",
+      "test-clipboard.mjs: all assertions passed",
+      "test-export.mjs: all assertions passed"
+    ]
+  },
+  "audit10": {
+    "sourceChart": true,
+    "sourceInline": true,
+    "scale": true,
+    "richCopy": true,
+    "selectionPlain": true,
+    "wholePNGChart": true,
+    "wholeDocChart": true,
+    "wholePDFChart": true,
+    "wholePDFEnd": true,
+    "wholeJPGChart": true,
+    "longTextPNG": true,
+    "shortTextPNG": true,
+    "blockDocChart": true,
+    "blockPNGChart": true,
+    "blockPDFChart": true,
+    "blockJPGChart": true,
+    "inlineWord": true
+  },
+  "audit11": {
+    "mouseDragIncludesChart": true,
+    "mouseDragChartDOCX": true,
+    "nestedListItemsSeparate": true,
+    "controls": true,
+    "selectedChartActuallyInsideRange": true,
+    "selectedTextBounds": true,
+    "selectedChartDOCX": true,
+    "selectedChartPDF": true,
+    "selectedChartPNG": true,
+    "selectedChartJPG": true,
+    "selectedRichClipboardChart": true,
+    "wholeWord": true,
+    "paragraphSelectionWord": true,
+    "singleWordSelectionWord": true,
+    "mermaidDirect": true,
+    "codeDirect": true
+  },
+  "audit11OtherCases": {
+    "DOCXSecondChart": {
+      "embeddedImages": 1,
+      "redPixels": 0,
+      "bluePixels": 32015
+    },
+    "partialWord": [
+      [
+        "OLDM",
+        true
+      ]
+    ],
+    "nestedListIndentsTwips": {
+      "• PARENT_A": 360,
+      "◦ CHILD_ONE": 720,
+      "◦ CHILD_TWO": 720,
+      "• PARENT_B": 360
+    }
+  },
+  "native": [
+    "audit12_test.go:84: main=200 reported=200 networkErrors=0 title=\"Design review\"",
+    "audit12_test.go:84: main=200 reported=404 networkErrors=1 title=\"Design review\"",
+    "audit12_test.go:86: wrong top-level HTTP status",
+    "audit12_test.go:84: main=404 reported=404 networkErrors=1 title=\"Design review\"",
+    "audit12_test.go:84: main=404 reported=200 networkErrors=1 title=\"Design review\"",
+    "audit12_test.go:86: wrong top-level HTTP status",
+    "audit12_test.go:105: same-origin live update visible=true",
+    "audit12_test.go:146: preset=desktop decoded=1280x800 bytes=16203",
+    "audit12_test.go:146: preset=tablet decoded=768x1024 bytes=16004",
+    "audit12_test.go:146: preset=mobile decoded=390x844 bytes=13699",
+    "audit12_test.go:157: disconnected=true previewExpired=true profiles=0",
+    "--- FAIL: TestAudit12ApprovedPreview (3.38s)",
+    "--- PASS: TestAudit12ApprovedPreview/plain200 (1.29s)",
+    "--- FAIL: TestAudit12ApprovedPreview/frame404 (0.41s)",
+    "--- PASS: TestAudit12ApprovedPreview/plain404 (0.30s)",
+    "--- FAIL: TestAudit12ApprovedPreview/frame200 (0.38s)",
+    "--- PASS: TestMultimodalToolResultSerializationAllProviders (0.00s)"
+  ],
+  "serviceRegressions": [
+    "--- PASS: TestAudit10PresentationOrder (0.04s)",
+    "--- PASS: TestAudit10PresentationOrder/normal.pptx (0.02s)",
+    "--- PASS: TestAudit10PresentationOrder/reordered.pptx (0.02s)",
+    "--- PASS: TestAudit10ReusablePDFText (0.03s)",
+    "--- PASS: TestAudit10ReusablePDFText/plain.pdf (0.02s)",
+    "--- PASS: TestAudit10ReusablePDFText/forms.pdf (0.01s)",
+    "--- PASS: TestAudit11AdjacentDocuments (0.01s)",
+    "--- PASS: TestBrowserServiceUIOnlyLifecycleConfigAndSharedLocator (0.24s)",
+    "--- PASS: TestBrowserChatIntegrationSessionZeroBinaryAndRaceSafety (1.74s)",
+    "--- PASS: TestPhase2BrowserPrefixInvarianceAndToolExposure (0.05s)",
+    "--- PASS: TestPhase2BrowserModeAGroundingWebSearchVisionFallbackAndSEC001 (0.06s)"
+  ],
+  "firstUI": {
+    "probe": true,
+    "connected": true,
+    "liveImage": true,
+    "backend": {
+      "empty": true,
+      "expired": true,
+      "ok": true
+    },
+    "oldImageVisible": true,
+    "oldSaveVisible": true,
+    "freshExpired": true,
+    "oldExpired": false
+  },
+  "secondUI": {
+    "probe": true,
+    "connected": true,
+    "liveImage": true,
+    "backend": {
+      "empty": true,
+      "expired": true,
+      "ok": true
+    },
+    "oldImageVisible": true,
+    "oldSaveVisible": true,
+    "freshExpired": true,
+    "oldExpired": false
+  },
+  "networkMode": "same approved local HTTP origin only, no model account. Provider tests used fixtures.",
+  "sampleSHA256": {
+    "desktop.png": "BE9D3E157E5B585932E4225C1498974E0B5FCDA09F8F6D9E958CA5DA77133DE4",
+    "tablet.png": "F133797C7F25556964D68E22F6AB33BFE7016FB12B6B6C7A3362BE71D560E4D0",
+    "mobile.png": "586E44CB9D920A840192B51E5E16C50F1C254EB6E5CA5061167BC7F760F95410",
+    "newUI2/opened-card.png": "47055BD4BA52559C7B9046AD8BB3AA0E7CE9FF05871DBFBB572BB35483EB25DD",
+    "newUI2/fresh-card.png": "5B68962A8F8798F46D9904BFF6CE0ECAE8557824BE3DD2C6777C35F82020F337",
+    "extra/output/second.docx": "531A56C6A339371FB9C3555DA06DFE0846598118722548CD9D21060EF8CA1BA1",
+    "extra/output/partial.docx": "0FEDA16E9E3885B3CC9D7A13DC1EE627D5656A50B291678A2E190D7568295361",
+    "adj/output/whole.docx": "295811766E219EBD0DBC94BDD5CB3A17B3C7B0397C1E9E8E1F049B8FF6324C7B",
+    "adj/output/range-pdf.pdf": "EE9B2B517688B5206A250DB3A7CBD20107D218A1A45AB05902F4BDC0012D39B5",
+    "adj/output/drag.docx": "58BC26439616D83C6770EC29628587AC1EA289727640B386052CFD256E81CB94"
+  },
+  "staticReview": {
+    "id": "SEC-F016",
+    "method": "Current production code inspection only",
+    "captureSource": "internal/browser/capture.go:77",
+    "record": "internal/advisor/loop.go:1458",
+    "store": "internal/session/session_store.go:291",
+    "observedCredentialExposure": false
+  }
+}
