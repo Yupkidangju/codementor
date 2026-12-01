@@ -1,6 +1,8 @@
 package skills
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -480,12 +482,69 @@ func (s *Store) BuildDiscoveryCatalog(enabledIDs []string) (SkillCatalogResult, 
 	}, nil
 }
 
+func removeSafeSubdir(rootAbs, subName string) {
+	if subName == "" || strings.ContainsAny(subName, "/\\") {
+		return
+	}
+	canonRoot, rerr := filepath.EvalSymlinks(rootAbs)
+	if rerr != nil {
+		return
+	}
+	targetAbs := filepath.Join(rootAbs, subName)
+	canonTarget, terr := filepath.EvalSymlinks(targetAbs)
+	if terr != nil {
+		return
+	}
+	if relCanon, cerr := filepath.Rel(canonRoot, canonTarget); cerr == nil && relCanon == subName {
+		_ = os.RemoveAll(targetAbs)
+	}
+}
+
+func randomHex4() string {
+	var b [4]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
 // SaveDraft validates draft and writes SKILL.md (+ valid references/ and assets/) into SkillsDir.
-// When overwrite == false, creation strictly uses O_CREATE|O_EXCL and returns ErrSkillExists on conflict.
+// All files are staged and verified inside a hidden temporary folder before atomically swapping into place
+// so an overwrite failure never leaves a mixed/half-updated live skill on disk (FIN-F003).
 func (s *Store) SaveDraft(draft SkillDraft, overwrite bool) (SkillMeta, error) {
 	validated := ValidateSkillDraft(draft)
 	if !validated.Valid {
 		return SkillMeta{}, fmt.Errorf("%w: %s", ErrSkillInvalid, strings.Join(validated.ValidationErrors, "; "))
+	}
+
+	type stagedRes struct {
+		normPath string
+		content  string
+	}
+	stagedResources := make([]stagedRes, 0, len(validated.Resources))
+	if len(validated.Resources) > 0 {
+		keys := make([]string, 0, len(validated.Resources))
+		for relPath := range validated.Resources {
+			keys = append(keys, relPath)
+		}
+		sort.Strings(keys)
+		usedPaths := make(map[string]struct{}, len(keys))
+		for _, relPath := range keys {
+			normPath, _, perr := NormalizeResourceRelPath(relPath)
+			if perr != nil {
+				return SkillMeta{}, perr
+			}
+			normLower := strings.ToLower(normPath)
+			// Reject intra-draft file-vs-directory prefix collisions (case-insensitive for Windows NTFS).
+			for prev := range usedPaths {
+				if prev == normLower || strings.HasPrefix(prev, normLower+"/") || strings.HasPrefix(normLower, prev+"/") {
+					return SkillMeta{}, fmt.Errorf("%w: resource path conflict between %q and %q", ErrSkillInvalid, prev, normPath)
+				}
+			}
+			usedPaths[normLower] = struct{}{}
+			stagedResources = append(stagedResources, stagedRes{
+				normPath: normPath,
+				content:  validated.Resources[relPath],
+			})
+		}
 	}
 
 	s.mu.Lock()
@@ -498,8 +557,8 @@ func (s *Store) SaveDraft(draft SkillDraft, overwrite bool) (SkillMeta, error) {
 	defer root.Close()
 
 	name := validated.Name
-	createdNewDir := false
 	info, lerr := root.Lstat(name)
+	targetExists := false
 	if lerr == nil {
 		if isReparseOrSymlink(info) || !info.IsDir() {
 			return SkillMeta{}, fmt.Errorf("%w: unsafe existing entry for %s", ErrPathEscape, name)
@@ -507,61 +566,58 @@ func (s *Store) SaveDraft(draft SkillDraft, overwrite bool) (SkillMeta, error) {
 		if !overwrite {
 			return SkillMeta{}, fmt.Errorf("%w: skill %q already exists", ErrSkillExists, name)
 		}
-	} else if errors.Is(lerr, os.ErrNotExist) {
-		if merr := root.Mkdir(name, 0o700); merr != nil {
-			if errors.Is(merr, os.ErrExist) {
-				return SkillMeta{}, fmt.Errorf("%w: skill %q already exists", ErrSkillExists, name)
-			}
-			return SkillMeta{}, fmt.Errorf("create skill dir: %w", merr)
-		}
-		createdNewDir = true
-	} else {
+		targetExists = true
+	} else if !errors.Is(lerr, os.ErrNotExist) {
 		return SkillMeta{}, fmt.Errorf("stat skill dir: %w", lerr)
 	}
 
-	rollbackNewDir := func() {
-		if createdNewDir {
-			if canonRoot, rerr := filepath.EvalSymlinks(s.dir); rerr == nil {
-				targetAbs := filepath.Join(s.dir, name)
-				if canonTarget, terr := filepath.EvalSymlinks(targetAbs); terr == nil {
-					if relCanon, cerr := filepath.Rel(canonRoot, canonTarget); cerr == nil && relCanon == name {
-						_ = os.RemoveAll(targetAbs)
-					}
-				}
-			}
+	stageDir := fmt.Sprintf(".stage-%s-%s", name, randomHex4())
+	if merr := root.Mkdir(stageDir, 0o700); merr != nil {
+		return SkillMeta{}, fmt.Errorf("create stage dir: %w", merr)
+	}
+	stageCleaned := false
+	cleanupStage := func() {
+		if !stageCleaned {
+			removeSafeSubdir(s.dir, stageDir)
+			stageCleaned = true
 		}
 	}
+	defer cleanupStage()
 
-	if err := writeSkillFileInRoot(root, s.dir, name+"/"+SkillFileName, []byte(validated.RawMarkdown), overwrite); err != nil {
-		rollbackNewDir()
+	if err := writeSkillFileInRoot(root, s.dir, stageDir+"/"+SkillFileName, []byte(validated.RawMarkdown), false); err != nil {
 		return SkillMeta{}, err
 	}
-
-	if len(validated.Resources) > 0 {
-		keys := make([]string, 0, len(validated.Resources))
-		for relPath := range validated.Resources {
-			keys = append(keys, relPath)
+	for _, res := range stagedResources {
+		parentDir := path.Dir(res.normPath)
+		if err := ensureSubdirInRoot(root, stageDir+"/"+parentDir); err != nil {
+			return SkillMeta{}, err
 		}
-		sort.Strings(keys)
-		for _, relPath := range keys {
-			content := validated.Resources[relPath]
-			normPath, _, perr := NormalizeResourceRelPath(relPath)
-			if perr != nil {
-				rollbackNewDir()
-				return SkillMeta{}, perr
-			}
-			parentDir := path.Dir(normPath)
-			if err := ensureSubdirInRoot(root, name+"/"+parentDir); err != nil {
-				rollbackNewDir()
-				return SkillMeta{}, err
-			}
-			if err := writeSkillFileInRoot(root, s.dir, name+"/"+normPath, []byte(content), overwrite); err != nil {
-				rollbackNewDir()
-				return SkillMeta{}, err
-			}
+		if err := writeSkillFileInRoot(root, s.dir, stageDir+"/"+res.normPath, []byte(res.content), false); err != nil {
+			return SkillMeta{}, err
 		}
 	}
 
+	if !targetExists {
+		if rerr := root.Rename(stageDir, name); rerr != nil {
+			if _, serr := root.Lstat(name); serr == nil && !overwrite {
+				return SkillMeta{}, fmt.Errorf("%w: skill %q already exists", ErrSkillExists, name)
+			}
+			return SkillMeta{}, fmt.Errorf("commit staged skill: %w", rerr)
+		}
+		stageCleaned = true
+		return s.inspectSkillUnlocked(root, name, false), nil
+	}
+
+	backupDir := fmt.Sprintf(".backup-%s-%s", name, randomHex4())
+	if rerr := root.Rename(name, backupDir); rerr != nil {
+		return SkillMeta{}, fmt.Errorf("backup existing skill: %w", rerr)
+	}
+	if rerr := root.Rename(stageDir, name); rerr != nil {
+		_ = root.Rename(backupDir, name)
+		return SkillMeta{}, fmt.Errorf("swap staged skill: %w", rerr)
+	}
+	stageCleaned = true
+	removeSafeSubdir(s.dir, backupDir)
 	return s.inspectSkillUnlocked(root, name, false), nil
 }
 

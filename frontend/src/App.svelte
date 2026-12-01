@@ -47,6 +47,7 @@
     buildPrintableHTML,
     captureElementToDataURL,
     domToExportBlocks,
+    resolveDisplayExportTitle,
     suggestExportTitle,
     triggerIsolatedPrint,
     type ExportFormat,
@@ -1537,12 +1538,12 @@
   async function handleExportContent(format: ExportFormat, source: ParentNode, titleHint: string) {
     pendingBlockExport = null;
     try {
-      const cleanTitle = suggestExportTitle(titleHint, 'codementor_export');
+      const { fileStem, displayTitle } = resolveDisplayExportTitle(source, titleHint, 'codementor_export');
       if (format === 'docx') {
         const blocks = await domToExportBlocks(source);
         const res = await bridge.export.ExportDOCX({
-          title: cleanTitle.replace(/_/g, ' '),
-          suggestedName: `${cleanTitle}.docx`,
+          title: displayTitle,
+          suggestedName: `${fileStem}.docx`,
           blocks,
         });
         if (!res.canceled && res.savedPath) {
@@ -1552,11 +1553,11 @@
       }
 
       if (format === 'png' || format === 'jpg') {
-        const captured = await captureElementToDataURL(source, format);
+        const captured = await captureElementToDataURL(source, format, displayTitle);
         const res = await bridge.export.ExportImage({
           format: format as ImageFormat,
           dataBase64: captured.dataUrl,
-          suggestedName: `${cleanTitle}.${format}`,
+          suggestedName: `${fileStem}.${format}`,
         });
         if (!res.canceled && res.savedPath) {
           showExportNotice(`${res.message || '이미지 저장 완료'} (${res.savedPath})`);
@@ -1566,13 +1567,13 @@
 
       const bodyHtml = await buildPrintableHTML(source);
       const res = await bridge.export.ExportPDF({
-        title: cleanTitle.replace(/_/g, ' '),
+        title: displayTitle,
         bodyHtml,
-        suggestedName: `${cleanTitle}.pdf`,
+        suggestedName: `${fileStem}.pdf`,
       });
       if (res.fallbackPrintRequired) {
         if (res.message) showExportNotice(res.message);
-        triggerIsolatedPrint(bodyHtml, cleanTitle.replace(/_/g, ' '));
+        triggerIsolatedPrint(bodyHtml, displayTitle);
       } else if (!res.canceled && res.savedPath) {
         showExportNotice(`${res.message || 'PDF 저장 완료'} (${res.savedPath})`);
       }
@@ -1721,6 +1722,7 @@
     onSetBrowserMode={setBrowserMode}
     onDisconnectBrowser={disconnectBrowser}
     onTestLocalPreview={testLocalPreview}
+    onOpenSearchSettings={() => openSettingsTab('search')}
     onOpenBrowserSettings={() => openSettingsTab('browser')}
     onChangeContentScale={changeContentScale}
     onOpenSkillsSettings={() => openSettingsTab('skills')}
@@ -1765,7 +1767,7 @@
     onSaveBrowserImage={(dataUri, mimeType, suggestedName, captureId) =>
       void saveBrowserImage(dataUri, mimeType, suggestedName, captureId)
     }
-    onExportContent={(fmt, src, titleHint) => void handleExportContent(fmt, src, titleHint)}
+    onExportContent={(fmt, src, titleHint) => handleExportContent(fmt, src, titleHint)}
     onExportBlock={handleBlockExportTrigger}
   />
 
@@ -1809,7 +1811,7 @@
     onClearDraft={() => (handoffDraft = null)}
     onClearOpenDocId={() => (handoffOpenDocId = '')}
     onZoomVisual={(v) => (zoomVisual = v)}
-    onExportContent={(fmt, src, titleHint) => void handleExportContent(fmt, src, titleHint)}
+    onExportContent={(fmt, src, titleHint) => handleExportContent(fmt, src, titleHint)}
     onExportBlock={handleBlockExportTrigger}
     onClose={() => (activeDrawer = 'none')}
   />

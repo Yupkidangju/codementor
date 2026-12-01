@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -30,7 +31,7 @@ const (
 
 var (
 	ErrPDFEncrypted     = errors.New("ERR_PDF_ENCRYPTED: 암호화된 PDF는 로컬 텍스트 추출을 지원하지 않습니다")
-	ErrPDFScannedNoText = errors.New("ERR_PDF_SCANNED_NO_TEXT: 텍스트 레이어가 없는 스캔 PDF로 보입니다. Vision/PDF 지원 모델을 사용하세요")
+	ErrPDFScannedNoText = errors.New("ERR_PDF_SCANNED_NO_TEXT: 추출 가능한 텍스트가 매우 적거나(40자 미만) 텍스트 레이어가 없는 스캔 PDF입니다. 짧은 문서이거나 스캔본이라면 Vision/PDF 지원 모델을 사용하세요")
 	ErrPDFCorrupt       = errors.New("ERR_PDF_CORRUPT: 손상되었거나 유효하지 않은 PDF 구조입니다")
 )
 
@@ -449,10 +450,15 @@ func (d *pdfDocument) inflateBounded(raw []byte) ([]byte, error) {
 }
 
 type pdfFontDecoder struct {
-	codeWidth int
-	cmap1     map[uint32]string
-	cmap2     map[uint32]string
-	diffs     map[byte]rune
+	codeWidth     int
+	cmap1         map[uint32]string
+	cmap2         map[uint32]string
+	diffs         map[byte]rune
+	defaultWidth  float64
+	simpleWidths  map[byte]float64
+	cidWidths     map[uint32]float64
+	spaceWidth    float64
+	hasSpaceWidth bool
 }
 
 func (d *pdfDocument) buildFontDecoder(fontObj any, cache map[int]*pdfFontDecoder) *pdfFontDecoder {
@@ -462,10 +468,14 @@ func (d *pdfDocument) buildFontDecoder(fontObj any, cache map[int]*pdfFontDecode
 		}
 	}
 	fd := &pdfFontDecoder{
-		codeWidth: 1,
-		cmap1:     make(map[uint32]string),
-		cmap2:     make(map[uint32]string),
-		diffs:     make(map[byte]rune),
+		codeWidth:    1,
+		cmap1:        make(map[uint32]string),
+		cmap2:        make(map[uint32]string),
+		diffs:        make(map[byte]rune),
+		defaultWidth: 500,
+		simpleWidths: make(map[byte]float64),
+		cidWidths:    make(map[uint32]float64),
+		spaceWidth:   280,
 	}
 	dict := d.resolveDict(fontObj)
 	if dict == nil {
@@ -506,62 +516,197 @@ func (d *pdfDocument) buildFontDecoder(fontObj any, cache map[int]*pdfFontDecode
 			}
 		}
 	}
+
+	if fontDesc := d.resolveDict(dict["FontDescriptor"]); fontDesc != nil {
+		if mw, ok := pdfFloatVal(d.resolve(fontDesc["MissingWidth"])); ok && mw > 0 {
+			fd.defaultWidth = mw
+		}
+	}
+	if widthsArr, ok := d.resolve(dict["Widths"]).([]any); ok {
+		firstChar := pdfIntVal(d.resolve(dict["FirstChar"]))
+		if firstChar < 0 {
+			firstChar = 0
+		}
+		for i, item := range widthsArr {
+			code := firstChar + i
+			if code < 0 || code > 255 {
+				continue
+			}
+			if w, ok := pdfFloatVal(d.resolve(item)); ok && w >= 0 {
+				fd.simpleWidths[byte(code)] = w
+			}
+		}
+	}
+	if subtype == "Type0" {
+		if descArr, ok := d.resolve(dict["DescendantFonts"]).([]any); ok && len(descArr) > 0 {
+			if cidDict := d.resolveDict(descArr[0]); cidDict != nil {
+				if fd.defaultWidth == 500 {
+					fd.defaultWidth = 1000
+				}
+				if dw, ok := pdfFloatVal(d.resolve(cidDict["DW"])); ok && dw > 0 {
+					fd.defaultWidth = dw
+				}
+				if wArr, ok := d.resolve(cidDict["W"]).([]any); ok {
+					for i := 0; i < len(wArr); {
+						startCID := pdfIntVal(d.resolve(wArr[i]))
+						if startCID < 0 || i+1 >= len(wArr) {
+							i++
+							continue
+						}
+						next := d.resolve(wArr[i+1])
+						if subArr, ok := next.([]any); ok {
+							for j, item := range subArr {
+								if w, ok := pdfFloatVal(d.resolve(item)); ok && w >= 0 && startCID+j >= 0 {
+									fd.cidWidths[uint32(startCID+j)] = w
+								}
+							}
+							i += 2
+						} else if endCID := pdfIntVal(next); endCID >= startCID && i+2 < len(wArr) {
+							if w, ok := pdfFloatVal(d.resolve(wArr[i+2])); ok && w >= 0 {
+								for cid := startCID; cid <= endCID && cid <= startCID+65536; cid++ {
+									fd.cidWidths[uint32(cid)] = w
+								}
+							}
+							i += 3
+						} else {
+							i++
+						}
+					}
+				}
+			}
+		}
+	}
+
+	for code2, mapped := range fd.cmap2 {
+		if mapped == " " {
+			if w, ok := fd.cidWidths[code2]; ok && w > 0 {
+				fd.spaceWidth = w
+				fd.hasSpaceWidth = true
+				break
+			}
+		}
+	}
+	if !fd.hasSpaceWidth {
+		for code1, mapped := range fd.cmap1 {
+			if mapped == " " && code1 <= 255 {
+				if w, ok := fd.simpleWidths[byte(code1)]; ok && w > 0 {
+					fd.spaceWidth = w
+					fd.hasSpaceWidth = true
+					break
+				}
+				if w, ok := fd.cidWidths[code1]; ok && w > 0 {
+					fd.spaceWidth = w
+					fd.hasSpaceWidth = true
+					break
+				}
+			}
+		}
+	}
+	if !fd.hasSpaceWidth {
+		if w, ok := fd.simpleWidths[' ']; ok && w > 0 {
+			fd.spaceWidth = w
+			fd.hasSpaceWidth = true
+		}
+	}
 	return fd
 }
 
+func (fd *pdfFontDecoder) glyphWidth1000(code uint32, twoByte bool, txt string) float64 {
+	if twoByte {
+		if w, ok := fd.cidWidths[code]; ok {
+			return w
+		}
+	} else if code <= 255 {
+		if w, ok := fd.simpleWidths[byte(code)]; ok {
+			return w
+		}
+		if w, ok := fd.cidWidths[code]; ok {
+			return w
+		}
+		if txt == " " && !fd.hasSpaceWidth {
+			return 280
+		}
+	}
+	if txt == " " && !fd.hasSpaceWidth {
+		return 280
+	}
+	if fd.defaultWidth > 0 {
+		return fd.defaultWidth
+	}
+	return 500
+}
+
 func (fd *pdfFontDecoder) decodeBytes(b []byte) string {
+	s, _, _, _ := fd.decodeBytesWithMetrics(b)
+	return s
+}
+
+func (fd *pdfFontDecoder) decodeBytesWithMetrics(b []byte) (text string, width1000 float64, glyphs int, spaceGlyphs int) {
 	if len(b) == 0 {
-		return ""
+		return "", 0, 0, 0
 	}
 	var out strings.Builder
+	addGlyph := func(code uint32, twoByte bool, s string) {
+		out.WriteString(s)
+		glyphs++
+		if s == " " {
+			spaceGlyphs++
+		}
+		width1000 += fd.glyphWidth1000(code, twoByte, s)
+	}
+
 	if (fd.codeWidth == 2 || len(fd.cmap2) > 0) && len(b) >= 2 {
 		for i := 0; i < len(b); {
 			if i+1 < len(b) {
 				code2 := uint32(b[i])<<8 | uint32(b[i+1])
 				if mapped, ok := fd.cmap2[code2]; ok {
-					out.WriteString(mapped)
+					addGlyph(code2, true, mapped)
 					i += 2
 					continue
 				}
 			}
 			code1 := uint32(b[i])
 			if mapped, ok := fd.cmap1[code1]; ok {
-				out.WriteString(mapped)
+				addGlyph(code1, false, mapped)
 				i++
 				continue
 			}
 			if i+1 < len(b) && len(fd.cmap2) > 0 {
+				code2 := uint32(b[i])<<8 | uint32(b[i+1])
+				glyphs++
+				width1000 += fd.glyphWidth1000(code2, true, "")
 				i += 2
 				continue
 			}
 			if r, ok := fd.diffs[b[i]]; ok {
-				out.WriteRune(r)
+				addGlyph(code1, false, string(r))
 			} else if b[i] >= 0x20 && b[i] <= 0x7e {
-				out.WriteByte(b[i])
+				addGlyph(code1, false, string(b[i]))
 			} else if r := pdfWinAnsiToRune(b[i]); r != 0 {
-				out.WriteRune(r)
+				addGlyph(code1, false, string(r))
 			}
 			i++
 		}
-		return out.String()
+		return out.String(), width1000, glyphs, spaceGlyphs
 	}
 
 	for _, ch := range b {
-		if mapped, ok := fd.cmap1[uint32(ch)]; ok {
-			out.WriteString(mapped)
+		code1 := uint32(ch)
+		if mapped, ok := fd.cmap1[code1]; ok {
+			addGlyph(code1, false, mapped)
 			continue
 		}
 		if r, ok := fd.diffs[ch]; ok {
-			out.WriteRune(r)
+			addGlyph(code1, false, string(r))
 			continue
 		}
 		if ch >= 0x20 && ch <= 0x7e {
-			out.WriteByte(ch)
+			addGlyph(code1, false, string(ch))
 		} else if r := pdfWinAnsiToRune(ch); r != 0 {
-			out.WriteRune(r)
+			addGlyph(code1, false, string(r))
 		}
 	}
-	return out.String()
+	return out.String(), width1000, glyphs, spaceGlyphs
 }
 
 func parsePDFToUnicodeCMap(raw []byte, fd *pdfFontDecoder) {
@@ -723,6 +868,15 @@ type pdfCSToken struct {
 	arr  []pdfCSToken
 }
 
+type pdfMat [6]float64
+
+func pdfMulTranslate(m pdfMat, dx, dy float64) pdfMat {
+	out := m
+	out[4] = dx*m[0] + dy*m[2] + m[4]
+	out[5] = dx*m[1] + dy*m[3] + m[5]
+	return out
+}
+
 func (d *pdfDocument) evalContentStream(stream []byte, resources map[string]any, fontCache map[int]*pdfFontDecoder, out *strings.Builder, activeForms map[int]bool, formCalls *int, depth int) {
 	if len(stream) == 0 || depth > maxPDFFormDepth || out.Len() >= maxPDFPageOutputBytes {
 		return
@@ -733,20 +887,96 @@ func (d *pdfDocument) evalContentStream(stream []byte, resources map[string]any,
 
 	var curFont *pdfFontDecoder
 	curFontSize := 12.0
+	charSpace := 0.0
+	wordSpace := 0.0
+	horizScale := 100.0
+	leading := 0.0
 	var stack []pdfCSToken
 	inText := false
-	lineY := 0.0
-	hasLineY := false
+	lineM := pdfMat{1, 0, 0, 1, 0, 0}
+	textM := pdfMat{1, 0, 0, 1, 0, 0}
+	endX, endY := 0.0, 0.0
+	endUnitX, endUnitY := 1.0, 0.0
+	hasDraw := false
+
+	currentBasis := func() (scaleX, unitX, unitY float64) {
+		scaleX = math.Hypot(textM[0], textM[1])
+		if scaleX < 1e-6 {
+			return 1.0, 1.0, 0.0
+		}
+		return scaleX, textM[0] / scaleX, textM[1] / scaleX
+	}
+
+	prepareGapBeforeDraw := func() {
+		if !hasDraw {
+			return
+		}
+		scaleX, unitX, unitY := currentBasis()
+		effSize := curFontSize * scaleX
+		if effSize <= 0 {
+			effSize = 12.0
+		}
+		dx := textM[4] - endX
+		dy := textM[5] - endY
+		perp := math.Abs(-dx*endUnitY + dy*endUnitX)
+		gap := dx*endUnitX + dy*endUnitY
+
+		if perp > max(1.0, effSize*0.45) {
+			if out.Len() > 0 && !strings.HasSuffix(out.String(), "\n") {
+				out.WriteByte('\n')
+			}
+			_ = unitX
+			_ = unitY
+			return
+		}
+		if gap < -effSize*0.5 {
+			if out.Len() > 0 && !strings.HasSuffix(out.String(), " ") && !strings.HasSuffix(out.String(), "\n") {
+				out.WriteByte(' ')
+			}
+			return
+		}
+		hs := horizScale / 100.0
+		if hs <= 0 {
+			hs = 1.0
+		}
+		thr := effSize * 0.19 * hs
+		if curFont != nil && curFont.hasSpaceWidth {
+			fontThr := (curFont.spaceWidth / 1000.0) * effSize * hs * 0.55
+			if fontThr > thr {
+				thr = fontThr
+			}
+		}
+		if gap > thr && out.Len() > 0 && !strings.HasSuffix(out.String(), " ") && !strings.HasSuffix(out.String(), "\n") {
+			out.WriteByte(' ')
+		}
+	}
 
 	writeText := func(b []byte) {
 		if len(b) == 0 || out.Len() >= maxPDFPageOutputBytes {
 			return
 		}
-		if curFont != nil {
-			out.WriteString(curFont.decodeBytes(b))
-		} else {
-			out.WriteString((&pdfFontDecoder{codeWidth: 1}).decodeBytes(b))
+		prepareGapBeforeDraw()
+		dec := curFont
+		if dec == nil {
+			dec = &pdfFontDecoder{codeWidth: 1, defaultWidth: 500, spaceWidth: 280}
 		}
+		txt, width1000, glyphs, spaceGlyphs := dec.decodeBytesWithMetrics(b)
+		out.WriteString(txt)
+
+		hs := horizScale / 100.0
+		if hs <= 0 {
+			hs = 1.0
+		}
+		advTextSpace := ((width1000/1000.0)*curFontSize + float64(glyphs)*charSpace + float64(spaceGlyphs)*wordSpace) * hs
+		textM[4] += advTextSpace * textM[0]
+		textM[5] += advTextSpace * textM[1]
+
+		_, uX, uY := currentBasis()
+		endX = textM[4]
+		endY = textM[5]
+		endUnitX = uX
+		endUnitY = uY
+		hasDraw = true
 	}
 
 	for _, tok := range tokens {
@@ -763,11 +993,30 @@ func (d *pdfDocument) evalContentStream(stream []byte, resources map[string]any,
 		switch tok.str {
 		case "BT":
 			inText = true
-			hasLineY = false
+			lineM = pdfMat{1, 0, 0, 1, 0, 0}
+			textM = lineM
+			hasDraw = false
 		case "ET":
 			inText = false
+			hasDraw = false
 			if out.Len() > 0 && !strings.HasSuffix(out.String(), "\n") {
 				out.WriteByte('\n')
+			}
+		case "Tc":
+			if len(stack) >= 1 && stack[len(stack)-1].kind == "num" {
+				charSpace = stack[len(stack)-1].num
+			}
+		case "Tw":
+			if len(stack) >= 1 && stack[len(stack)-1].kind == "num" {
+				wordSpace = stack[len(stack)-1].num
+			}
+		case "Tz":
+			if len(stack) >= 1 && stack[len(stack)-1].kind == "num" && stack[len(stack)-1].num > 0 {
+				horizScale = stack[len(stack)-1].num
+			}
+		case "TL":
+			if len(stack) >= 1 && stack[len(stack)-1].kind == "num" {
+				leading = stack[len(stack)-1].num
 			}
 		case "Tf":
 			if len(stack) >= 2 && stack[len(stack)-2].kind == "name" {
@@ -781,38 +1030,50 @@ func (d *pdfDocument) evalContentStream(stream []byte, resources map[string]any,
 					}
 				}
 			}
-		case "Td", "TD":
+		case "Td":
 			if inText && len(stack) >= 2 {
 				dx := stack[len(stack)-2].num
 				dy := stack[len(stack)-1].num
-				if dy != 0 {
-					out.WriteByte('\n')
-					lineY += dy
-					hasLineY = true
-				} else if dx > curFontSize*0.2 && out.Len() > 0 && !strings.HasSuffix(out.String(), " ") && !strings.HasSuffix(out.String(), "\n") {
-					out.WriteByte(' ')
-				}
+				lineM = pdfMulTranslate(lineM, dx, dy)
+				textM = lineM
+			}
+		case "TD":
+			if inText && len(stack) >= 2 {
+				dx := stack[len(stack)-2].num
+				dy := stack[len(stack)-1].num
+				leading = -dy
+				lineM = pdfMulTranslate(lineM, dx, dy)
+				textM = lineM
 			}
 		case "Tm":
 			if inText && len(stack) >= 6 {
-				newY := stack[len(stack)-1].num
-				if hasLineY && pdfAbsFloat(newY-lineY) > max(1.0, curFontSize*0.4) {
-					if out.Len() > 0 && !strings.HasSuffix(out.String(), "\n") {
-						out.WriteByte('\n')
-					}
+				lineM = pdfMat{
+					stack[len(stack)-6].num,
+					stack[len(stack)-5].num,
+					stack[len(stack)-4].num,
+					stack[len(stack)-3].num,
+					stack[len(stack)-2].num,
+					stack[len(stack)-1].num,
 				}
-				lineY = newY
-				hasLineY = true
+				textM = lineM
 			}
 		case "T*":
-			if inText && out.Len() > 0 && !strings.HasSuffix(out.String(), "\n") {
-				out.WriteByte('\n')
+			if inText {
+				lineM = pdfMulTranslate(lineM, 0, -leading)
+				textM = lineM
+				if out.Len() > 0 && !strings.HasSuffix(out.String(), "\n") {
+					out.WriteByte('\n')
+				}
 			}
 		case "Tj":
 			if len(stack) >= 1 && stack[len(stack)-1].kind == "str" {
 				writeText(stack[len(stack)-1].raw)
 			}
 		case "'":
+			if inText {
+				lineM = pdfMulTranslate(lineM, 0, -leading)
+				textM = lineM
+			}
 			if out.Len() > 0 && !strings.HasSuffix(out.String(), "\n") {
 				out.WriteByte('\n')
 			}
@@ -820,6 +1081,18 @@ func (d *pdfDocument) evalContentStream(stream []byte, resources map[string]any,
 				writeText(stack[len(stack)-1].raw)
 			}
 		case "\"":
+			if len(stack) >= 3 {
+				if stack[len(stack)-3].kind == "num" {
+					wordSpace = stack[len(stack)-3].num
+				}
+				if stack[len(stack)-2].kind == "num" {
+					charSpace = stack[len(stack)-2].num
+				}
+			}
+			if inText {
+				lineM = pdfMulTranslate(lineM, 0, -leading)
+				textM = lineM
+			}
 			if out.Len() > 0 && !strings.HasSuffix(out.String(), "\n") {
 				out.WriteByte('\n')
 			}
@@ -828,13 +1101,17 @@ func (d *pdfDocument) evalContentStream(stream []byte, resources map[string]any,
 			}
 		case "TJ":
 			if len(stack) >= 1 && stack[len(stack)-1].kind == "[" {
+				hs := horizScale / 100.0
+				if hs <= 0 {
+					hs = 1.0
+				}
 				for _, item := range stack[len(stack)-1].arr {
 					if item.kind == "str" {
 						writeText(item.raw)
-					} else if item.kind == "num" && item.num < -190 {
-						if out.Len() > 0 && !strings.HasSuffix(out.String(), " ") && !strings.HasSuffix(out.String(), "\n") {
-							out.WriteByte(' ')
-						}
+					} else if item.kind == "num" {
+						dispTextSpace := (-item.num / 1000.0) * curFontSize * hs
+						textM[4] += dispTextSpace * textM[0]
+						textM[5] += dispTextSpace * textM[1]
 					}
 				}
 			}
@@ -1325,6 +1602,17 @@ func pdfIntVal(v any) int {
 		return int(x)
 	default:
 		return -1
+	}
+}
+
+func pdfFloatVal(v any) (float64, bool) {
+	switch x := v.(type) {
+	case float64:
+		return x, true
+	case int:
+		return float64(x), true
+	default:
+		return 0, false
 	}
 }
 

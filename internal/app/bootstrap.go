@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
 	"codementor/internal/browser"
+	"codementor/internal/export"
 	"codementor/internal/gitremote"
 	"codementor/internal/handoff"
 	"codementor/internal/llm"
@@ -81,6 +83,7 @@ func NewRuntime(paths session.Paths, protector secret.Protector) (*Runtime, erro
 	if err := paths.EnsureDirs(); err != nil {
 		return nil, err
 	}
+	export.CleanupStaleExportTemp(filepath.Join(paths.BaseDir, "tmp_export"))
 	httpClient := llm.NewSecureHTTPClient(60 * time.Second)
 	streamClient := llm.NewStreamingHTTPClient()
 

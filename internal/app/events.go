@@ -96,6 +96,7 @@ type ChatDoneEvent struct {
 	SessionID       string             `json:"sessionId"`
 	RunID           string             `json:"runId"`
 	MessageID       string             `json:"messageId"`
+	Status          string             `json:"status,omitempty"`
 	FinishReason    string             `json:"finishReason"`
 	Usage           session.TokenUsage `json:"usage"`
 	HandoffEligible bool               `json:"handoffEligible"`

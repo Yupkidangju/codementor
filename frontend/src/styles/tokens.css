@@ -486,7 +486,7 @@ button:disabled {
 
 @media print {
   @page {
-    size: A4;
+    size: A4 portrait;
     margin: 16mm;
   }
 
@@ -494,30 +494,109 @@ button:disabled {
   body,
   #app {
     height: auto !important;
+    min-height: 0 !important;
+    width: 100% !important;
     overflow: visible !important;
     background: #FFFFFF !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
   }
 
-  main.shell {
+  main.shell,
+  #app > :not(#codementor-print-stage) {
     display: none !important;
   }
 
   #codementor-print-stage {
     display: block !important;
+    width: 100% !important;
+    overflow: visible !important;
     padding: 0;
     margin: 0;
     color: #111315;
     background: #FFFFFF;
-    font-family: "Malgun Gothic", "맑은 고딕", var(--font-sans);
+    font-family: "Malgun Gothic", "맑은 고딕", "Segoe UI", var(--font-sans);
     font-size: 13px;
     line-height: 1.55;
+    word-break: break-word;
+    overflow-wrap: anywhere;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
   }
 
-  #codementor-print-stage pre,
-  #codementor-print-stage table,
+  #codementor-print-stage h1,
+  #codementor-print-stage h2,
+  #codementor-print-stage h3,
+  #codementor-print-stage h4,
+  #codementor-print-stage .print-doc-title {
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  #codementor-print-stage .md-table-wrap,
+  #codementor-print-stage .md-visual-stage,
+  #codementor-print-stage .md-code-block {
+    overflow: visible !important;
+    max-width: none !important;
+    width: 100% !important;
+  }
+
+  #codementor-print-stage table {
+    border-collapse: collapse;
+    width: 100%;
+    table-layout: auto;
+    margin: 10px 0;
+    font-size: 12px;
+    break-inside: auto;
+    page-break-inside: auto;
+  }
+
+  #codementor-print-stage thead {
+    display: table-header-group;
+  }
+
+  #codementor-print-stage th,
+  #codementor-print-stage td {
+    border: 1px solid #D8DDE3;
+    padding: 6px 8px;
+    text-align: left;
+    vertical-align: top;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  #codementor-print-stage th {
+    background: #F1F3F5;
+    font-weight: 600;
+  }
+
+  #codementor-print-stage pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    break-inside: auto;
+    page-break-inside: auto;
+  }
+
+  #codementor-print-stage tr,
+  #codementor-print-stage blockquote,
   #codementor-print-stage .md-visual-block,
+  #codementor-print-stage .md-visual-inlined,
   #codementor-print-stage img {
     break-inside: avoid;
     page-break-inside: avoid;
+  }
+
+  #codementor-print-stage img {
+    display: block;
+    max-width: 100%;
+    max-height: 235mm;
+    width: auto;
+    height: auto;
+    object-fit: contain;
+  }
+
+  #codementor-print-stage.print-landscape img {
+    max-height: 162mm;
   }
 }

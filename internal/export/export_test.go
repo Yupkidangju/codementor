@@ -470,3 +470,236 @@ func TestBuildDOCXNestedListDepthAndInlineRuns(t *testing.T) {
 		}
 	}
 }
+
+func TestExportWideLayoutLandscapeAndCleanup(t *testing.T) {
+	// 1. Portrait vs Landscape switching in SanitizeHTMLForPDF (>=5 columns -> landscape, no table/pre break-inside).
+	narrowHTML := SanitizeHTMLForPDF(`<table><thead><tr><th>A</th><th>B</th></tr></thead><tbody><tr><td>1</td><td>2</td></tr></tbody></table>`, "Narrow")
+	if !strings.Contains(narrowHTML, `@page { size: A4; margin: 16mm; }`) {
+		t.Fatalf("expected portrait A4 rule for narrow table:\n%s", narrowHTML)
+	}
+	if strings.Contains(narrowHTML, `h1, h2, h3, h4, pre, table`) {
+		t.Fatalf("table and pre must not be inside break-inside: avoid rule:\n%s", narrowHTML)
+	}
+	if !strings.Contains(narrowHTML, `print-color-adjust: exact;`) || !strings.Contains(narrowHTML, `thead { display: table-header-group; }`) {
+		t.Fatalf("expected editorial print rules in PDF HTML:\n%s", narrowHTML)
+	}
+
+	wideHTML := SanitizeHTMLForPDF(`<table><tr><th>C1</th><th>C2</th><th>C3</th><th>C4</th><th>C5</th></tr><tr><td>1</td><td>2</td><td>3</td><td>4</td><td>5</td></tr></table>`, "Wide")
+	if !strings.Contains(wideHTML, `@page { size: A4 landscape; margin: 14mm; }`) {
+		t.Fatalf("expected landscape A4 rule for 5-column table:\n%s", wideHTML)
+	}
+
+	// 2. BuildDOCX wide >=5 col table -> A4 landscape, proportional tblGrid/tcW, tblHeader, cantSplit, tblCellMar.
+	wideDocx, err := BuildDOCX(DocxExportRequest{
+		Title: "Wide Matrix Report",
+		Blocks: []ExportBlock{
+			{
+				Kind:      BlockTable,
+				HasHeader: true,
+				Rows: [][]string{
+					{"Col1", "Col2", "Col3", "Col4", "Detailed Architecture Description Column"},
+					{"v1", "v2", "v3", "v4", strings.Repeat("한국어 긴 설명 ", 6)},
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("BuildDOCX wide: %v", err)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(wideDocx), int64(len(wideDocx)))
+	if err != nil {
+		t.Fatalf("open wide docx: %v", err)
+	}
+	var docXML string
+	for _, f := range zr.File {
+		if f.Name == "word/document.xml" {
+			rc, err := f.Open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var buf bytes.Buffer
+			_, _ = buf.ReadFrom(rc)
+			_ = rc.Close()
+			docXML = buf.String()
+		}
+	}
+	for _, want := range []string{`w:orient="landscape"`, `<w:tblGrid>`, `<w:tblHeader/>`, `<w:cantSplit/>`, `<w:tblCellMar>`, `<w:tcW w:w="`} {
+		if !strings.Contains(docXML, want) {
+			t.Fatalf("wide BuildDOCX missing %s in word/document.xml", want)
+		}
+	}
+
+	// 3. CleanupStaleExportTemp removes stale pdf-* directories while leaving unrelated files untouched.
+	tmpBase := t.TempDir()
+	staleDir := filepath.Join(tmpBase, "pdf-stale123-0001", "profile-1")
+	if err := os.MkdirAll(staleDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	keepFile := filepath.Join(tmpBase, "keep.txt")
+	if err := os.WriteFile(keepFile, []byte("ok"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	CleanupStaleExportTemp(tmpBase)
+	if _, err := os.Stat(filepath.Join(tmpBase, "pdf-stale123-0001")); !os.IsNotExist(err) {
+		t.Fatalf("expected stale pdf-* dir removed, stat err=%v", err)
+	}
+	if _, err := os.Stat(keepFile); err != nil {
+		t.Fatalf("expected non-pdf file preserved, err=%v", err)
+	}
+
+	// 4. All system browsers locator returns consistent deduplicated list.
+	allBrowsers := LocateAllSystemBrowsers()
+	if _, firstPath, ok := LocateSystemBrowser(); ok && (len(allBrowsers) == 0 || allBrowsers[0].Path != firstPath) {
+		t.Fatalf("LocateAllSystemBrowsers mismatch with LocateSystemBrowser: first=%q all=%+v", firstPath, allBrowsers)
+	}
+}
+
+func TestCleanupStaleExportTempPreservesLockedActiveWorkDir(t *testing.T) {
+	tmpBase := t.TempDir()
+
+	// Active workDir protected by an exclusively locked sibling .lock file.
+	activeDir := filepath.Join(tmpBase, "pdf-active111111-1")
+	if err := os.MkdirAll(activeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	activeHTML := filepath.Join(activeDir, "doc.html")
+	if err := os.WriteFile(activeHTML, []byte("<p>ACTIVE</p>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	activeLockPath := activeDir + ".lock"
+	lockFile, locked, err := tryLockExclusiveFile(activeLockPath, true)
+	if err != nil || !locked {
+		t.Fatalf("acquire test exclusive lock: locked=%v err=%v", locked, err)
+	}
+	lockedStillHeld := true
+	defer func() {
+		if lockedStillHeld {
+			unlockAndCloseFile(lockFile)
+		}
+	}()
+
+	// Stale directory with unlocked lock file (simulates crashed process whose handle OS closed).
+	crashedDir := filepath.Join(tmpBase, "pdf-crashed2222-2")
+	if err := os.MkdirAll(filepath.Join(crashedDir, "profile-1"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(crashedDir+".lock", []byte{}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Legacy orphan directory without lock file + standalone unlocked orphan lock file.
+	legacyDir := filepath.Join(tmpBase, "pdf-legacy33333-3")
+	if err := os.MkdirAll(legacyDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	orphanLock := filepath.Join(tmpBase, "pdf-orphan44444-4.lock")
+	if err := os.WriteFile(orphanLock, []byte{}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	CleanupStaleExportTemp(tmpBase)
+
+	if _, err := os.Stat(activeHTML); err != nil {
+		t.Fatalf("active locked PDF workDir doc.html must be preserved during concurrent sweep: %v", err)
+	}
+	if _, err := os.Stat(activeLockPath); err != nil {
+		t.Fatalf("active lock file must be preserved: %v", err)
+	}
+	for _, gone := range []string{crashedDir, crashedDir + ".lock", legacyDir, orphanLock} {
+		if _, err := os.Stat(gone); !os.IsNotExist(err) {
+			t.Fatalf("expected stale entry %s to be removed, stat err=%v", gone, err)
+		}
+	}
+
+	// Once the lock is released (next restart after process exit), CleanupStaleExportTemp removes it completely.
+	unlockAndCloseFile(lockFile)
+	lockedStillHeld = false
+	CleanupStaleExportTemp(tmpBase)
+	entries, err := os.ReadDir(tmpBase)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("expected empty tmpBase after lock release cleanup, got entries=%+v err=%v", entries, err)
+	}
+}
+
+func TestBuildDOCXMathOMMLAndBlankTitleHeader(t *testing.T) {
+	docxBytes, err := BuildDOCX(DocxExportRequest{
+		Title: "",
+		Blocks: []ExportBlock{
+			{Kind: BlockHeading, Level: 1, Text: "Single Leading Title"},
+			{
+				Kind: BlockParagraph,
+				Runs: []TextRun{
+					{Text: "Formula "},
+					{Text: "r/s", MathTex: `\frac{r}{s}`},
+					{Text: ", quadratic "},
+					{Text: "x²+7", MathTex: `x^2+7`},
+					{Text: ", root "},
+					{Text: "√(n²+z²)", MathTex: `\sqrt{n^2+z^2}`},
+					{Text: ", cube "},
+					{Text: "³√(a+b)", MathTex: `\sqrt[3]{a+b}`},
+				},
+			},
+			{
+				Kind: BlockParagraph,
+				Runs: []TextRun{
+					{Text: "r/s", MathTex: `\frac{r}{s}`, MathDisplay: true},
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("BuildDOCX math: %v", err)
+	}
+
+	zr, err := zip.NewReader(bytes.NewReader(docxBytes), int64(len(docxBytes)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var docXML string
+	for _, f := range zr.File {
+		if f.Name == "word/document.xml" {
+			rc, err := f.Open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var sb strings.Builder
+			buf := make([]byte, 4096)
+			for {
+				n, rerr := rc.Read(buf)
+				if n > 0 {
+					sb.Write(buf[:n])
+				}
+				if rerr != nil {
+					break
+				}
+			}
+			_ = rc.Close()
+			docXML = sb.String()
+		}
+	}
+	for _, must := range []string{
+		`xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"`,
+		`<m:oMath>`,
+		`<m:oMathPara>`,
+		`<m:f><m:num>`,
+		`<m:rad>`,
+		`<m:sSup>`,
+	} {
+		if !strings.Contains(docXML, must) {
+			t.Fatalf("FIN-F012: expected %s in document.xml:\n%s", must, docXML)
+		}
+	}
+	if strings.Count(docXML, "Single Leading Title") != 1 {
+		t.Fatalf("FIN-F017: expected single heading occurrence with blank req.Title, got:\n%s", docXML)
+	}
+
+	extracted, err := multimodal.ExtractDocx(docxBytes)
+	if err != nil {
+		t.Fatalf("ExtractDocx: %v", err)
+	}
+	for _, want := range []string{"r/s", "x^2+7", "sqrt(n^2+z^2)", "sqrt[3](a+b)"} {
+		if !strings.Contains(extracted, want) {
+			t.Fatalf("FIN-F012: expected ExtractDocx to decode OMML %q, got:\n%s", want, extracted)
+		}
+	}
+}

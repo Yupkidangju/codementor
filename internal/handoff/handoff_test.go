@@ -399,3 +399,64 @@ func TestCreateRollbackRemovesOrphanFileOnRegistryFailure(t *testing.T) {
 		t.Fatalf("expected orphan markdown file rolled back, found %v", entries)
 	}
 }
+
+func TestUpdateAndDeleteRollbackOnRegistrySaveFailure(t *testing.T) {
+	wsDir := t.TempDir()
+	regPath := filepath.Join(t.TempDir(), "handoff_registry.json")
+	store := NewStore(regPath)
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+
+	created, err := store.Create(CreateRequest{
+		WorkspaceRoot: wsDir,
+		WorkspaceHash: "ws_rb_01",
+		Slug:          "rollback-doc",
+		Title:         "Original Title",
+		Content:       "Original body v1\n",
+		Now:           now,
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chmod(regPath, 0o600)
+	})
+
+	// Make registry read-only so loadLocked succeeds but atomic saveLocked fails.
+	if err := os.Chmod(regPath, 0o400); err != nil {
+		t.Skipf("chmod read-only unsupported: %v", err)
+	}
+	if _, uerr := store.Update(UpdateRequest{
+		WorkspaceRoot:  wsDir,
+		WorkspaceHash:  "ws_rb_01",
+		DocID:          created.DocID,
+		Title:          "Should Rollback",
+		Content:        "Corrupt v2 content\n",
+		ExpectedSHA256: created.SHA256,
+		Now:            now,
+	}); uerr == nil {
+		_ = os.Chmod(regPath, 0o600)
+		t.Skipf("OS permitted overwriting chmod 0400 registry file; skipping read-only simulation")
+	}
+
+	_ = os.Chmod(regPath, 0o600)
+	detAfterUpdateFail, err := store.Read(wsDir, "ws_rb_01", created.DocID)
+	if err != nil || detAfterUpdateFail.ExternalDrift || detAfterUpdateFail.Content != "Original body v1\n" {
+		t.Fatalf("FIN-F002: expected Update rollback leaving original disk content and no drift, got det=%+v err=%v", detAfterUpdateFail, err)
+	}
+
+	// Same atomic rollback check for DeleteWithOptions.
+	_ = os.Chmod(regPath, 0o400)
+	if derr := store.DeleteWithOptions(DeleteRequest{
+		WorkspaceRoot: wsDir,
+		WorkspaceHash: "ws_rb_01",
+		DocID:         created.DocID,
+	}); derr == nil {
+		_ = os.Chmod(regPath, 0o600)
+		t.Fatal("expected DeleteWithOptions to fail when registry saveLocked fails")
+	}
+	_ = os.Chmod(regPath, 0o600)
+	detAfterDelFail, err := store.Read(wsDir, "ws_rb_01", created.DocID)
+	if err != nil || detAfterDelFail.ExternalDrift || detAfterDelFail.Content != "Original body v1\n" {
+		t.Fatalf("FIN-F002: expected Delete rollback restoring file on disk, got det=%+v err=%v", detAfterDelFail, err)
+	}
+}

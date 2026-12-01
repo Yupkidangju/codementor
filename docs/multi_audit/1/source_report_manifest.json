@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "run_directory": "D:\\go\\CodeMentor\\docs\\multi_audit\\1",
+  "reports": [
+    {
+      "path": "D:\\go\\CodeMentor\\docs\\multi_audit\\1\\sub_audit_01_ai_contract.md",
+      "sha256": "39cb0fa5976ef168db1b46d91eb2e1277fe39635d4e8a31c0f88582a7eecbf09",
+      "size": 19224,
+      "sealed_at_utc": "2026-12-01T13:32:07.969404+00:00"
+    },
+    {
+      "path": "D:\\go\\CodeMentor\\docs\\multi_audit\\1\\sub_audit_01_ai_contract_supplement_1.md",
+      "sha256": "77801e5c7490c2aec4ad58b660b2aca6112a5da4ef3dc95237a3cc7b2afbbb6f",
+      "size": 8594,
+      "sealed_at_utc": "2026-12-01T13:39:07.926322+00:00"
+    },
+    {
+      "path": "D:\\go\\CodeMentor\\docs\\multi_audit\\1\\sub_audit_02_exports.md",
+      "sha256": "9d4559f1281d3d785fed9e144407039e88d50956a4b9ad1de591a4b4a3e8b2ef",
+      "size": 14047,
+      "sealed_at_utc": "2026-12-01T13:36:34.461322+00:00"
+    },
+    {
+      "path": "D:\\go\\CodeMentor\\docs\\multi_audit\\1\\sub_audit_03_integrity.md",
+      "sha256": "7552e434c3cf4c913b1e151b2ac6dfc1c4ef263a21d2e4a30f01e2487ca60ca0",
+      "size": 17335,
+      "sealed_at_utc": "2026-12-01T13:34:53.332574+00:00"
+    },
+    {
+      "path": "D:\\go\\CodeMentor\\docs\\multi_audit\\1\\sub_audit_04_grounding.md",
+      "sha256": "cb715278e4917ce15a2be966ea3ea56be48d2f810f4e44dbfed9f7e4287c923a",
+      "size": 14966,
+      "sealed_at_utc": "2026-12-01T13:33:36.376364+00:00"
+    },
+    {
+      "path": "D:\\go\\CodeMentor\\docs\\multi_audit\\1\\sub_audit_05_desktop.md",
+      "sha256": "940a0442ed0ec573c17d2f73c12b91e9bfb700a568dd00f51124f4b703e9e8e7",
+      "size": 15487,
+      "sealed_at_utc": "2026-12-01T13:44:44.097013+00:00"
+    }
+  ],
+  "missing_source_reports": [],
+  "finalized_at_utc": "2026-12-01T13:50:14.775723+00:00"
+}

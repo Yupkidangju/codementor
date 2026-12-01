@@ -1,4 +1,5 @@
 import DOMPurify from 'dompurify';
+import { formatTexForPlainText } from './mathFormat.ts';
 
 export const CHROME_SELECTOR = [
   '.md-table-bar',
@@ -46,10 +47,10 @@ const INLINE_STYLES: Record<string, string> = {
   ol: 'margin:0 0 8px;padding-left:20px;color:#111315;',
   li: 'margin:2px 0;line-height:1.55;color:#111315;',
   blockquote: 'margin:8px 0;padding:6px 12px;border-left:3px solid #0F4C81;background:#ECEFF2;color:#57606A;',
-  table: 'border-collapse:collapse;width:100%;margin:8px 0;font-size:13px;',
-  th: 'border:1px solid #D8DDE3;background:#F1F3F5;padding:6px 8px;text-align:left;font-weight:600;color:#111315;',
-  td: 'border:1px solid #D8DDE3;padding:6px 8px;text-align:left;color:#111315;',
-  pre: 'background:#F6F7F8;border:1px solid #D8DDE3;padding:8px 10px;font-family:Consolas,"Courier New",monospace;font-size:12px;line-height:1.45;white-space:pre-wrap;color:#111315;margin:6px 0;',
+  table: 'border-collapse:collapse;width:100%;margin:10px 0;font-size:12.5px;table-layout:auto;color:#111315;',
+  th: 'border:1px solid #D8DDE3;background:#F1F3F5;padding:6px 8px;text-align:left;font-weight:600;color:#111315;overflow-wrap:anywhere;word-break:break-word;vertical-align:top;',
+  td: 'border:1px solid #D8DDE3;padding:6px 8px;text-align:left;color:#111315;overflow-wrap:anywhere;word-break:break-word;vertical-align:top;',
+  pre: 'background:#F6F7F8;border:1px solid #D8DDE3;padding:8px 10px;font-family:Consolas,"Courier New",monospace;font-size:12px;line-height:1.45;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;color:#111315;margin:6px 0;',
   code: 'background:#F1F3F5;border:1px solid #D8DDE3;padding:1px 4px;font-family:Consolas,"Courier New",monospace;font-size:12px;color:#111315;',
   a: 'color:#0F4C81;text-decoration:underline;',
 };
@@ -231,7 +232,7 @@ function collectVisualBlocks(root?: ParentNode): Element[] {
 }
 
 function readVisualFallbackText(block: Element): string {
-  const rawEl = block.querySelector('.md-visual-raw');
+  const rawEl = block.querySelector('.md-visual-raw code, .md-visual-raw, .md-visual-source code, .md-visual-source');
   if (rawEl?.textContent) return rawEl.textContent.trim();
   return '';
 }
@@ -257,6 +258,13 @@ function canvasToOpaquePngDataUrl(canvas: HTMLCanvasElement): string | null {
   }
 }
 
+function parseNumericSvgAttr(val: string | null): number {
+  const trimmed = (val || '').trim();
+  if (!trimmed || trimmed.endsWith('%')) return 0;
+  const parsed = Number.parseFloat(trimmed);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
 async function svgTo2xPngDataUrl(svg: SVGElement): Promise<string | null> {
   try {
     const doc = svg.ownerDocument || document;
@@ -268,8 +276,17 @@ async function svgTo2xPngDataUrl(svg: SVGElement): Promise<string | null> {
       .map((n) => Number.parseFloat(n));
     const vbWidth = vbParts.length === 4 && Number.isFinite(vbParts[2]) && vbParts[2] > 0 ? vbParts[2] : 0;
     const vbHeight = vbParts.length === 4 && Number.isFinite(vbParts[3]) && vbParts[3] > 0 ? vbParts[3] : 0;
-    const width = Math.max(1, Math.round(rect.width || vbWidth || Number.parseFloat(svg.getAttribute('width') || '480') || 480));
-    const height = Math.max(1, Math.round(rect.height || vbHeight || Number.parseFloat(svg.getAttribute('height') || '240') || 240));
+    const attrWidth = parseNumericSvgAttr(svg.getAttribute('width'));
+    const attrHeight = parseNumericSvgAttr(svg.getAttribute('height'));
+    // Prefer natural SVG viewBox/numeric dimensions before sidebar-constrained rect width.
+    let width = Math.max(1, Math.round(vbWidth || attrWidth || rect.width || 480));
+    let height = Math.max(1, Math.round(vbHeight || attrHeight || rect.height || 240));
+    const maxDim = Math.max(width, height);
+    if (maxDim > 2048) {
+      const ratio = 2048 / maxDim;
+      width = Math.max(1, Math.round(width * ratio));
+      height = Math.max(1, Math.round(height * ratio));
+    }
 
     const clonedSvg = svg.cloneNode(true) as SVGElement;
     clonedSvg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
@@ -329,6 +346,11 @@ export async function inlineVisualsAsPNG(cloneRoot: ParentNode, liveSource?: Par
       }
     }
 
+    const errorTitle =
+      live.querySelector('.md-visual-error-title')?.textContent?.trim() ||
+      cloned.querySelector('.md-visual-error-title')?.textContent?.trim() ||
+      '';
+
     cloned.querySelectorAll('.md-visual-head, .md-visual-source').forEach((el) => el.remove());
     const stage = cloned.querySelector('.md-visual-stage') ?? cloned;
 
@@ -341,6 +363,22 @@ export async function inlineVisualsAsPNG(cloneRoot: ParentNode, liveSource?: Par
       if (cloned.tagName.toUpperCase() === 'DIV') {
         cloned.setAttribute('style', 'margin:8px 0;padding:8px;border:1px solid #D8DDE3;background:#FFFFFF;');
       }
+    } else if (rawCode && errorTitle) {
+      const errWrap = doc.createElement('div');
+      errWrap.setAttribute('class', 'md-visual-error');
+      errWrap.setAttribute('style', 'margin:8px 0;padding:10px 12px;border:1px solid #FCA5A5;background:#FEF2F2;');
+      const errTitle = doc.createElement('p');
+      errTitle.setAttribute('class', 'md-visual-error-title');
+      errTitle.setAttribute('style', 'margin:0 0 6px;color:#B91C1C;font-weight:600;font-size:12px;');
+      errTitle.textContent = errorTitle;
+      const pre = doc.createElement('pre');
+      pre.setAttribute('style', INLINE_STYLES.pre);
+      const code = doc.createElement('code');
+      code.textContent = rawCode;
+      pre.appendChild(code);
+      errWrap.appendChild(errTitle);
+      errWrap.appendChild(pre);
+      cloned.replaceWith(errWrap);
     } else if (rawCode) {
       const pre = doc.createElement('pre');
       pre.setAttribute('style', INLINE_STYLES.pre);
@@ -550,8 +588,67 @@ export async function materializeRangeFragment(
   return frag;
 }
 
+export function extractMathTexInfo(el: Element): { tex: string; display: boolean } | null {
+  const attrTex = el.getAttribute('data-math-tex')?.trim() || '';
+  const annoTex = el.querySelector('annotation[encoding="application/x-tex"]')?.textContent?.trim() || '';
+  const tex = attrTex || annoTex;
+  const mathEl = el.querySelector('math');
+  const display =
+    el.getAttribute('data-math-display') === 'true' ||
+    el.classList.contains('md-math-block') ||
+    mathEl?.getAttribute('display') === 'block';
+  if (tex) return { tex, display };
+  const fallbackTxt = mathEl?.textContent?.trim() || el.querySelector('.katex-html')?.textContent?.trim() || '';
+  if (!fallbackTxt) return null;
+  return { tex: fallbackTxt, display };
+}
+
+export function normalizeMathForExport(root: ParentNode): void {
+  const doc = getOwnerDocument(root);
+  const candidates = Array.from(root.querySelectorAll('[data-math-tex], .md-math-block, .katex'));
+  for (const node of candidates) {
+    if (root instanceof Node && !root.contains(node)) continue;
+    const ancestorMath = node.parentElement?.closest('[data-math-tex], .md-math-block');
+    if (ancestorMath && ancestorMath !== node && (!(root instanceof Node) || root.contains(ancestorMath))) continue;
+
+    const info = extractMathTexInfo(node);
+    const mathEl = node.tagName.toUpperCase() === 'MATH' ? node : node.querySelector('math');
+    const isDisplay =
+      info?.display ??
+      (node.getAttribute('data-math-display') === 'true' ||
+        node.classList.contains('md-math-block') ||
+        mathEl?.getAttribute('display') === 'block');
+    const tex = info?.tex || '';
+
+    const wrapper = doc.createElement(isDisplay ? 'div' : 'span');
+    wrapper.className = isDisplay ? 'md-math-block' : 'md-math-inline';
+    if (tex) {
+      wrapper.setAttribute('data-math-tex', tex);
+    }
+    wrapper.setAttribute('data-math-display', isDisplay ? 'true' : 'false');
+    if (isDisplay) {
+      wrapper.setAttribute('style', 'margin:8px 0;text-align:center;overflow:visible;');
+    }
+
+    if (mathEl) {
+      const cleanMath = mathEl.cloneNode(true) as Element;
+      cleanMath.querySelectorAll('annotation, annotation-xml, .katex-html').forEach((el) => el.remove());
+      cleanMath.setAttribute('xmlns', 'http://www.w3.org/1998/Math/MathML');
+      cleanMath.setAttribute('display', isDisplay ? 'block' : 'inline');
+      wrapper.appendChild(cleanMath);
+    } else if (tex) {
+      wrapper.textContent = formatTexForPlainText(tex);
+    } else {
+      continue;
+    }
+
+    node.replaceWith(wrapper);
+  }
+}
+
 export function buildRichHTMLFragment(source: ParentNode): string {
   const sandbox = cloneSourceIntoSandbox(source);
+  normalizeMathForExport(sandbox);
 
   sandbox.querySelectorAll('.md-code-head').forEach((head) => {
     head.setAttribute(
@@ -560,7 +657,10 @@ export function buildRichHTMLFragment(source: ParentNode): string {
     );
   });
   sandbox.querySelectorAll('.md-code-block').forEach((blk) => {
-    blk.setAttribute('style', 'margin:8px 0;border:1px solid #D8DDE3;background:#F6F7F8;');
+    blk.setAttribute('style', 'margin:8px 0;border:1px solid #D8DDE3;background:#F6F7F8;overflow:visible;');
+  });
+  sandbox.querySelectorAll('.md-table-wrap, .md-visual-stage').forEach((wrap) => {
+    wrap.setAttribute('style', 'overflow:visible;max-width:none;width:100%;');
   });
 
   for (const [tag, css] of Object.entries(INLINE_STYLES)) {
@@ -578,7 +678,7 @@ export function buildRichHTMLFragment(source: ParentNode): string {
   if (typeof window !== 'undefined' && typeof DOMPurify?.sanitize === 'function') {
     return DOMPurify.sanitize(rawHtml, {
       USE_PROFILES: { html: true, mathMl: true, svg: true },
-      ADD_ATTR: ['style', 'target', 'rel', 'alt', 'src'],
+      ADD_ATTR: ['style', 'target', 'rel', 'alt', 'src', 'data-math-tex', 'data-math-display', 'display', 'xmlns'],
       ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto):|data:image\/(?:png|jpeg|jpg|gif|webp);base64,)/i,
       FORBID_TAGS: [
         'script',
@@ -622,11 +722,12 @@ function serializePlainNode(node: Node, insidePre = false): string {
 
   if (el.matches(CHROME_SELECTOR)) return '';
 
-  if (el.classList.contains('katex')) {
-    const tex = el.querySelector('annotation[encoding="application/x-tex"]')?.textContent?.trim();
-    if (tex) return tex;
-    const htmlPart = el.querySelector('.katex-html');
-    if (htmlPart?.textContent) return htmlPart.textContent.trim();
+  if (el.hasAttribute('data-math-tex') || el.classList.contains('md-math-block') || el.classList.contains('katex')) {
+    const info = extractMathTexInfo(el);
+    if (info?.tex) {
+      const formatted = formatTexForPlainText(info.tex) || info.tex;
+      return info.display ? `\n\n${formatted}\n\n` : formatted;
+    }
   }
 
   if (tag === 'BR') return '\n';

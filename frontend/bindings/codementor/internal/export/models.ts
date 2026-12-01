@@ -119,4 +119,6 @@ export interface TextRun {
     "italic"?: boolean;
     "code"?: boolean;
     "strike"?: boolean;
+    "mathTex"?: string;
+    "mathDisplay"?: boolean;
 }

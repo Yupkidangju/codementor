@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"codementor/internal/handoff"
+	"codementor/internal/session"
 	"os"
 )
 
@@ -175,15 +176,27 @@ func (s *HandoffService) DraftHandoffFromSession(sessionID, messageID string) (H
 		return HandoffDraft{}, err
 	}
 
+	var targetMsg session.ChatMessage
 	var targetMsgContent string
 	seenFiles := map[string]struct{}{}
 	var sourceFiles []string
 	found := false
 
-	for _, m := range sess.Messages {
+	for idx, m := range sess.Messages {
 		if m.MessageID == messageID {
 			found = true
+			targetMsg = m
 			targetMsgContent = m.Content
+			if idx > 0 && sess.Messages[idx-1].Role == "user" {
+				for _, att := range sess.Messages[idx-1].Attachments {
+					if att.RelPath != "" && att.RelPath != "." && att.RelPath != "*" {
+						if _, dup := seenFiles[att.RelPath]; !dup {
+							seenFiles[att.RelPath] = struct{}{}
+							sourceFiles = append(sourceFiles, att.RelPath)
+						}
+					}
+				}
+			}
 			for _, tr := range m.ToolReads {
 				if tr.RelPath != "" && tr.RelPath != "." && tr.RelPath != "*" {
 					if _, dup := seenFiles[tr.RelPath]; !dup {
@@ -197,6 +210,16 @@ func (s *HandoffService) DraftHandoffFromSession(sessionID, messageID string) (H
 	}
 	if !found {
 		return HandoffDraft{}, errors.New("선택한 메시지를 찾을 수 없습니다")
+	}
+	if targetMsg.Status != "" && targetMsg.Status != "complete" {
+		finishLabel := targetMsg.FinishReason
+		if finishLabel == "" {
+			finishLabel = targetMsg.Status
+		}
+		targetMsgContent = fmt.Sprintf(
+			"> **주의: 미완료 응답 기반 초안** (상태: `%s`, 종료 사유: `%s`). 내용이 잘렸거나 차단되었을 수 있으므로 저장 전 본문을 확인하세요.\n\n%s",
+			targetMsg.Status, finishLabel, targetMsgContent,
+		)
 	}
 
 	wsName := filepath.Base(ws.RootPath())
@@ -212,8 +235,9 @@ func (s *HandoffService) DraftHandoffFromSession(sessionID, messageID string) (H
 	if strings.TrimSpace(title) == "" || title == "새 대화" {
 		title = wsName + " Hand-off"
 	}
-	slug := "session-handoff"
-	formatted := handoff.DraftFromSession(wsName, "", title, sourceFiles, targetMsgContent, time.Now())
+	now := time.Now()
+	slug := s.rt.HandoffStore.SuggestUniqueSlug(ws.RootPath(), ws.WorkspaceHash(), ws.IsRemote(), "session-handoff", now)
+	formatted := handoff.DraftFromSession(wsName, "", title, sourceFiles, targetMsgContent, now)
 
 	return HandoffDraft{
 		Slug:        slug,

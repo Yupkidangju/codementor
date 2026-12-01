@@ -12,6 +12,15 @@ var (
 	ErrUnsafeBrowserPath  = errors.New("ERR_EXPORT_UNSAFE_BROWSER_PATH: 허용되지 않는 브라우저 경로입니다")
 )
 
+// SystemBrowser describes a validated Chromium-based browser installation.
+type SystemBrowser = browser.SystemBrowser
+
+// LocateAllSystemBrowsers locates all installed Chromium-based Windows system browsers
+// in priority order via the shared internal/browser locator.
+func LocateAllSystemBrowsers() []SystemBrowser {
+	return browser.LocateAllSystemBrowsers()
+}
+
 // LocateSystemBrowser locates an installed Chromium-based Windows system browser (Edge or Chrome)
 // via the shared internal/browser locator while preserving export package semantics.
 func LocateSystemBrowser() (name string, exePath string, ok bool) {

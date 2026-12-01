@@ -35,6 +35,7 @@ export interface AppConfig {
     "git": GitConfig;
     "browser": BrowserConfig;
     "lastWorkspace": string;
+    "lastExportDir"?: string;
     "recentWorkspaces": string[] | null;
     "recentRemoteRepos": RecentRemoteEntry[] | null;
     "recentLocalPreviews"?: string[] | null;
@@ -133,9 +134,10 @@ export interface ChatMessage {
     "promptProfileName"?: string;
 
     /**
-     * "" | "complete" | "cancelled" | "error"
+     * "" | "complete" | "truncated" | "blocked" | "cancelled" | "error"
      */
     "status"?: string;
+    "finishReason"?: string;
     "errorMessage"?: string;
     "content": string;
     "thoughtContent"?: string;

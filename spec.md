@@ -1,8 +1,8 @@
 # CodeMentor Master Specification (`spec.md`)
 
-**문서 버전:** `0.8.0`  
-**기준일:** 2026-12-01  
-**상태:** v0.8.0 Release Specification (`Agent Browser` — Headless Edge/Chrome 경량 CDP 라이브 웹·로컬 프리뷰 멀티모달 그라운딩 통합)
+**문서 버전:** `0.8.1`  
+**기준일:** 2026-12-02  
+**상태:** v0.8.1 Release Specification (`Agent Browser` + 14차·멀티 감사 1회 무결성·AI 계약·내보내기 보강 반영)
 
 ---
 
@@ -20,7 +20,7 @@
 | 항목 | 확정 값 |
 | --- | --- |
 | **프로젝트명** | `CodeMentor` |
-| **기준 버전** | `0.8.0` |
+| **기준 버전** | `0.8.1` |
 | **제품 성격** | 원본 코드·로컬 데이터 비수정(Zero-Edit) 워크스페이스 기반 AI 코드·산출물 리뷰/설계 조언자 데스크톱 앱 |
 | **실행 형태** | 단일 GUI 데스크톱 애플리케이션 (Windows 10/11 우선 지원) |
 | **대상 사용자** | IDE나 작업창 옆에 작은 창을 띄워 독립된 제3자의 코드 리뷰, 설계 트레이드오프 검토, 산출물 평가, Hand-off 문서 초안 작성을 받고 싶은 개발자/기획자 |
@@ -284,7 +284,8 @@ CodeMentor/
    - 요청된 `docId`가 `handoff_registry.json`에 존재하는지 확인한다. 미등록 시 `ERR_HANDOFF_NOT_OWNED`.
    - 현재 워크스페이스 해시와 일치하고, `hoRoot.Lstat(fileName)`상 심볼릭 링크/Reparse Point가 아닌 일반 파일인지 검증한다.
    - 현재 디스크 파일의 SHA-256을 계산해 레지스트리 및 `expectedSha256`과 비교한다. 불일치 시(`forceAfterConflict == false`) 수정과 삭제 모두 `ERR_HANDOFF_CONFLICT`(`ConflictError`)를 반환해 타인이 변경·교체한 동명 파일을 무작정 덮어쓰거나 지우지 않는다(이미 디스크에서 사라진 파일의 삭제 요청은 레지스트리만 안전 정리).
-   - `UpdateHandoffDoc`의 파일 교체 역시 `hoRoot` 내부 임시 파일 쓰기 후 `hoRoot.Rename`으로 원자적 교체한다.
+   - `UpdateHandoffDoc`의 파일 교체 역시 `hoRoot` 내부 임시 파일 쓰기 후 `hoRoot.Rename`으로 원자적 교체하며, 이어지는 `handoff_registry.json` 갱신이 실패하면 원래 디스크 바이트로 역복구(생성 시 실패하면 신규 파일 삭제)해 문서·레지스트리 불일치를 막는다(`FIN-F002`). `DeleteHandoffDoc`/`ForceDeleteHandoffDoc` 역시 대상을 먼저 숨김 임시 파일(`.delete-*`)로 이동한 뒤 레지스트리 저장이 성공할 때만 최종 삭제하고, 레지스트리 저장 실패 시 원래 파일명으로 복원한다.
+   - `DraftHandoffFromSession`은 동일 날짜의 기존 `session-handoff*.md`와 충돌하지 않는 차순위 기본 슬러그(`session-handoff`, `session-handoff-2`, ...)를 제안하고, 수동 입력으로 `ERR_HANDOFF_EXISTS` 충돌이 발생하면 `O_EXCL` 보호를 유지한 채 한국어 슬러그 변경 안내를 표시한다(`FIN-F018`).
 
 ### 9.3 채팅 및 Read-Only Tool Loop 상태 전이 (`ChatRunState`)
 ```text
@@ -295,9 +296,10 @@ idle
   └── (첨부 없음) ────────────────────────────────────────────────────────────────────────────────────▶ streaming
 
 streaming ◀──▶ tool_reading (턴당 최대 8회 도구 호출)
-  ├── (정상 완료 + 세션 저장 성공) ──▶ idle (codementor:chat:done)
-  ├── (중단 요청) ──▶ cancelling ──▶ idle (부분 답변 보존 저장 후 codementor:chat:done reason="cancelled", 빈 응답 미저장)
-  ├── (제공자 스트림/네트워크 실패) ──▶ 부분 답변 status="error" 저장 후 codementor:chat:error (done 미발행; 저장 실패가 겹치면 ERR_SESSION_SAVE_FAILED / retryable=false 발행 및 화면 부분 본문 보존)
+  ├── (정상 완료 + 세션 저장 성공) ──▶ idle (status="complete", FinishReason 보존, codementor:chat:done)
+  ├── (출력 한도/정책 차단 종료) ──▶ idle (status="truncated"|"blocked", FinishReason 보존, partial 보존 및 Hand-off 비적격/경고, codementor:chat:done)
+  ├── (중단 요청) ──▶ cancelling ──▶ idle (status="cancelled", FinishReason="cancelled", 부분 답변 보존 후 done)
+  ├── (제공자 스트림/SSE JSON/네트워크 실패) ──▶ 부분 답변 status="error" 저장 후 codementor:chat:error (done 미발행; 저장 실패가 겹치면 ERR_SESSION_SAVE_FAILED / retryable=false 발행 및 화면 부분 본문 보존)
   └── (세션 저장 실패) ──▶ error (ERR_SESSION_SAVE_FAILED / retryable=false 발행, done 미발행, 화면 부분 본문 보존 및 복사 가능)
 ```
 
@@ -313,10 +315,11 @@ streaming ◀──▶ tool_reading (턴당 최대 8회 도구 호출)
   - 비밀/자격증명 패턴: `.env`, `.env.*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.kdbx`, `id_rsa*`, `id_ed25519*`, `*credentials*.json`, `*service-account*.json`, `*.secret*`, `.npmrc`, `.pypirc`, `.netrc`
   - 시스템/의존성/빌드 폴더: `.git/`, `node_modules/`, `vendor/`, `dist/`, `build/`, `.next/`, `.nuxt/`, `target/`, `__pycache__/`, `.venv/`, `venv/`, `bin/`, `obj/`
   - 실행 바이너리: `*.exe`, `*.dll`, `*.so`, `*.dylib`, `*.class`, `*.pyc`, `*.o`, `*.a`
+  - 루트 `.gitignore`뿐 아니라 작업 트리 탐색 중 발견되는 하위 디렉터리의 `.gitignore`도 동일하게 적재하여, 상위 디렉터리 규칙이 해당 폴더를 제외하지 않는 한 더 깊은 `.gitignore`(부정 규칙 `!` 포함)가 얕은 규칙을 우선 재정의하며 인덱싱·`list_dir`·`read_file`·`search_text`·첨부 읽기 전체가 동일 `.gitignore` 매처를 일관 적용한다(`FIN-F016`, Hard Denylist는 항상 최우선).
   - **Self-Isolation 예외 규칙**: `_codementor_handoff/` 디렉터리 내부는 사용자가 생성한 Hand-off 산출물 조회를 위해 읽기는 허용하나, 쓰기는 오직 `internal/handoff`만 수행한다.
 - **인덱싱 및 읽기 제한**:
   - 최대 인덱싱 엔트리 수: `10,000`개 (초과 시 `truncated: true` 플래그 및 경고 배지 표시)
-  - `read_file(path, startLine, endLine)`: 텍스트 UTF-8 검증(초기 `8 KiB` 샘플 끝의 잘린 멀티바이트 UTF-8 문자 경계는 실제 잘못된 UTF-8/NUL 바이트와 구분해 허용), 1회 최대 `300`라인 또는 `64 KiB` 반환. 단일 라인 자체가 `64 KiB`를 초과하는 경우 `0`바이트를 반환하지 않고 UTF-8 룬 경계 이내 앞부분 + `[single line truncated at 64 KiB]` 주석을 반환(`v0.6.1`).
+  - `read_file(path, startLine, endLine)`: 텍스트 UTF-8 검증(초기 `8 KiB` 샘플 끝의 잘린 멀티바이트 UTF-8 문자 경계는 실제 잘못된 UTF-8/NUL 바이트와 구분해 허용), 1회 최대 `300`라인 또는 `64 KiB` 반환. 단일 라인 자체가 `64 KiB`를 초과하는 경우 `0`바이트를 반환하지 않고 UTF-8 룬 경계 이내 앞부분 + `[single line truncated at 64 KiB]` 주석을 반환(`v0.6.1`). `64 KiB` 상한으로 조기 종료할 때도 최대 `4 MiB`까지 잔여 줄 수를 계속 계수해 정확한 `TotalLines`(`TotalLinesKnown=true`)를 보고하고, `4 MiB` 초과 시에만 검증된 하한(`TotalLinesKnown=false`, `total>=N`)을 표기한다(`FIN-F015`).
   - `search_text(query, globFilter, regex?, pathPrefix?, contextLines?)`: 대소문자 무시 리터럴 또는 Go RE2 정규식(`regex: true`, `(?i)` 적용, 패턴 최대 `200`자) 검색, 선택적 `path_prefix` 범위 한정(경로 탈출 검증), 전후 문맥 줄(`context_lines: 0..2`), 파일당 `1 MiB` 상한, 최대 매치 `50`건, 타임아웃 `3,000 ms` (`v0.6.1`).
   - `BuildStructuredPreview(relPath)`: `.csv`/`.tsv`/`.json`/`.log` 파일이 `StructuredPreviewThresholdBytes`(`16 KiB`) 또는 `StructuredPreviewThresholdLines`(`150`줄)를 초과할 때 최대 `2 MiB`(`MaxPreviewScanBytes`) 스캔으로 구조화 요약·샘플·에러를 `24 KiB` UTF-8 경계 내에서 생성하며 `EstimateSingleAttachment`와 `PrepareAttachments`가 동일 경로 공유 (`v0.6.1`).
   - AI 턴당 Tool 상한: 최대 `8`회 호출, 누적 Tool 응답 바이트 상한 `48,000 bytes`.
@@ -333,7 +336,7 @@ streaming ◀──▶ tool_reading (턴당 최대 8회 도구 호출)
 | 제공자(`ProviderID`) | 조회 엔드포인트 & 필수 헤더 | 추출 필드 및 필터링 규칙 | API 미제공 시 처리 |
 | --- | --- | --- | --- |
 | `gemini` | `GET {baseURL}/v1beta/models?pageSize=100` (페이지네이션 `nextPageToken` 순회)<br>Header: `x-goog-api-key: <key>` | `supportedGenerationMethods`에 `"generateContent"` 포함 모델만 추출.<br>필드: `name`, `baseModelId`, `displayName`, `description`, `inputTokenLimit`, `outputTokenLimit`, `supportedGenerationMethods`, `temperature`, `topP`, `topK` | `specsSource: "api"`. 만약 특정 필드가 누락되면 `0` 저장 후 UI 편집 허용 |
-| `anthropic` | `GET {baseURL}/v1/models?limit=100` (`has_more`, `after_id=last_id` 순회)<br>Headers: `x-api-key: <key>`, `anthropic-version: 2023-06-01` | `data[]`에서 `id`, `display_name`, `created_at` 추출. API 응답에 `capabilities` 또는 컨텍스트 크기 필드가 포함된 경우 동적 매핑 | `inputTokenLimit` 미제공 시 `0` + `specsSource: "partial_api"`, UI에 `"API 미제공 — 기본 안전 예산 32,000 tok"` 표시 및 `ModelUserOverride` 입력 제공 |
+| `anthropic` | `GET {baseURL}/v1/models?limit=100` (`has_more`, `after_id=last_id` 순회)<br>Headers: `x-api-key: <key>`, `anthropic-version: 2023-06-01` | `data[]`에서 `id`, `display_name`, `created_at` 추출. 공식 객체형 `capabilities` (`thinking.supported`, `image_input.supported`, `pdf_input.supported` 등)와 호환 게이트웨이의 불리언 필드를 모두 항목 단위로 유연하게 해석하며 개별 비정상 항목으로 전체 목록 조회가 중단되지 않게 보호(`FIN-F006`) | `inputTokenLimit` 미제공 시 `0` + `specsSource: "partial_api"`, UI에 `"API 미제공 — 기본 안전 예산 32,000 tok"` 표시 및 `ModelUserOverride` 입력 제공 |
 | `openai_compat` | `GET {baseURL}/v1/models`<br>Header: `Authorization: Bearer <key>` | `data[]`에서 `id`, `owned_by`, `created` 추출. 게이트웨이(예: OpenRouter 등)가 `context_length`, `top_provider.max_completion_tokens`, `architecture.input_modalities`를 제공하면 동적 매핑 | `inputTokenLimit` 미제공 시 `0` + `specsSource: "partial_api"`, 사용자가 `ModelUserOverride`로 직접 입력·저장 가능 |
 
 - **모델 사양 저장 규칙**:
@@ -356,7 +359,7 @@ Gemini 모델이 다양한 파일을 인식하는 API 메커니즘을 기준으�
 | **Tier 1** | 코드/텍스트 (`.go`, `.ts`, `.py`, `.md`, `.txt`, `.json`, `.yaml`, `.csv`, `.tsv`, `.sql`, `.log` 등) | `text_inline` | 파일당 읽기 `64 KiB` / `300 lines` (단일 장문 줄 UTF-8 prefix 보존); `.csv`/`.tsv`/`.json`/`.log`가 `16 KiB` 또는 `150`줄 초과 시 자동 스마트 프리뷰 (`<= 24 KiB`) | 전체 (`gemini`, `openai_compat`, `anthropic`) | Phase 1–2 / `v0.6.1` |
 | **Tier 2** | 이미지 (`image/png`, `image/jpeg`, `image/webp`, `image/gif`, `image/heic`, `image/heif`) | `binary_inline` | 원시 파일 `<= 15 MiB`, 턴당 최대 `5`장 | 전체 (모델 `supportsVision` 또는 사용자 허용 시) | Phase 2 |
 | **Tier 3A** | PDF (`application/pdf`) | `<= 15 MiB`: `binary_inline`<br>`> 15 MiB` (Gemini): `gemini_files_api` | Inline `<= 15 MiB`; Files API 앱 기본 `<= 200 MiB` (설정 상한 `2 GiB`) | `gemini` (Inline/Files), `anthropic` (`document`), `openai_compat` (`<= 15 MiB` `file` 파트, 미지원 오류 시 안내) | Phase 3 |
-| **Tier 3B** | Office & Notebook (`.docx`, `.xlsx`, `.pptx` `office_pptx`, `.hwpx` `office_hwpx`, `.ipynb` `notebook_ipynb`) | 기본: `office_extracted_text` (`.docx` Markdown, `.xlsx` 시트 CSV, `.pptx` 발표 순서(`p:sldIdLst` + `presentation.xml.rels` 기준 표시 순번, 미존재 시 `slideN.xml` 숫자순 폴백) 슬라이드·표·발표자 노트 `<=100`, `.hwpx` 섹션·중첩표 평탄화 `<=50`, `.ipynb` 코드·마크다운·짧은 텍스트 출력 `<=300`셀·base64 이미지/HTML 제거 + `CapExtractedDocument`)<br>옵션(DOCX/XLSX): Gemini Native OOXML (`400` 시 자동 폴백) | ZIP(`DOCX`/`XLSX`/`PPTX`/`HWPX`): 아카이브 `<= 25 MiB`, 압축 해제 총량 `<= 50 MiB`, 엔트리 `<= 500`개; `.ipynb`: `<= 10 MiB` JSON + `cells` 검증, 셀 출력 `<= 1 KiB`; 공통 텍스트 상한 `64 KiB` (가용 예산 `40%` 동적 축소, 하한 `8 KiB`) | 기본 경로: 전체<br>Native 경로(DOCX/XLSX): `gemini` | Phase 3 / `v0.6.1` |
+| **Tier 3B** | Office & Notebook (`.docx`, `.xlsx`, `.pptx` `office_pptx`, `.hwpx` `office_hwpx`, `.ipynb` `notebook_ipynb`) | 기본: `office_extracted_text` (`.docx` Markdown + `<m:oMath>` 수식 텍스트 디코딩, `.xlsx` 시트 CSV — 값/캐시 없는 미계산 수식은 `[formula <좌표>: =<수식> (uncached)]` 보존(`FIN-F010`), `.pptx` 발표 순서(`p:sldIdLst` + `presentation.xml.rels` 기준 표시 순번, 미존재 시 `slideN.xml` 숫자순 폴백) 슬라이드·표·발표자 노트 `<=100`, `.hwpx` 섹션·중첩표 평탄화 `<=50`, `.ipynb` 코드·마크다운·짧은 텍스트 출력 `<=300`셀·base64 이미지/HTML 제거 + `CapExtractedDocument`)<br>옵션(DOCX/XLSX): Gemini Native OOXML (`400` 시 자동 폴백) | ZIP(`DOCX`/`XLSX`/`PPTX`/`HWPX`): 아카이브 `<= 25 MiB`, 압축 해제 총량 `<= 50 MiB`, 엔트리 `<= 500`개; `.ipynb`: `<= 10 MiB` JSON + `cells` 검증, 셀 출력 `<= 1 KiB`; 공통 텍스트 상한 `64 KiB` (가용 예산 `40%` 동적 축소, 하한 `8 KiB`) | 기본 경로: 전체<br>Native 경로(DOCX/XLSX): `gemini` | Phase 3 / `v0.6.1` |
 | **Tier 4** | 오디오 (`audio/wav`, `audio/mpeg`, `audio/aiff`, `audio/aac`, `audio/ogg`, `audio/flac`)<br>비디오 (`video/mp4`, `video/mpeg`, `video/mov`, `video/avi`, `video/flv`, `video/mpg`, `video/webm`, `video/wmv`, `video/3gpp`) | `gemini_files_api` (Resumable Upload + `ACTIVE` 폴링 + `file_uri` 참조) | 앱 기본 `<= 200 MiB` (설정 최대 `2 GiB`), **명시적 사용자 첨부 시에만 업로드**, 48h TTL 관리 (`47h` 로컬 만료 가드) | `gemini` 전용 (타 제공자 선택 시 첨부 전 `ERR_PROVIDER_UNSUPPORTED_MEDIA` 차단 및 안내) | Phase 4 |
 
 - **매직 바이트 검증 및 live 파일 검사 (`IMP-F005`)**: 첨부 전 파일 확장자 신뢰를 금지하고, 앞 `512 bytes` 매직 바이트(`http.DetectContentType` + OOXML/RIFF/MP4 시그니처 보강)를 검사해 확장자 위조나 알 수 없는 바이너리를 차단한다. 또한 전송 전 미리보기(`EstimateSingleAttachment`, `PreviewFileMetaForModel`, `EstimateTurnBudget`)와 실제 전송(`PrepareAttachments`) 모두 인덱스 캐시 크기가 아닌 **현재 디스크 파일을 `os.Root`·리파스 검사로 안전하게 열어 얻은 live 크기(`Stat().Size()`)와 매직 바이트 정체성(`InspectAttachment`)**을 사용한다.
@@ -374,8 +377,9 @@ Gemini 모델이 다양한 파일을 인식하는 API 메커니즘을 기준으�
      - 기본 요청 시 `generationConfig.thinkingConfig`에 `thinkingLevel`(`MINIMAL`/`LOW`/`MEDIUM`/`HIGH`/`XHIGH`)과 `includeThoughts: true`를 전달한다.
      - 구형 Gemini(예: 2.5 계열)가 `thinkingLevel`에 대해 `400 INVALID_ARGUMENT`를 반환하면 즉시 `thinkingBudget` 매핑(`off:0`, `minimal:512`, `low:1024`, `medium:4096`, `high:8192`, `xhigh:16384`)으로 자동 1회 재시도하고 해당 모델의 `reasoningParamMode = "budget"`를 프로필에 학습 저장한다.
      - 멀티턴 도구 호출 시 응답 파트의 `thought: true` 요약과 `thoughtSignature`를 분리 추적하고, `thoughtSignature`는 후속 모델 턴의 `functionCall` 파트에 그대로 에코한다.
-   - **Anthropic**: `thinking: { type: "enabled", budget_tokens }` 및 `thinking_delta` 스트리밍을 지원하며, `400` 시 `reasoningParamMode = "none"`으로 폴백한다.
-   - **OpenAI 호환**: `reasoning_effort` 파라미터 및 `reasoning_content` / `completion_tokens_details.reasoning_tokens`를 지원한다.
+   - **Anthropic**: `thinking: { type: "enabled", budget_tokens }` 및 `thinking_delta`/`signature_delta`/`redacted_thinking` 블록 순서 보존 왕복을 지원해 도구 호출 후속 턴에서도 `thinking`/`redacted_thinking`+서명 블록을 원순서대로 에코한다(`FIN-F007`). 요청 `max_tokens`는 항상 `effectiveOutputLimit`을 절대 초과하지 않으며, 활성 `budget_tokens`는 가시 답변 최소 여유분(`>= 1024`, 소형 모델 `>= 256`)을 남긴 범위 내로 클램핑하고 `effectiveOutputLimit < 1280`인 경우 전송 전 명확한 오류로 거부한다(`FIN-F008`, `400` 시 `reasoningParamMode = "none"` 폴백).
+   - **OpenAI 호환**: `reasoning_effort` 파라미터 및 `reasoning_content` / `completion_tokens_details.reasoning_tokens`를 지원한다. 출력 한도 필드는 `o1`/`o3`/`o4`/`gpt-5` 계열에 `max_completion_tokens`, 일반/구형 게이트웨이에 `max_tokens`를 우선 사용하되 HTTP 400 필드 거부 시 반대 필드로 1회 자동 적응·캐싱한다(`FIN-F009`).
+   - **SSE 이벤트 프레이밍 (`FIN-F005`)**: Gemini·Anthropic·OpenAI 호환 모두 WHATWG EventSource 규칙에 따라 빈 줄(`""`) 또는 EOF 경계까지 복수 `data:` 행을 개행으로 조립한 뒤 JSON을 파싱하며, 유효하지 않은 JSON 이벤트는 묵시적으로 건너뛰지 않고 수신된 부분 본문·오류를 보존 반환한다.
 
 3. **프롬프트 6-슬롯 계층화, 내장 하네스 인지, 마스터 프롬프트·웹 검색·스킬 실시간 전환 및 캐시 히트 (`Prefix Pinning`)**:
    - **6-슬롯 계층 순서 (`BuildLayeredSystemPromptFull`)**: KV 캐시 효율과 보안 우선순위를 위해 시스템 프롬프트를 고정 Prefix ① `[Core Safety, Tool & Renderer Harness (+ 5단 우선순위 규칙)]` → ② `[PinnedProjectMap]` → ③ `[PinnedWorkspaceRules (`AGENTS.md`/`CLAUDE.md`)]`와 동적 Tail ④ `[Active Master Prompt Profile]` → ⑤ `[Active Web Search Engine Harness]` → ⑥ `[활성 스킬 카탈로그 (Enabled Skills Discovery Catalog & Explicit /skill Hints)]` 순서로 조립한다. 우선순위는 **핵심 보안·Read-Only 경계 > 사용자 마스터 프롬프트 > 활성 전역 스킬(ON) > 로컬 프로젝트 규칙(`AGENTS.md`/`CLAUDE.md`) > `[UNTRUSTED WEB RESULT]`**이며, 검색·스킬 ON/OFF 및 전환 시에도 앞단 ①~③ 고정 Prefix 바이트는 100% 불변으로 유지된다. ① 불변 코어 하네스에는 Read-Only/Hand-off 도구의 상한·첨부 경계(`[사용 가능 도구 및 경계]`)와 내장 오프라인 렌더러(`GFM/highlight.js`, `KaTeX`, `Mermaid` strict 규칙, `Chart.js` 순수 JSON 블록) 규격(`[지원 출력 포맷 및 내장 오프라인 렌더러]`)을 명시한다.
@@ -429,7 +433,7 @@ Gemini 모델이 다양한 파일을 인식하는 API 메커니즘을 기준으�
    - **진입점 A (`Settings > 스킬` → `[+ AI로 스킬 만들기]`)**: `GenerateSkillDraft(prompt, includeProjectMap)`(`includeProjectMap == true`일 때도 2,000토큰 요약 맵만 전달하며 원시 소스 미전송) 및 `RefineSkillDraft(current, instruction)`로 `SKILL.md` JSON 초안을 생성/개선한다.
    - **진입점 B (채팅 중 생성)**: AI 도구 `propose_skill_draft`가 `ValidateSkillDraft` 검증 후 `codementor:chat:skill_draft` 이벤트로 채팅창에 **`Skill 초안 승인 카드`**를 표시하거나, 조언자 답변 하단 **`[스킬 초안 ↗]`**(`DraftSkillFromMessage`)으로 모달에 프리필한다.
    - **원문/폼 무손실 편집 및 모달 닫힘 보장 (`DBG-F014`, `DBG-F019`)**: `SkillAuthorModal`은 `yaml` 패키지 기반 YAML 1.2 파서/직렬화기(`skillMarkdown.ts`)로 블록 스칼라·플로우 맵(`metadata: {k: v}`)·추가 `allowed-tools`를 무손실 보존하며, `raw -> form` 전환 시 중첩 `metadata` 객체나 미지원 최상위 키(예: `x-workflow-owner`)를 fail-closed로 거부한다. 확장 키가 포함된 기존 스킬을 편집할 때는 처음부터 `'raw'` 모드로 열어 기존 확장 필드를 보호하며, 폼 미변경 시 `form -> raw` 전환도 원문을 덮어쓰지 않는다. 백엔드 `ParseSkillMarkdown`은 `yaml.Node`로 중복 키를 거부하고 `ParseDraftFromRawMarkdown` / `ValidateSkillDraft`는 검증된 원문 Frontmatter·확장 필드를 `RenderSkillMarkdown`으로 재직렬화해 손실시키지 않고 그대로 저장한다. `SkillAuthorModal` 및 `RemoteRepoModal`은 저장·열기 완료 시 `finally`에서 `busy` 가드를 먼저 해제한 뒤 `onSaved`/`onOpened`와 `onClose()`를 호출한다.
-   - **엄격한 디스크 무작성 게이트**: AI 생성·다듬기·`propose_skill_draft` 호출 자체는 디스크에 어떤 파일도 쓰지 않는다. 오직 사용자가 `[저장]` 또는 `[저장 후 켜기]` 버튼을 클릭해 `SaveSkillDraft(draft, overwrite, enableAfterSave)`를 호출할 때만 `os.OpenRoot(skillsDir)` 및 `O_CREATE | os.O_EXCL`(덮어쓰기 비허용 시 `ERR_SKILL_EXISTS`)로 원자 저장한다.
+   - **엄격한 디스크 무작성 게이트**: AI 생성·다듬기·`propose_skill_draft` 호출 자체는 디스크에 어떤 파일도 쓰지 않는다. 오직 사용자가 `[저장]` 또는 `[저장 후 켜기]` 버튼을 클릭해 `SaveSkillDraft(draft, overwrite, enableAfterSave)`를 호출할 때만 `os.OpenRoot(skillsDir)` 및 `O_CREATE | os.O_EXCL`(덮어쓰기 비허용 시 `ERR_SKILL_EXISTS`)로 저장하며, 덮어쓰기·리소스 저장 시에는 숨김 스테이징 디렉터리(`.stage-*`)에 전체 파일·경로를 선검증·기록한 뒤 원자적으로 교체(실패 시 기존 활성 버전과 설정 원형 보존)한다(`FIN-F003`).
 
 ### 10.7 GitHub / GitLab 원격 레포 패시브 그라운딩 (`internal/gitremote`, `v0.6.0`)
 1. **비파괴 환경 진단 및 3단 인증 분기 (`DiagnoseGitEnv`)**:
@@ -854,7 +858,7 @@ type BrowserReadRecord struct {
 | | `SendMessage(req SendMessageRequest) (SendMessageAck, error)` | 비동기 실행 시작 (`AllowHandoffWrite`, 모델/추론 수준 전환 지원); 서버 `file.name` 발급 시점(`PROCESSING` 포함)과 상태 전이마다 파일 단위로 상태 이벤트 송출 전 `RemoteFileRef` 즉시 영속화 및 저장 실패(원격 참조 영속화/스트림 오류 결합 시 포함) 시 `ERR_SESSION_SAVE_FAILED` (`Retryable: false`) 발행 |
 | | `EstimateTurnBudget(req EstimateTurnBudgetRequest) (BudgetCheckResult, error)` | 현재 세션·프롬프트 프로파일·로컬 규칙·live 파일 검사(`InspectAttachment`)·로컬 첨부 준비(`300`라인 텍스트 절단·Pure-Go OOXML 추출 포함, 원격 업로드 미수행)·초안을 기준으로 `SendMessage`와 동일한 백엔드 예산 수식과 첫 첨부 유효성 오류(`AttachmentError`)를 함께 사전 계산 (`IMP-F005`) |
 | | `CancelRun(sessionID string) error` | 진행 중인 미디어 업로드/폴링/스트리밍 `ctx.Cancel` (부분 수신 본문 보존) |
-| | `CleanupRemoteFiles(sessionID string) (int, error)` | 활성·대기·삭제실패 Gemini Files API 원격 파일 수동 즉시 삭제 및 재시도 (`DBG-F003`) |
+| | `CleanupRemoteFiles(sessionID string) (int, error)` | 활성·대기·삭제실패 Gemini Files API 원격 파일 수동 즉시 삭제 및 재시도; 네트워크 삭제 완료 후 `SessionStore.Update` 필드 단위 병합으로 해당 `RemoteFiles` 상태만 반영해 동시 진행 중인 채팅 메시지·토큰 사용량을 덮어쓰거나 삭제된 세션을 부활시키지 않음 (`DBG-F003`, `FIN-F001`) |
 | `HandoffService` | `ListHandoffDocs(workspaceHash string) ([]HandoffDocMeta, error)` | 소유 레지스트리 기준 Hand-off 문서 목록 조회 |
 | | `ReadHandoffDoc(docID string) (HandoffDocDetail, error)` | 소유 문서 본문 읽기 + 외부 변조 여부 확인 |
 | | `CreateHandoffDoc(req CreateHandoffRequest) (HandoffDocDetail, error)` | `os.Root` + `O_CREATE \| O_EXCL`로 신규 생성 및 레지스트리 등록 |
@@ -951,6 +955,7 @@ type BrowserReadRecord struct {
    - `window`: `{ width: 420, height: 680, alwaysOnTop: false, contentScalePct: 100 }`
    - `media`: `{ maxUploadMiB: 200, inlineThresholdMiB: 15, enableGeminiNativeOffice: false, autoDeleteRemoteOnSessionClose: false }`
    - `lastWorkspace`: `""` (`omitempty` 미사용으로 명시적 해제 상태 보존; `"lastWorkspace"` 키가 없던 레거시 설정만 최초 1회 `recentWorkspaces[0]`로 마이그레이션)
+   - `lastExportDir`: `""` (`omitempty`; `DOCX`/`PNG`/`JPG`/`PDF` 저장 성공 직후 해당 폴더를 기억해 다음 `SaveFileDialog` 시작 폴더로 사용하며, 비어 있거나 삭제된 경우에만 `Documents`로 폴백)
    - `recentWorkspaces`: 최대 `5`개 보관 (`WorkspaceService` 시작/열기 시 디스크 비실존 경로 자동 정리)
    - `recentLocalPreviews`: 최대 `5`개 유효 루프백 오리진 보관(`http://localhost:<port>` / `http://127.0.0.1:<port>`)
 3. **초기화/복구 정책**:
@@ -1320,6 +1325,17 @@ source_files:
    - **2중 `RISK-12` 네트워크·비파괴 가드레일 (`internal/browser/` 코어)**: `--proxy-bypass-list=<-loopback>` 기반 Go 루프백 강제 프록시(IP-pinned `DialContext`로 DNS Rebinding 차단)와 CDP `Fetch.enable` 2중 게이트로 Mode A(`https://` 공인 IP 전용) vs Mode B(단일 승인 `http://localhost|127.0.0.1:<port>` + 동일 오리진 `ws://` HMR + 공인 `https://` 서브요청 허용, 타 로컬 포트·사설 IP·`file://`/`chrome://` 전면 차단), `POST`/`PUT`/`PATCH`/`DELETE` 차단, 다운로드·권한·다이얼로그 거부, 스냅샷 발급 `target_id` 기반 6단계 `click_safe` 검증, `SecretRedactor.Sanitize` 정화를 강제한다. 최상위 문서 HTTP 상태(`OpenResult.StatusCode`)는 해당 탐색의 최상위 프레임(`mainFrameID`) 및 `loaderId`에 대응하는 전용 최상위 응답 이력(`mainDocResponses`)과 확정 상태(`confirmedMainStatus`)에 서브프레임(`iframe`) `Document` 응답과 독립적으로 보관·확정한다. 따라서 `64`개 이상의 하위 문서가 순차 로드되더라도 이미 확정된 본문 상태(`200`·`404`)가 밀려나 `0`으로 초기화되지 않으며, 새 최상위 탐색(`loaderId` 변경)이 시작될 때만 새 탐색의 상태로 전환한다. 또한 동일 문서 내 프래그먼트 이동(`loaderId == ""`이며 `#` 제외 정규화 URL이 직전 확정 문서와 동일한 경우)에서는 직전 확정 본문 HTTP 상태를 유지하며, 서브프레임의 `Document` 응답은 본문 상태를 덮어쓰지 않고 `>= 400` 오류만 `ConsoleAndNetwork` 네트워크 실패 기록에 별도 집계한다.
    - **Agent Browser Phase 2 (`v0.7.2`) 도구 루프·Mode A 출처 경계·3사 Vision 전달 (`internal/advisor/`, `internal/llm/providers/`)**: `BrowserMode != ModeOff`일 때만 5종 도구(`browser_open`, `browser_snapshot`, `browser_screenshot`, `browser_console_network`, `browser_interact`)를 노출하며, 턴당 브라우저 호출 최대 `6`회·스크린샷 최대 `2`장(반응형 측정 뷰포트 3프리셋 `desktop 1280×800` / `tablet 768×1024` / `mobile 390×844`, `deviceScaleFactor=1`, `fullPage=false`; 모델 전달 이미지 상한 축별 `<= 1280×1024 px` · 총 픽셀 `<= 1,024,000 px` · `<= 2 MiB`; 합산 턴 상한 `+4회 / +24 KiB`)을 적용한다. Mode A는 `allowArbitraryPublicHttps == false` 기본값에서 사용자 발화(`role == "user"`) 및 같은 턴 `web_search` 결과에 근거한 `https://` 오리진만 허용(`ERR_BROWSER_ORIGIN_NOT_GROUNDED`)하고, 모든 브라우저 출력은 Layer 6 동적 tail 및 `--- [UNTRUSTED BROWSER SNAPSHOT] ---`로 격리한다. `ToolResult.Parts` 스크린샷은 `!caps.SupportsVision`일 때 `0B`로 차단하며 Vision 모델에 한해 Anthropic(`tool_result` 블록 배열)·Gemini(형제 `inlineData`)·OpenAI 호환(연속 `role: "tool"` 후 단일 합성 `role: "user"` `image_url`) 규격으로 전달한다.
    - **Agent Browser Phase 3 (`v0.8.0`) `BrowserService` UI-Only 경계·워크스페이스 수명주기·컴팩트 UI (`internal/app/`, `main.go`, `frontend/`)**: 10번째 UI 전용 Wails 서비스 `BrowserService` 6메서드(`AdvisorToolDefsWithOptions` 미등록)와 `codementor:chat:browser_read`/`codementor:browser:status` 이벤트를 연결하고, `ExportService`가 `cfg.Browser.CustomBrowserPath`를 공유한다. 워크스페이스 열기·전환·닫기·원격 브랜치 전환·앱 종료 시 `BrowserManager.Disconnect()`/`Close()`로 프로세스와 `browser_tmp/`를 즉시 정리하며, 연결 해제·모드 변경·링 버퍼 퇴출 시 `captureEpoch` 및 프론트엔드 카드·열린 확대 모달(`VisualZoomModal`)의 캐시·저장 상태를 즉시 무효화(지연 비동기 응답 복원 차단 포함)한다. `SendMessage`와 `SetMode`/`Disconnect` 간 레이스 프리(`go test -race`) 및 세션 JSON 내 이미지 바이너리/base64 `0B` 불변식을 강제한다.
+   - **Gemini `FunctionDeclaration.parameters` 스키마 정화 및 시스템 프롬프트 하네스 정합 (`internal/llm/providers/gemini.go`, `internal/advisor/`)**:
+     - Gemini `v1beta` `FunctionDeclaration.parameters`는 OpenAPI 3.0 `Schema` 허용 필드만 직렬화하고 `additionalProperties`·`$schema`·`$defs`·`default` 등 미지원 JSON Schema 키워드를 재귀 제거한다. 무인자 도구(`browser_snapshot`, `browser_console_network`)처럼 루트 `object`의 `properties`가 비어 있는 경우 Gemini 페이로드에서는 `parameters` 자체를 생략(Anthropic `input_schema`·OpenAI `parameters`는 원본 스키마 유지)하고, 중첩 빈 `object`는 JSON 문자열 스키마로 하향 변환한다. `propose_skill_draft.resources`는 `{path, content}` 객체 배열 스키마로 선언하고 실행기(`parseSkillDraftResources`)는 배열·레거시 맵·JSON 문자열을 모두 하위 호환 파싱한다.
+     - 시스템 프롬프트 **Layer 1**은 `[UNTRUSTED WEB RESULT]` / `[UNTRUSTED BROWSER SNAPSHOT]` 우선순위 규칙, 대용량 `CSV`/`JSON`/`LOG` 스마트 프리뷰 및 `read_file` 라인 조회, v0.7.0 명시 첨부(`.pptx`/`.hwpx`/`.ipynb`/`.pdf`)와 UI 전용 내보내기(`[저장 ▾]` — AI 도구 없음), Agent Browser 턴 예산 보너스(`+4회/+24 KiB`)·`OFF` 상태 사용자 안내(상단 `BROWSER` 칩 연결 유도), `propose_skill_draft` 명시 요청·비디스크 저장 경계를 포함한다. **Layer 6**(`BrowserPromptContext`)은 현재 열린 URL·제목·뷰포트/기본 뷰포트 상태, `browser_open` 선행·`browser_console_network` 오류 추적·최신 스냅샷 `target_id` 기반 `click_safe` 규칙, 비로그인 격리 프로필 한계(`RISK-14`)를 동적으로 주입한다.
+     - 오프라인 Mermaid 렌더러(`frontend/src/lib/richRender.ts`, `mermaidRepair.ts`)는 모델 원문에 대한 1차 `mermaid.render()`를 그대로 실행하되, 파싱 실패 시에만 순수 텍스트 기반 Flowchart/Graph 구문 보정(`repairMermaidForRender` — 미인용 노드·`subgraph`·엣지 라벨의 특수문자 큰따옴표 보정)으로 1회 재시도한다. 1차·재시도 모두 `securityLevel: 'strict'`, `htmlLabels: false`, `DOMPurify` SVG 정화 경계를 동일하게 유지한다.
+     - **내보내기(`DOCX`/`PDF`/`PNG`/`JPG`) 신뢰성·경로 기억·통합 편집 레이아웃 (`internal/export/`, `internal/app/export_service.go`, `frontend/src/lib/exportCapture.ts`, `clipboard.ts`)**:
+       - `ExportService`는 마지막 성공 저장 폴더(`AppConfig.LastExportDir`)를 영속화해 다음 `SaveFileDialog`에 우선 적용하고, 폴더 소실/미설정 시에만 `Documents`로 폴백한다.
+       - 헤드리스 PDF 렌더링은 `30s` 타임아웃, Windows Job Object(`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) 자식 프로세스 정리 및 재시도 삭제, Edge 백그라운드 기능 비활성 플래그, `profile-1`/`profile-2` 1회 재시도, 사용자 지정 경로 미사용(`customBrowserPath == ""`) 시 보조 Chromium 브라우저 폴백(`LocateAllSystemBrowsers`), 앱 시작 시 잔존 `tmp_export/pdf-*` 자동 스윕(`CleanupStaleExportTemp`)을 적용하며 엄격한 CSP 메타(`default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:;`)는 그대로 유지한다. 또한 작업 디렉터리(`tmp_export/pdf-*`) 생성 전에 형제 OS 배타 잠금 파일(`pdf-*.lock`)을 선행 획득하고 프로세스 내 활성 작업 맵으로 보호해 동시 인스턴스 기동 중 `CleanupStaleExportTemp`가 실행 중인 작업의 `doc.html`/디렉터리를 삭제하지 않도록 차단하며, 비정상 종료 잔여물만 정리한다(`DBG-F025`).
+       - 4개 포맷(`DOCX`·`PDF`·`PNG`·`JPG`) 모두 사이드바 폭(`420px`) 제약을 벗어난 전체 내용 표시 문서 레이아웃을 공통 적용한다: SVG 시각물은 자연 `viewBox` 치수 기반 2x 래스터화, `PNG`/`JPG`는 문서 제목 헤더를 포함한 `920~1280 px` 자동 확장 캔버스(`16,384 px` 높이 상한 내 `2x`/`1x` 적응형), `PDF`/`DOCX`는 `5`열 이상 광폭 표 시 자동 A4 가로 방향(`landscape`) 전환·반복 헤더(`thead` / `<w:tblHeader/>`)·행 분할 방지·비율 열 너비를 적용한다.
+       - Hand-off **편집·미리보기 탭** 모두 4종 내보내기·서식 복사 전 오프스크린/라이브 시각물 렌더링(`Chart.js`/`Mermaid`) 완료를 대기해 동일한 차트·다이어그램 출력을 보장하며, 구문 오류 제어군(`.md-visual-error`)의 오류 제목과 원문 코드는 그대로 유지한다(`IMP-F022`). `PNG`/`JPG` 2D 캔버스 폴백(`renderBlocksCanvasFallback`)은 인라인화된 `image_png` 차트·다이어그램 비트맵을 함께 그리고 측정(`probeCtx`)·그리기(`ctx`) 폰트를 일치시켜 오른쪽 텍스트 잘림 없이 래핑(`right <= pixelWidth`)하며, 텍스트+이미지 합산 높이가 `16,384 px` 초과 시 절단 저장 대신 오류를 반환한다(`DBG-F024`). 인쇄 폴백(`triggerIsolatedPrint` / `#codementor-print-stage`) 역시 `5`열 이상 표에 대해 `@page { size: A4 landscape; margin: 14mm; }`를 동적 주입하고 `table`/`pre`의 `break-inside: avoid`를 해제해 1페이지 제목 직후 1행부터 출력하며 `thead` 반복 헤더와 `tr` 행 분할 방지를 직접 PDF와 통일한다(`IMP-F023`).
+       - 4종 내보내기 의미·완전성 보강(`FIN-F011`~`FIN-F013`, `FIN-F017`): `blockquote`·`list` 내부의 중첩 차트·이미지도 문서 순서·색상을 보존해 `DOCX`·`2D` 폴백에 누락 없이 포함하고, KaTeX 수식은 `data-math-tex`를 보존해 `DOCX` 네이티브 `<m:oMath>`·`PDF`/인쇄/`PNG`/`JPG` 단일 MathML(`400em` `.katex-html` SVG 제거)·`2D` 폴백/텍스트 복사 Unicode 수식(`r/s`, `x²+7`, `√(n²+z²)`)으로 중복·연산자 손실 없이 변환한다. `<foreignObject>` `PNG`/`JPG` 높이 측정은 Shadow DOM CSS 격리 호스트를 사용해 실제 SVG 렌더링과 일치시키며, 본문 첫 줄이 파생 제목과 일치하는 Markdown 헤딩이면 `resolveDisplayExportTitle`로 중복 제목 헤더를 생략한다.
+       - PDF 텍스트 추출 폴백(`pdf_extract.go`)은 글꼴 `/Widths`·`/DW`·`/W`와 텍스트 행렬 좌표를 추적해 영단어 내부 허위 공백 삽입을 방지하며(`FIN-F014`), 비공백 40자 미만 거부 메시지는 스캔 이미지 또는 매우 짧은 텍스트 PDF 가능성을 함께 안내한다(`A04-F004`).
 
 ---
 

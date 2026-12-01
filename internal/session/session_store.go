@@ -141,7 +141,8 @@ type ChatMessage struct {
 	ReasoningLevel    ReasoningLevel        `json:"reasoningLevel,omitempty"`
 	PromptProfileID   string                `json:"promptProfileId,omitempty"`
 	PromptProfileName string                `json:"promptProfileName,omitempty"`
-	Status            string                `json:"status,omitempty"` // "" | "complete" | "cancelled" | "error"
+	Status            string                `json:"status,omitempty"` // "" | "complete" | "truncated" | "blocked" | "cancelled" | "error"
+	FinishReason      string                `json:"finishReason,omitempty"`
 	ErrorMessage      string                `json:"errorMessage,omitempty"`
 	Content           string                `json:"content"`
 	ThoughtContent    string                `json:"thoughtContent,omitempty"`
@@ -275,6 +276,10 @@ func (s *SessionStore) Load(workspaceHash, sessionID string) (ChatSession, error
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	return loadSessionUnlocked(path)
+}
+
+func loadSessionUnlocked(path string) (ChatSession, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return ChatSession{}, fmt.Errorf("read session: %w", err)
@@ -286,17 +291,7 @@ func (s *SessionStore) Load(workspaceHash, sessionID string) (ChatSession, error
 	return sess, nil
 }
 
-// Save atomically persists sess to disk.
-func (s *SessionStore) Save(sess ChatSession) error {
-	path, err := s.sessionFilePath(sess.WorkspaceHash, sess.SessionID)
-	if err != nil {
-		return err
-	}
-
-	s.mu.Lock()
-	sanitizer := s.textSanitizer
-	defer s.mu.Unlock()
-
+func saveSessionUnlocked(path string, sess ChatSession, sanitizer func(string) string) error {
 	if sanitizer != nil && len(sess.Messages) > 0 {
 		cleanMsgs := make([]ChatMessage, len(sess.Messages))
 		copy(cleanMsgs, sess.Messages)
@@ -318,6 +313,46 @@ func (s *SessionStore) Save(sess ChatSession) error {
 		return fmt.Errorf("marshal session: %w", err)
 	}
 	return AtomicWriteFile(path, data, 0o600)
+}
+
+// Save atomically persists sess to disk.
+func (s *SessionStore) Save(sess ChatSession) error {
+	path, err := s.sessionFilePath(sess.WorkspaceHash, sess.SessionID)
+	if err != nil {
+		return err
+	}
+
+	s.mu.Lock()
+	sanitizer := s.textSanitizer
+	defer s.mu.Unlock()
+
+	return saveSessionUnlocked(path, sess, sanitizer)
+}
+
+// Update atomically loads an existing session under SessionStore's lock, applies mutate,
+// and writes the updated session back without recreating a deleted file (FIN-F001).
+func (s *SessionStore) Update(workspaceHash, sessionID string, mutate func(*ChatSession) error) (ChatSession, error) {
+	path, err := s.sessionFilePath(workspaceHash, sessionID)
+	if err != nil {
+		return ChatSession{}, err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	sess, err := loadSessionUnlocked(path)
+	if err != nil {
+		return ChatSession{}, err
+	}
+	if mutate != nil {
+		if err := mutate(&sess); err != nil {
+			return ChatSession{}, err
+		}
+	}
+	if err := saveSessionUnlocked(path, sess, s.textSanitizer); err != nil {
+		return ChatSession{}, err
+	}
+	return sess, nil
 }
 
 // Delete removes the session JSON file from disk if present.

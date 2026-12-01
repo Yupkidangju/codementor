@@ -20,6 +20,7 @@ import (
 const (
 	MaxReadLines          = 300
 	MaxReadBytes          = 64 * 1024
+	MaxTotalLineScanBytes = 4 * 1024 * 1024
 	MaxSearchMatches      = 50
 	MaxSearchFileBytes    = 1024 * 1024
 	MaxSearchRegexRunes   = 200
@@ -35,13 +36,14 @@ var (
 
 // ReadFileResult represents a bounded slice of lines read from a workspace text file.
 type ReadFileResult struct {
-	RelPath    string `json:"relPath"`
-	StartLine  int    `json:"startLine"`
-	EndLine    int    `json:"endLine"`
-	TotalLines int    `json:"totalLines"`
-	Truncated  bool   `json:"truncated"`
-	BytesRead  int    `json:"bytesRead"`
-	Content    string `json:"content"`
+	RelPath         string `json:"relPath"`
+	StartLine       int    `json:"startLine"`
+	EndLine         int    `json:"endLine"`
+	TotalLines      int    `json:"totalLines"`
+	TotalLinesKnown bool   `json:"totalLinesKnown"`
+	Truncated       bool   `json:"truncated"`
+	BytesRead       int    `json:"bytesRead"`
+	Content         string `json:"content"`
 }
 
 // TextMatch represents a single line hit from SearchText / SearchTextWithOptions.
@@ -63,13 +65,15 @@ type SearchTextOptions struct {
 }
 
 // readLinePrefix reads one logical line from r, storing up to maxKeep bytes (excluding trailing CR/LF)
-// without failing on arbitrarily long single lines, while counting the full line byte length.
-func readLinePrefix(r *bufio.Reader, maxKeep int) (prefix []byte, fullLen int, eof bool, err error) {
+// without failing on arbitrarily long single lines, while counting the full line byte length and trailing LF.
+func readLinePrefix(r *bufio.Reader, maxKeep int) (prefix []byte, fullLen int, rawBytes int, endedWithLF bool, eof bool, err error) {
 	var buf []byte
 	for {
 		frag, rerr := r.ReadSlice('\n')
 		if len(frag) > 0 {
 			fullLen += len(frag)
+			rawBytes += len(frag)
+			endedWithLF = frag[len(frag)-1] == '\n'
 			if len(buf) < maxKeep+2 {
 				need := (maxKeep + 2) - len(buf)
 				if len(frag) > need {
@@ -83,10 +87,10 @@ func readLinePrefix(r *bufio.Reader, maxKeep int) (prefix []byte, fullLen int, e
 			continue
 		}
 		if rerr != nil && !errors.Is(rerr, io.EOF) {
-			return nil, fullLen, false, rerr
+			return nil, fullLen, rawBytes, endedWithLF, false, rerr
 		}
 		if errors.Is(rerr, io.EOF) && fullLen == 0 {
-			return nil, 0, true, nil
+			return nil, 0, 0, false, true, nil
 		}
 		break
 	}
@@ -100,7 +104,53 @@ func readLinePrefix(r *bufio.Reader, maxKeep int) (prefix []byte, fullLen int, e
 			fullLen--
 		}
 	}
-	return buf, fullLen, false, nil
+	return buf, fullLen, rawBytes, endedWithLF, false, nil
+}
+
+func countRemainingLines(r *bufio.Reader, lineNo int, lastLineHadLF bool, remainingBudget int64) (int, bool, error) {
+	total := lineNo
+	if !lastLineHadLF {
+		return total, true, nil
+	}
+	if remainingBudget <= 0 {
+		return total, false, nil
+	}
+	buf := make([]byte, 32*1024)
+	pendingUnterminated := false
+	for remainingBudget > 0 {
+		toRead := len(buf)
+		if int64(toRead) > remainingBudget {
+			toRead = int(remainingBudget)
+		}
+		n, rerr := r.Read(buf[:toRead])
+		if n > 0 {
+			chunk := buf[:n]
+			remainingBudget -= int64(n)
+			total += bytes.Count(chunk, []byte{'\n'})
+			pendingUnterminated = chunk[n-1] != '\n'
+		}
+		if errors.Is(rerr, io.EOF) {
+			if pendingUnterminated {
+				total++
+			}
+			return total, true, nil
+		}
+		if rerr != nil {
+			return total, false, rerr
+		}
+	}
+	var probe [1]byte
+	n, rerr := r.Read(probe[:])
+	if n == 0 && errors.Is(rerr, io.EOF) {
+		if pendingUnterminated {
+			total++
+		}
+		return total, true, nil
+	}
+	if pendingUnterminated {
+		total++
+	}
+	return total, false, nil
 }
 
 func clipSnippetUTF8(raw string, maxBytes int) string {
@@ -153,22 +203,31 @@ func (w *Workspace) ReadFileLines(relPath string, startLine, endLine int) (ReadF
 	actualEnd := 0
 	truncated := false
 	stopAppending := false
+	totalKnown := true
+	var bytesScanned int64
 
 	for {
-		lineBytes, fullLineLen, eof, rerr := readLinePrefix(reader, MaxReadBytes)
+		lineBytes, fullLineLen, rawBytes, endedWithLF, eof, rerr := readLinePrefix(reader, MaxReadBytes)
 		if rerr != nil {
 			return ReadFileResult{}, fmt.Errorf("scan %s: %w", norm, rerr)
 		}
 		if eof {
 			break
 		}
+		bytesScanned += int64(rawBytes)
 		lineNo++
 		if lineNo < startLine {
 			continue
 		}
 		if stopAppending || lineNo > endLine {
 			truncated = true
-			continue
+			total, known, cerr := countRemainingLines(reader, lineNo, endedWithLF, int64(MaxTotalLineScanBytes)-bytesScanned)
+			if cerr != nil {
+				return ReadFileResult{}, fmt.Errorf("scan remaining %s: %w", norm, cerr)
+			}
+			lineNo = total
+			totalKnown = known
+			break
 		}
 
 		addLen := fullLineLen + 1
@@ -189,9 +248,21 @@ func (w *Workspace) ReadFileLines(relPath string, startLine, endLine int) (ReadF
 				out.WriteString(singleLineNotice)
 				truncated = true
 				stopAppending = true
-				continue
+				total, known, cerr := countRemainingLines(reader, lineNo, endedWithLF, int64(MaxTotalLineScanBytes)-bytesScanned)
+				if cerr != nil {
+					return ReadFileResult{}, fmt.Errorf("scan remaining %s: %w", norm, cerr)
+				}
+				lineNo = total
+				totalKnown = known
+				break
 			}
 			truncated = true
+			total, known, cerr := countRemainingLines(reader, lineNo, endedWithLF, int64(MaxTotalLineScanBytes)-bytesScanned)
+			if cerr != nil {
+				return ReadFileResult{}, fmt.Errorf("scan remaining %s: %w", norm, cerr)
+			}
+			lineNo = total
+			totalKnown = known
 			break
 		}
 		if actualStart == 0 {
@@ -203,13 +274,14 @@ func (w *Workspace) ReadFileLines(relPath string, startLine, endLine int) (ReadF
 	}
 
 	return ReadFileResult{
-		RelPath:    norm,
-		StartLine:  actualStart,
-		EndLine:    actualEnd,
-		TotalLines: lineNo,
-		Truncated:  truncated,
-		BytesRead:  out.Len(),
-		Content:    out.String(),
+		RelPath:         norm,
+		StartLine:       actualStart,
+		EndLine:         actualEnd,
+		TotalLines:      lineNo,
+		TotalLinesKnown: totalKnown,
+		Truncated:       truncated,
+		BytesRead:       out.Len(),
+		Content:         out.String(),
 	}, nil
 }
 
@@ -359,7 +431,7 @@ func (w *Workspace) searchOneFileWithOptions(
 	reachedCap := false
 
 	for {
-		lineBytes, _, eof, rerr := readLinePrefix(reader, MaxSearchFileBytes)
+		lineBytes, _, _, _, eof, rerr := readLinePrefix(reader, MaxSearchFileBytes)
 		if rerr != nil {
 			return out, rerr
 		}

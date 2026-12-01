@@ -13,6 +13,7 @@ import (
 	"codementor/internal/advisor"
 	"codementor/internal/llm"
 	"codementor/internal/llm/multimodal"
+	"codementor/internal/llm/providers"
 	"codementor/internal/secret"
 	"codementor/internal/session"
 	"codementor/internal/skills"
@@ -247,16 +248,11 @@ func (s *ChatService) RenameSession(workspaceHash, sessionID, title string) (ses
 	if clean == "" {
 		return session.ChatSession{}, errors.New("세션 제목은 비워둘 수 없습니다")
 	}
-	sess, err := s.rt.SessionStore.Load(wh, sessionID)
-	if err != nil {
-		return session.ChatSession{}, err
-	}
-	sess.Title = clean
-	sess.UpdatedAt = time.Now().Format(time.RFC3339)
-	if err := s.rt.SessionStore.Save(sess); err != nil {
-		return session.ChatSession{}, err
-	}
-	return sess, nil
+	return s.rt.SessionStore.Update(wh, sessionID, func(sess *session.ChatSession) error {
+		sess.Title = clean
+		sess.UpdatedAt = time.Now().Format(time.RFC3339)
+		return nil
+	})
 }
 
 // DeleteSession deletes the local session. Failing closed when preferences or existing session
@@ -284,41 +280,25 @@ func (s *ChatService) DeleteSession(workspaceHash, sessionID string) error {
 	if cfg.Media.AutoDeleteRemoteOnSessionClose && len(sess.RemoteFiles) > 0 {
 		baseURL := cfg.Endpoints[session.ProviderGemini]
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		failedCount := 0
-		var firstErr error
-		changed := false
-		for i := range sess.RemoteFiles {
-			rf := &sess.RemoteFiles[i]
-			if rf.RemoteName == "" {
-				continue
-			}
-			if rf.State != session.RemoteStateActive &&
-				rf.State != session.RemoteStateProcessing &&
-				rf.State != session.RemoteStateFailed {
-				continue
-			}
-			changed = true
-			if derr := s.rt.FilesClient.DeleteFile(ctx, baseURL, s.rt.Vault, rf.RemoteName); derr != nil {
-				rf.State = session.RemoteStateFailed
-				rf.DeleteError = secret.Sanitize(derr.Error())
-				if firstErr == nil {
-					firstErr = derr
-				}
-				failedCount++
-			} else {
-				rf.State = session.RemoteStateDeleted
-				rf.DeleteError = ""
-			}
-		}
+		deletedNames, failedErrors := s.deleteRemoteFilesBatch(ctx, baseURL, sess.RemoteFiles)
 		cancel()
-		if failedCount > 0 {
-			sess.UpdatedAt = time.Now().Format(time.RFC3339)
-			_ = s.rt.SessionStore.Save(sess)
-			return fmt.Errorf("원격 Gemini 파일 %d건 삭제 실패로 세션을 보존했습니다 (원격정리로 재시도 가능): %w", failedCount, firstErr)
+		failedCount := len(failedErrors)
+		var firstErr error
+		for _, ferr := range failedErrors {
+			firstErr = ferr
+			break
 		}
-		if changed {
-			sess.UpdatedAt = time.Now().Format(time.RFC3339)
-			if saveErr := s.rt.SessionStore.Save(sess); saveErr != nil {
+		if len(deletedNames) > 0 || failedCount > 0 {
+			_, saveErr := s.rt.SessionStore.Update(wh, sessionID, func(cur *session.ChatSession) error {
+				if applyRemoteDeleteOutcomes(cur, deletedNames, failedErrors) {
+					cur.UpdatedAt = time.Now().Format(time.RFC3339)
+				}
+				return nil
+			})
+			if failedCount > 0 {
+				return fmt.Errorf("원격 Gemini 파일 %d건 삭제 실패로 세션을 보존했습니다 (원격정리로 재시도 가능): %w", failedCount, firstErr)
+			}
+			if saveErr != nil && !errors.Is(saveErr, os.ErrNotExist) {
 				return fmt.Errorf("원격 정리 상태 저장 실패로 세션을 보존했습니다: %w", saveErr)
 			}
 		}
@@ -333,7 +313,8 @@ func (s *ChatService) CleanupRemoteFiles(sessionID string) (int, error) {
 	if ws == nil {
 		return 0, errors.New("열린 작업 폴더가 없습니다")
 	}
-	sess, err := s.rt.SessionStore.Load(ws.WorkspaceHash(), sessionID)
+	wh := ws.WorkspaceHash()
+	sess, err := s.rt.SessionStore.Load(wh, sessionID)
 	if err != nil {
 		return 0, err
 	}
@@ -345,35 +326,24 @@ func (s *ChatService) CleanupRemoteFiles(sessionID string) (int, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	deleted := 0
-	failed := 0
+	deletedNames, failedErrors := s.deleteRemoteFilesBatch(ctx, baseURL, sess.RemoteFiles)
+	deleted := len(deletedNames)
+	failed := len(failedErrors)
 	var firstErr error
-	for i := range sess.RemoteFiles {
-		rf := &sess.RemoteFiles[i]
-		if rf.RemoteName == "" {
-			continue
-		}
-		if rf.State != session.RemoteStateActive &&
-			rf.State != session.RemoteStateProcessing &&
-			rf.State != session.RemoteStateFailed {
-			continue
-		}
-		if derr := s.rt.FilesClient.DeleteFile(ctx, baseURL, s.rt.Vault, rf.RemoteName); derr == nil {
-			rf.State = session.RemoteStateDeleted
-			rf.DeleteError = ""
-			deleted++
-		} else {
-			rf.State = session.RemoteStateFailed
-			rf.DeleteError = secret.Sanitize(derr.Error())
-			if firstErr == nil {
-				firstErr = derr
-			}
-			failed++
-		}
+	for _, ferr := range failedErrors {
+		firstErr = ferr
+		break
 	}
-	sess.UpdatedAt = time.Now().Format(time.RFC3339)
-	if err := s.rt.SessionStore.Save(sess); err != nil {
-		return deleted, err
+
+	if deleted > 0 || failed > 0 {
+		if _, updErr := s.rt.SessionStore.Update(wh, sessionID, func(cur *session.ChatSession) error {
+			if applyRemoteDeleteOutcomes(cur, deletedNames, failedErrors) {
+				cur.UpdatedAt = time.Now().Format(time.RFC3339)
+			}
+			return nil
+		}); updErr != nil {
+			return deleted, updErr
+		}
 	}
 	if failed > 0 {
 		return deleted, fmt.Errorf("원격 파일 %d건 삭제 실패 (재시도 가능): %w", failed, firstErr)
@@ -454,6 +424,12 @@ func (s *ChatService) SendMessage(req SendMessageRequest) (SendMessageAck, error
 	if err != nil {
 		return SendMessageAck{}, err
 	}
+	if provID == session.ProviderAnthropic {
+		effCaps := multimodal.ResolveCapabilities(spec)
+		if _, _, thinkErr := providers.ResolveAnthropicThinkingBudget(effCaps.OutputTokenLimit, reasoning, spec.ReasoningParamMode); thinkErr != nil {
+			return SendMessageAck{}, thinkErr
+		}
+	}
 
 	reqProfID := strings.TrimSpace(req.PromptProfileID)
 	if reqProfID == "" {
@@ -505,19 +481,15 @@ func (s *ChatService) SendMessage(req SendMessageRequest) (SendMessageAck, error
 		}
 	}
 
-	if (len(sess.Messages) == 0 || sess.Title == "새 대화") && strings.TrimSpace(effectivePrompt) != "" {
+	pendingTitle := ""
+	if strings.TrimSpace(effectivePrompt) != "" {
 		title := strings.TrimSpace(effectivePrompt)
 		if len([]rune(title)) > 36 {
 			title = string([]rune(title)[:36]) + "…"
 		}
-		sess.Title = title
+		pendingTitle = title
 	}
-	sess.Mode = mode
-	sess.ProviderID = provID
-	sess.ModelID = spec.ID
-	sess.ReasoningLevel = reasoning
-	sess.PromptProfileID = promptProfile.ID
-	sess.Messages = append(sess.Messages, session.ChatMessage{
+	userMsg := session.ChatMessage{
 		MessageID:         userMsgID,
 		Role:              "user",
 		Mode:              mode,
@@ -527,8 +499,7 @@ func (s *ChatService) SendMessage(req SendMessageRequest) (SendMessageAck, error
 		PromptProfileName: promptProfile.Name,
 		Content:           effectivePrompt,
 		CreatedAt:         now,
-	})
-	sess.UpdatedAt = now
+	}
 
 	go func() {
 		defer s.clearRun(sessID)
@@ -601,17 +572,31 @@ func (s *ChatService) SendMessage(req SendMessageRequest) (SendMessageAck, error
 			return
 		}
 
-		if err := s.rt.SessionStore.Save(sess); err != nil {
+		updatedSess, saveUserErr := s.rt.SessionStore.Update(ws.WorkspaceHash(), sessID, func(cur *session.ChatSession) error {
+			if (len(cur.Messages) == 0 || cur.Title == "새 대화") && pendingTitle != "" {
+				cur.Title = pendingTitle
+			}
+			cur.Mode = mode
+			cur.ProviderID = provID
+			cur.ModelID = spec.ID
+			cur.ReasoningLevel = reasoning
+			cur.PromptProfileID = promptProfile.ID
+			cur.Messages = append(cur.Messages, userMsg)
+			cur.UpdatedAt = time.Now().Format(time.RFC3339)
+			return nil
+		})
+		if saveUserErr != nil {
 			s.rt.emit(EventChatError, ChatErrorEvent{
 				SessionID: sessID,
 				RunID:     runID,
 				Code:      "ERR_SESSION_SAVE_FAILED",
-				Message:   secret.Sanitize(fmt.Sprintf("세션 저장 실패: %v", err)),
+				Message:   secret.Sanitize(fmt.Sprintf("세션 저장 실패: %v", saveUserErr)),
 				Retryable: false,
 			})
 			s.rt.emit(EventChatState, ChatStateEvent{SessionID: sessID, RunID: runID, State: session.RunStateError})
 			return
 		}
+		sess = updatedSess
 
 		var collectedReads []session.ToolReadRecord
 		var collectedSearchReads []session.SearchReadRecord
@@ -788,7 +773,7 @@ func (s *ChatService) SendMessage(req SendMessageRequest) (SendMessageAck, error
 					if saveErr := s.appendAssistantAndSave(
 						ws.WorkspaceHash(), sessID, assistantMsgID, mode, spec.ID, reasoning,
 						promptProfile.ID, promptProfile.Name,
-						"cancelled", "", partialBody, turnRes.ThoughtText,
+						"cancelled", "cancelled", "", partialBody, turnRes.ThoughtText,
 						collectedReads, collectedSearchReads, collectedSkillReads, toSkillDraftRecords(collectedSkillDrafts), collectedBrowserReads, collectedHandoffs, turnRes,
 					); saveErr != nil {
 						s.rt.emit(EventChatError, ChatErrorEvent{
@@ -817,6 +802,7 @@ func (s *ChatService) SendMessage(req SendMessageRequest) (SendMessageAck, error
 					SessionID:       sessID,
 					RunID:           runID,
 					MessageID:       assistantMsgID,
+					Status:          "cancelled",
 					FinishReason:    "cancelled",
 					Usage:           turnRes.Usage,
 					HandoffEligible: hasPartial && strings.TrimSpace(turnRes.AssistantText) != "",
@@ -836,7 +822,7 @@ func (s *ChatService) SendMessage(req SendMessageRequest) (SendMessageAck, error
 				if saveErr := s.appendAssistantAndSave(
 					ws.WorkspaceHash(), sessID, assistantMsgID, mode, spec.ID, reasoning,
 					promptProfile.ID, promptProfile.Name,
-					"error", sanErr, partialBody, turnRes.ThoughtText,
+					"error", strings.TrimSpace(turnRes.FinishReason), sanErr, partialBody, turnRes.ThoughtText,
 					collectedReads, collectedSearchReads, collectedSkillReads, toSkillDraftRecords(collectedSkillDrafts), collectedBrowserReads, collectedHandoffs, turnRes,
 				); saveErr != nil {
 					saveFailed = true
@@ -871,10 +857,11 @@ func (s *ChatService) SendMessage(req SendMessageRequest) (SendMessageAck, error
 			s.persistLearnedReasoningMode(provID, spec.ID, turnRes.LearnedReasoningParamMode)
 		}
 
+		status, finishReason, handoffEligible := classifyFinishOutcome(turnRes.FinishReason)
 		if saveErr := s.appendAssistantAndSave(
 			ws.WorkspaceHash(), sessID, assistantMsgID, mode, spec.ID, reasoning,
 			promptProfile.ID, promptProfile.Name,
-			"complete", "", turnRes.AssistantText, turnRes.ThoughtText,
+			status, finishReason, "", turnRes.AssistantText, turnRes.ThoughtText,
 			turnRes.ToolReads, turnRes.SearchReads, turnRes.SkillReads, toSkillDraftRecords(turnRes.SkillDrafts), turnRes.BrowserReads, turnRes.HandoffActions, turnRes,
 		); saveErr != nil {
 			s.rt.emit(EventChatError, ChatErrorEvent{
@@ -888,17 +875,14 @@ func (s *ChatService) SendMessage(req SendMessageRequest) (SendMessageAck, error
 			return
 		}
 
-		finish := turnRes.FinishReason
-		if finish == "" {
-			finish = "stop"
-		}
 		s.rt.emit(EventChatDone, ChatDoneEvent{
 			SessionID:       sessID,
 			RunID:           runID,
 			MessageID:       assistantMsgID,
-			FinishReason:    finish,
+			Status:          status,
+			FinishReason:    finishReason,
 			Usage:           turnRes.Usage,
-			HandoffEligible: strings.TrimSpace(turnRes.AssistantText) != "",
+			HandoffEligible: handoffEligible && strings.TrimSpace(turnRes.AssistantText) != "",
 		})
 		s.rt.emit(EventChatState, ChatStateEvent{SessionID: sessID, RunID: runID, State: session.RunStateIdle})
 	}()
@@ -976,44 +960,42 @@ func (s *ChatService) persistRemoteRefs(wsHash, sessID string, refs []session.Re
 	if len(refs) == 0 {
 		return nil
 	}
-	sess, err := s.rt.SessionStore.Load(wsHash, sessID)
-	if err != nil {
-		return err
-	}
-	sess.RemoteFiles = mergeUniqueRemoteRefs(sess.RemoteFiles, refs)
-	sess.UpdatedAt = time.Now().Format(time.RFC3339)
-	return s.rt.SessionStore.Save(sess)
+	_, err := s.rt.SessionStore.Update(wsHash, sessID, func(sess *session.ChatSession) error {
+		sess.RemoteFiles = mergeUniqueRemoteRefs(sess.RemoteFiles, refs)
+		sess.UpdatedAt = time.Now().Format(time.RFC3339)
+		return nil
+	})
+	return err
 }
 
 func (s *ChatService) persistTurnMetadata(wsHash, sessID string, res advisor.TurnResult) error {
 	if res.PinnedProjectMap == "" && !res.PinnedWorkspaceRulesCaptured && res.PinnedWorkspaceRules == "" && len(res.Attachments) == 0 && len(res.NewRemoteRefs) == 0 {
 		return nil
 	}
-	sess, err := s.rt.SessionStore.Load(wsHash, sessID)
-	if err != nil {
-		return err
-	}
-	if sess.PinnedProjectMap == "" && res.PinnedProjectMap != "" {
-		sess.PinnedProjectMap = res.PinnedProjectMap
-		sess.PinnedProjectMapToks = res.PinnedProjectMapToks
-	}
-	if !sess.PinnedWorkspaceRulesCaptured && res.PinnedWorkspaceRulesCaptured {
-		sess.PinnedWorkspaceRulesCaptured = true
-		sess.PinnedWorkspaceRules = res.PinnedWorkspaceRules
-		sess.PinnedWorkspaceRulesToks = res.PinnedWorkspaceRulesToks
-		sess.PinnedWorkspaceRuleFiles = append([]string(nil), res.PinnedWorkspaceRuleFiles...)
-	}
-	if len(res.Attachments) > 0 && len(sess.Messages) > 0 {
-		for i := len(sess.Messages) - 1; i >= 0; i-- {
-			if sess.Messages[i].Role == "user" {
-				sess.Messages[i].Attachments = res.Attachments
-				break
+	_, err := s.rt.SessionStore.Update(wsHash, sessID, func(sess *session.ChatSession) error {
+		if sess.PinnedProjectMap == "" && res.PinnedProjectMap != "" {
+			sess.PinnedProjectMap = res.PinnedProjectMap
+			sess.PinnedProjectMapToks = res.PinnedProjectMapToks
+		}
+		if !sess.PinnedWorkspaceRulesCaptured && res.PinnedWorkspaceRulesCaptured {
+			sess.PinnedWorkspaceRulesCaptured = true
+			sess.PinnedWorkspaceRules = res.PinnedWorkspaceRules
+			sess.PinnedWorkspaceRulesToks = res.PinnedWorkspaceRulesToks
+			sess.PinnedWorkspaceRuleFiles = append([]string(nil), res.PinnedWorkspaceRuleFiles...)
+		}
+		if len(res.Attachments) > 0 && len(sess.Messages) > 0 {
+			for i := len(sess.Messages) - 1; i >= 0; i-- {
+				if sess.Messages[i].Role == "user" {
+					sess.Messages[i].Attachments = res.Attachments
+					break
+				}
 			}
 		}
-	}
-	sess.RemoteFiles = mergeUniqueRemoteRefs(sess.RemoteFiles, res.NewRemoteRefs)
-	sess.UpdatedAt = time.Now().Format(time.RFC3339)
-	return s.rt.SessionStore.Save(sess)
+		sess.RemoteFiles = mergeUniqueRemoteRefs(sess.RemoteFiles, res.NewRemoteRefs)
+		sess.UpdatedAt = time.Now().Format(time.RFC3339)
+		return nil
+	})
+	return err
 }
 
 func (s *ChatService) appendAssistantAndSave(
@@ -1026,6 +1008,7 @@ func (s *ChatService) appendAssistantAndSave(
 	promptProfileID string,
 	promptProfileName string,
 	status string,
+	finishReason string,
 	errMsg string,
 	text string,
 	thoughtText string,
@@ -1037,42 +1020,6 @@ func (s *ChatService) appendAssistantAndSave(
 	handoffs []session.HandoffActionRecord,
 	res advisor.TurnResult,
 ) error {
-	sess, err := s.rt.SessionStore.Load(wsHash, sessID)
-	if err != nil {
-		return err
-	}
-	if sess.PinnedProjectMap == "" && res.PinnedProjectMap != "" {
-		sess.PinnedProjectMap = res.PinnedProjectMap
-		sess.PinnedProjectMapToks = res.PinnedProjectMapToks
-	}
-	if !sess.PinnedWorkspaceRulesCaptured && res.PinnedWorkspaceRulesCaptured {
-		sess.PinnedWorkspaceRulesCaptured = true
-		sess.PinnedWorkspaceRules = res.PinnedWorkspaceRules
-		sess.PinnedWorkspaceRulesToks = res.PinnedWorkspaceRulesToks
-		sess.PinnedWorkspaceRuleFiles = append([]string(nil), res.PinnedWorkspaceRuleFiles...)
-	}
-	if len(res.Attachments) > 0 && len(sess.Messages) > 0 {
-		for i := len(sess.Messages) - 1; i >= 0; i-- {
-			if sess.Messages[i].Role == "user" {
-				sess.Messages[i].Attachments = res.Attachments
-				break
-			}
-		}
-	}
-	sess.RemoteFiles = mergeUniqueRemoteRefs(sess.RemoteFiles, res.NewRemoteRefs)
-
-	now := time.Now().Format(time.RFC3339)
-	usage := res.Usage
-	sess.SessionUsage.InputTokens += usage.InputTokens
-	sess.SessionUsage.OutputTokens += usage.OutputTokens
-	sess.SessionUsage.ThoughtTokens += usage.ThoughtTokens
-	sess.SessionUsage.CachedReadTokens += usage.CachedReadTokens
-	sess.SessionUsage.CacheWriteTokens += usage.CacheWriteTokens
-	sess.SessionUsage.TotalTokens += usage.TotalTokens
-	if usage.ContextTokens > 0 {
-		sess.SessionUsage.ContextTokens = usage.ContextTokens
-	}
-
 	var cleanBrowserReads []session.BrowserReadRecord
 	if len(browserReads) > 0 {
 		cleanBrowserReads = make([]session.BrowserReadRecord, len(browserReads))
@@ -1082,29 +1029,65 @@ func (s *ChatService) appendAssistantAndSave(
 		}
 	}
 
-	sess.Messages = append(sess.Messages, session.ChatMessage{
-		MessageID:         msgID,
-		Role:              "assistant",
-		Mode:              mode,
-		ModelID:           modelID,
-		ReasoningLevel:    reasoning,
-		PromptProfileID:   promptProfileID,
-		PromptProfileName: promptProfileName,
-		Status:            status,
-		ErrorMessage:      errMsg,
-		Content:           text,
-		ThoughtContent:    thoughtText,
-		ToolReads:         reads,
-		SearchReads:       searchReads,
-		SkillReads:        skillReads,
-		SkillDrafts:       skillDrafts,
-		BrowserReads:      cleanBrowserReads,
-		HandoffActions:    handoffs,
-		Usage:             &usage,
-		CreatedAt:         now,
+	_, err := s.rt.SessionStore.Update(wsHash, sessID, func(sess *session.ChatSession) error {
+		if sess.PinnedProjectMap == "" && res.PinnedProjectMap != "" {
+			sess.PinnedProjectMap = res.PinnedProjectMap
+			sess.PinnedProjectMapToks = res.PinnedProjectMapToks
+		}
+		if !sess.PinnedWorkspaceRulesCaptured && res.PinnedWorkspaceRulesCaptured {
+			sess.PinnedWorkspaceRulesCaptured = true
+			sess.PinnedWorkspaceRules = res.PinnedWorkspaceRules
+			sess.PinnedWorkspaceRulesToks = res.PinnedWorkspaceRulesToks
+			sess.PinnedWorkspaceRuleFiles = append([]string(nil), res.PinnedWorkspaceRuleFiles...)
+		}
+		if len(res.Attachments) > 0 && len(sess.Messages) > 0 {
+			for i := len(sess.Messages) - 1; i >= 0; i-- {
+				if sess.Messages[i].Role == "user" {
+					sess.Messages[i].Attachments = res.Attachments
+					break
+				}
+			}
+		}
+		sess.RemoteFiles = mergeUniqueRemoteRefs(sess.RemoteFiles, res.NewRemoteRefs)
+
+		now := time.Now().Format(time.RFC3339)
+		usage := res.Usage
+		sess.SessionUsage.InputTokens += usage.InputTokens
+		sess.SessionUsage.OutputTokens += usage.OutputTokens
+		sess.SessionUsage.ThoughtTokens += usage.ThoughtTokens
+		sess.SessionUsage.CachedReadTokens += usage.CachedReadTokens
+		sess.SessionUsage.CacheWriteTokens += usage.CacheWriteTokens
+		sess.SessionUsage.TotalTokens += usage.TotalTokens
+		if usage.ContextTokens > 0 {
+			sess.SessionUsage.ContextTokens = usage.ContextTokens
+		}
+
+		sess.Messages = append(sess.Messages, session.ChatMessage{
+			MessageID:         msgID,
+			Role:              "assistant",
+			Mode:              mode,
+			ModelID:           modelID,
+			ReasoningLevel:    reasoning,
+			PromptProfileID:   promptProfileID,
+			PromptProfileName: promptProfileName,
+			Status:            status,
+			FinishReason:      finishReason,
+			ErrorMessage:      errMsg,
+			Content:           text,
+			ThoughtContent:    thoughtText,
+			ToolReads:         reads,
+			SearchReads:       searchReads,
+			SkillReads:        skillReads,
+			SkillDrafts:       skillDrafts,
+			BrowserReads:      cleanBrowserReads,
+			HandoffActions:    handoffs,
+			Usage:             &usage,
+			CreatedAt:         now,
+		})
+		sess.UpdatedAt = now
+		return nil
 	})
-	sess.UpdatedAt = now
-	return s.rt.SessionStore.Save(sess)
+	return err
 }
 
 func formatExplicitSkillsPrompt(names []string) string {
@@ -1175,4 +1158,77 @@ func newShortID(prefix string) string {
 	buf := make([]byte, 5)
 	_, _ = rand.Read(buf)
 	return fmt.Sprintf("%s_%s", prefix, hex.EncodeToString(buf))
+}
+
+func (s *ChatService) deleteRemoteFilesBatch(ctx context.Context, baseURL string, refs []session.RemoteFileRef) (map[string]bool, map[string]error) {
+	deleted := map[string]bool{}
+	failed := map[string]error{}
+	seen := map[string]struct{}{}
+	for _, rf := range refs {
+		if rf.RemoteName == "" {
+			continue
+		}
+		if rf.State != session.RemoteStateActive &&
+			rf.State != session.RemoteStateProcessing &&
+			rf.State != session.RemoteStateFailed {
+			continue
+		}
+		if _, dup := seen[rf.RemoteName]; dup {
+			continue
+		}
+		seen[rf.RemoteName] = struct{}{}
+		if err := s.rt.FilesClient.DeleteFile(ctx, baseURL, s.rt.Vault, rf.RemoteName); err != nil {
+			failed[rf.RemoteName] = err
+		} else {
+			deleted[rf.RemoteName] = true
+		}
+	}
+	return deleted, failed
+}
+
+func applyRemoteDeleteOutcomes(sess *session.ChatSession, deleted map[string]bool, failed map[string]error) bool {
+	if sess == nil || (len(deleted) == 0 && len(failed) == 0) {
+		return false
+	}
+	changed := false
+	for i := range sess.RemoteFiles {
+		rf := &sess.RemoteFiles[i]
+		if rf.RemoteName == "" {
+			continue
+		}
+		if deleted[rf.RemoteName] {
+			rf.State = session.RemoteStateDeleted
+			rf.DeleteError = ""
+			changed = true
+		} else if ferr, ok := failed[rf.RemoteName]; ok {
+			rf.State = session.RemoteStateFailed
+			rf.DeleteError = secret.Sanitize(ferr.Error())
+			changed = true
+		}
+	}
+	return changed
+}
+
+func classifyFinishOutcome(rawFinish string) (status string, finishReason string, handoffEligible bool) {
+	clean := strings.TrimSpace(rawFinish)
+	norm := strings.ToLower(clean)
+	switch norm {
+	case "max_tokens", "length", "max_output_tokens":
+		return "truncated", clean, false
+	case "safety", "recitation", "blocklist", "prohibited_content", "spii", "content_filter", "refusal", "image_safety", "image_prohibited_content", "malformed_function_call":
+		return "blocked", clean, false
+	case "", "stop", "end_turn", "stop_sequence", "tool_use", "tool_calls":
+		if clean == "" {
+			clean = "stop"
+		}
+		return "complete", clean, true
+	default:
+		if strings.Contains(norm, "max_token") || strings.Contains(norm, "length") {
+			return "truncated", clean, false
+		}
+		if strings.Contains(norm, "safety") || strings.Contains(norm, "prohibit") || strings.Contains(norm, "recitation") || strings.Contains(norm, "filter") || strings.Contains(norm, "refusal") {
+			return "blocked", clean, false
+		}
+		return "complete", clean, true
+	}
 }

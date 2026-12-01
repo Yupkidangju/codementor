@@ -6,14 +6,14 @@
 
 작업창(IDE·문서 편집기) 옆에 작은 세로 창(`420 × 680 px`, 항상 위 고정 지원)으로 띄워두고, 로컬 프로젝트 폴더와 원격 저장소의 **원본 코드·로컬 데이터를 절대 수정하지 않는(Zero-Edit / Non-Destructive)** 상태에서 Read-Only 도메인 도구로 코드 리뷰·설계 검토·산출물 평가·Hand-off 문서 정리를 받는 **Windows용 Go + Wails v3 단일 실행 파일 AI 조언자 앱**입니다.
 
-> 현재 버전: **v0.8.0** (Windows 10 / 11 `amd64` · `arm64` 타깃)
+> 현재 버전: **v0.8.1** (Windows 10 / 11 `amd64` · `arm64` 타깃)
 
 ---
 
 ## 주요 기능
 
 1. **원본 코드·로컬 데이터 비수정 (Zero-Edit) 및 Read-Only 격리**
-   - Go `os.OpenRoot`, Windows 리파스 포인트/NTFS 정션 차단, `.gitignore` + Hard Denylist(`.env*`, `*.pem`, `*.key`, `.git/`, `node_modules/` 등)로 비밀 파일과 폴더 밖 접근을 막습니다.
+   - Go `os.OpenRoot`, Windows 리파스 포인트/NTFS 정션 차단, `.gitignore`(루트 및 하위 디렉터리 규칙 포함) + Hard Denylist(`.env*`, `*.pem`, `*.key`, `.git/`, `node_modules/` 등)로 비밀 파일과 폴더 밖 접근을 막습니다.
    - 폴더를 열어도 기존 프로젝트 파일이나 로컬 데이터를 절대 수정·삭제하지 않으며, AI 탐색 도구(`list_dir`, `read_file`, `search_text`)는 엄격한 Read-Only 경계 안에서만 동작합니다(승인된 Hand-off 등 산출물만 격리 경로에 생성).
 2. **안전 격리된 Hand-off 문서 생성·관리 (`_codementor_handoff/`)**
    - 대화 중 사용자가 Hand-off 문서 작성을 요청하거나 메시지에서 `Hand-off 초안 ↗` 버튼을 누르면 `<선택폴더>/_codementor_handoff/YYYY-MM-DD_<slug>.md`에 `O_CREATE | O_EXCL`로 새 문서를 생성합니다.

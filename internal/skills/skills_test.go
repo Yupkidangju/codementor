@@ -467,3 +467,58 @@ func TestSaveDraftPreservesExtendedFrontmatterAndRejectsDuplicateKeys(t *testing
 		t.Fatalf("expected invalid duplicate-key skill not written to disk, stat=%v", statErr)
 	}
 }
+
+func TestSaveDraftAtomicOverwritePreservesPriorLiveSkillOnResourceCollision(t *testing.T) {
+	skillsDir := filepath.Join(t.TempDir(), "skills")
+	store := NewStore(skillsDir)
+
+	origDraft := ValidateSkillDraft(SkillDraft{
+		Name:        "atomic-skill",
+		Description: "Original live skill",
+		Body:        "# Live Body v1",
+		Resources: map[string]string{
+			"references/live.md": "keep original resource v1",
+		},
+	})
+	if !origDraft.Valid {
+		t.Fatalf("origDraft invalid: %v", origDraft.ValidationErrors)
+	}
+	if _, err := store.SaveDraft(origDraft, false); err != nil {
+		t.Fatalf("SaveDraft v1: %v", err)
+	}
+
+	// Case-variant intra-draft path collision (NTFS safe) must fail BEFORE mutating the live skill dir.
+	badOverwrite := ValidateSkillDraft(SkillDraft{
+		Name:        "atomic-skill",
+		Description: "Corrupt v2 overwrite",
+		Body:        "# Broken v2",
+		Resources: map[string]string{
+			"references/Notes.md":          "first file",
+			"references/notes.md/Child.md": "colliding sub-entry",
+		},
+	})
+	if !badOverwrite.Valid {
+		t.Fatalf("expected syntactic validity before SaveDraft collision check, got %v", badOverwrite.ValidationErrors)
+	}
+	if _, err := store.SaveDraft(badOverwrite, true); err == nil {
+		t.Fatal("expected SaveDraft(overwrite=true) to fail on case-insensitive resource path conflict")
+	}
+
+	skillBytes, err := os.ReadFile(filepath.Join(skillsDir, "atomic-skill", SkillFileName))
+	if err != nil || !strings.Contains(string(skillBytes), "Live Body v1") {
+		t.Fatalf("FIN-F003: live SKILL.md was overwritten on failed overwrite, err=%v content=%s", err, string(skillBytes))
+	}
+	resBytes, err := os.ReadFile(filepath.Join(skillsDir, "atomic-skill", "references", "live.md"))
+	if err != nil || string(resBytes) != "keep original resource v1" {
+		t.Fatalf("FIN-F003: live resource lost or mixed on failed overwrite, err=%v content=%q", err, string(resBytes))
+	}
+	if _, err := os.Stat(filepath.Join(skillsDir, "atomic-skill", "references", "Notes.md")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("FIN-F003: partial v2 resource leaked into live dir, stat=%v", err)
+	}
+	entries, _ := os.ReadDir(skillsDir)
+	for _, ent := range entries {
+		if strings.HasPrefix(ent.Name(), ".stage-") || strings.HasPrefix(ent.Name(), ".backup-") {
+			t.Fatalf("FIN-F003: leftover staging/backup directory %q", ent.Name())
+		}
+	}
+}

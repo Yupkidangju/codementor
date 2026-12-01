@@ -1,7 +1,6 @@
 package providers
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -123,22 +122,67 @@ func buildAnthropicPayload(req llm.ChatRequest) ([]byte, error) {
 
 		case "assistant":
 			var blocks []map[string]any
-			for _, pt := range msg.Parts {
-				if pt.Kind == llm.PartText && pt.Text != "" {
-					blocks = append(blocks, map[string]any{"type": "text", "text": pt.Text})
+			if len(msg.AssistantBlocks) > 0 {
+				for _, blk := range msg.AssistantBlocks {
+					switch blk.Kind {
+					case llm.AssistantBlockThinking:
+						if blk.Text != "" || blk.Signature != "" {
+							b := map[string]any{
+								"type":     "thinking",
+								"thinking": blk.Text,
+							}
+							if blk.Signature != "" {
+								b["signature"] = blk.Signature
+							}
+							blocks = append(blocks, b)
+						}
+					case llm.AssistantBlockRedactedThinking:
+						if blk.Data != "" {
+							blocks = append(blocks, map[string]any{
+								"type": "redacted_thinking",
+								"data": blk.Data,
+							})
+						}
+					case llm.AssistantBlockText:
+						if blk.Text != "" {
+							blocks = append(blocks, map[string]any{
+								"type": "text",
+								"text": blk.Text,
+							})
+						}
+					case llm.AssistantBlockToolUse:
+						if blk.ToolCall != nil {
+							var inputObj any = map[string]any{}
+							if strings.TrimSpace(blk.ToolCall.ArgsJSON) != "" {
+								_ = json.Unmarshal([]byte(blk.ToolCall.ArgsJSON), &inputObj)
+							}
+							blocks = append(blocks, map[string]any{
+								"type":  "tool_use",
+								"id":    blk.ToolCall.ID,
+								"name":  blk.ToolCall.Name,
+								"input": inputObj,
+							})
+						}
+					}
 				}
-			}
-			for _, tc := range msg.ToolCalls {
-				var inputObj any = map[string]any{}
-				if strings.TrimSpace(tc.ArgsJSON) != "" {
-					_ = json.Unmarshal([]byte(tc.ArgsJSON), &inputObj)
+			} else {
+				for _, pt := range msg.Parts {
+					if pt.Kind == llm.PartText && pt.Text != "" {
+						blocks = append(blocks, map[string]any{"type": "text", "text": pt.Text})
+					}
 				}
-				blocks = append(blocks, map[string]any{
-					"type":  "tool_use",
-					"id":    tc.ID,
-					"name":  tc.Name,
-					"input": inputObj,
-				})
+				for _, tc := range msg.ToolCalls {
+					var inputObj any = map[string]any{}
+					if strings.TrimSpace(tc.ArgsJSON) != "" {
+						_ = json.Unmarshal([]byte(tc.ArgsJSON), &inputObj)
+					}
+					blocks = append(blocks, map[string]any{
+						"type":  "tool_use",
+						"id":    tc.ID,
+						"name":  tc.Name,
+						"input": inputObj,
+					})
+				}
 			}
 			if len(blocks) > 0 {
 				msgs = append(msgs, antMsg{Role: "assistant", Content: blocks})
@@ -200,50 +244,37 @@ func buildAnthropicPayload(req llm.ChatRequest) ([]byte, error) {
 		}
 	}
 
-	// Cache breakpoint on the last block of the prior turn so multi-turn prefix reuses KV cache.
+	// Cache breakpoint on the last cacheable block of the prior turn (never on thinking/redacted_thinking blocks).
 	if len(msgs) >= 2 {
 		prev := msgs[len(msgs)-2]
-		if len(prev.Content) > 0 {
-			prev.Content[len(prev.Content)-1]["cache_control"] = map[string]string{"type": "ephemeral"}
+		for j := len(prev.Content) - 1; j >= 0; j-- {
+			tp, _ := prev.Content[j]["type"].(string)
+			if tp == "thinking" || tp == "redacted_thinking" {
+				continue
+			}
+			prev.Content[j]["cache_control"] = map[string]string{"type": "ephemeral"}
+			break
 		}
 	}
 
-	maxTok := req.MaxOutputTokens
-	if maxTok <= 0 {
-		maxTok = 4096
+	maxTok, budget, err := ResolveAnthropicThinkingBudget(req.MaxOutputTokens, req.ReasoningLevel, req.ReasoningParamMode)
+	if err != nil {
+		return nil, err
 	}
 
 	body := map[string]any{
-		"model":    req.ModelID,
-		"stream":   true,
-		"messages": msgs,
+		"model":      req.ModelID,
+		"stream":     true,
+		"messages":   msgs,
+		"max_tokens": maxTok,
 	}
 
-	if req.ReasoningParamMode != "none" {
-		budget := 0
-		switch req.ReasoningLevel {
-		case session.ReasoningMinimal:
-			budget = 1024
-		case session.ReasoningLow:
-			budget = 2048
-		case session.ReasoningMedium:
-			budget = 6000
-		case session.ReasoningHigh:
-			budget = 12000
-		case session.ReasoningXHigh:
-			budget = 24000
-		}
-		if budget > 0 {
-			if maxTok <= budget {
-				maxTok = budget + 4096
-			}
-			body["thinking"] = map[string]any{
-				"type":          "enabled",
-				"budget_tokens": budget,
-			}
+	if budget > 0 {
+		body["thinking"] = map[string]any{
+			"type":          "enabled",
+			"budget_tokens": budget,
 		}
 	}
-	body["max_tokens"] = maxTok
 
 	if strings.TrimSpace(req.SystemPrompt) != "" {
 		body["system"] = []map[string]any{
@@ -272,57 +303,133 @@ func buildAnthropicPayload(req llm.ChatRequest) ([]byte, error) {
 	return json.Marshal(body)
 }
 
-func parseAnthropicSSE(r io.Reader, cb llm.StreamCallbacks) (llm.ChatResponse, error) {
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 16*1024), 4*1024*1024)
+// ResolveAnthropicThinkingBudget computes a compliant Anthropic (max_tokens, budget_tokens) pair
+// so max_tokens never exceeds the model/user output limit while preserving visible reply headroom (FIN-F008).
+func ResolveAnthropicThinkingBudget(maxOutputTokens int, reasoning session.ReasoningLevel, reasoningParamMode string) (effectiveMaxTokens int, thinkingBudget int, err error) {
+	desired := 0
+	if reasoningParamMode != "none" {
+		switch reasoning {
+		case session.ReasoningMinimal:
+			desired = 1024
+		case session.ReasoningLow:
+			desired = 2048
+		case session.ReasoningMedium:
+			desired = 6000
+		case session.ReasoningHigh:
+			desired = 12000
+		case session.ReasoningXHigh:
+			desired = 24000
+		}
+	}
+	if desired == 0 {
+		if maxOutputTokens <= 0 {
+			return 4096, 0, nil
+		}
+		return maxOutputTokens, 0, nil
+	}
+	if maxOutputTokens <= 0 {
+		effMax := desired + 4096
+		if effMax < 4096 {
+			effMax = 4096
+		}
+		return effMax, desired, nil
+	}
+	if maxOutputTokens < 1280 {
+		return 0, 0, fmt.Errorf("%w: 모델 출력 한도(%d)가 Anthropic Extended Thinking 최소 요구치(1280 = thinking 1024 + 응답 여유 256) 미만입니다", llm.ErrThinkingExceedsOutputLimit, maxOutputTokens)
+	}
+	reserve := 1024
+	if maxOutputTokens < 2048 {
+		reserve = 256
+	}
+	maxAllowed := maxOutputTokens - reserve
+	budget := desired
+	if budget > maxAllowed {
+		budget = maxAllowed
+	}
+	return maxOutputTokens, budget, nil
+}
 
-	type pendingTool struct {
+func parseAnthropicSSE(r io.Reader, cb llm.StreamCallbacks) (llm.ChatResponse, error) {
+	type pendingBlock struct {
+		kind llm.AssistantBlockKind
 		id   string
 		name string
+		data string
+		text strings.Builder
+		sig  strings.Builder
 		args strings.Builder
 	}
-	toolsByIdx := map[int]*pendingTool{}
-	var toolOrder []int
+	blocksByIdx := map[int]*pendingBlock{}
+	var blockOrder []int
 	var textBuf strings.Builder
 	var thoughtBuf strings.Builder
 	var out llm.ChatResponse
 	seenStop := false
-	pendingEvent := ""
+
+	getOrCreateBlock := func(idx int, kind llm.AssistantBlockKind) *pendingBlock {
+		if pb, ok := blocksByIdx[idx]; ok {
+			if pb.kind == "" && kind != "" {
+				pb.kind = kind
+			}
+			return pb
+		}
+		pb := &pendingBlock{kind: kind}
+		blocksByIdx[idx] = pb
+		blockOrder = append(blockOrder, idx)
+		return pb
+	}
 
 	finalizeOut := func() {
 		out.Text = textBuf.String()
 		out.ThoughtText = thoughtBuf.String()
 		out.Usage.TotalTokens = out.Usage.InputTokens + out.Usage.OutputTokens
-		for _, idx := range toolOrder {
-			pt := toolsByIdx[idx]
-			args := strings.TrimSpace(pt.args.String())
-			if args == "" {
-				args = "{}"
+		out.AssistantBlocks = out.AssistantBlocks[:0]
+		out.ToolCalls = out.ToolCalls[:0]
+		for _, idx := range blockOrder {
+			pb := blocksByIdx[idx]
+			switch pb.kind {
+			case llm.AssistantBlockThinking:
+				out.AssistantBlocks = append(out.AssistantBlocks, llm.AssistantBlock{
+					Kind:      llm.AssistantBlockThinking,
+					Text:      pb.text.String(),
+					Signature: pb.sig.String(),
+				})
+			case llm.AssistantBlockRedactedThinking:
+				out.AssistantBlocks = append(out.AssistantBlocks, llm.AssistantBlock{
+					Kind: llm.AssistantBlockRedactedThinking,
+					Data: pb.data,
+				})
+			case llm.AssistantBlockText:
+				if pb.text.Len() > 0 {
+					out.AssistantBlocks = append(out.AssistantBlocks, llm.AssistantBlock{
+						Kind: llm.AssistantBlockText,
+						Text: pb.text.String(),
+					})
+				}
+			case llm.AssistantBlockToolUse:
+				args := strings.TrimSpace(pb.args.String())
+				if args == "" {
+					args = "{}"
+				}
+				tc := llm.ToolCall{
+					ID:       pb.id,
+					Name:     pb.name,
+					ArgsJSON: args,
+				}
+				out.ToolCalls = append(out.ToolCalls, tc)
+				tcCopy := tc
+				out.AssistantBlocks = append(out.AssistantBlocks, llm.AssistantBlock{
+					Kind:     llm.AssistantBlockToolUse,
+					ToolCall: &tcCopy,
+				})
 			}
-			out.ToolCalls = append(out.ToolCalls, llm.ToolCall{
-				ID:       pt.id,
-				Name:     pt.name,
-				ArgsJSON: args,
-			})
 		}
 	}
 
-	for scanner.Scan() {
-		line := strings.TrimRight(scanner.Text(), "\r")
-		if strings.HasPrefix(line, "event:") {
-			pendingEvent = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
-			continue
-		}
-		if line == "" {
-			pendingEvent = ""
-			continue
-		}
-		if !strings.HasPrefix(line, "data:") {
-			continue
-		}
-		raw := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+	err := readSSEEvents(r, func(eventType, raw string) error {
+		raw = strings.TrimSpace(raw)
 		if raw == "" {
-			continue
+			return nil
 		}
 
 		var ev struct {
@@ -336,14 +443,19 @@ func parseAnthropicSSE(r io.Reader, cb llm.StreamCallbacks) (llm.ChatResponse, e
 				} `json:"usage"`
 			} `json:"message"`
 			ContentBlock *struct {
-				Type string `json:"type"`
-				ID   string `json:"id"`
-				Name string `json:"name"`
+				Type      string `json:"type"`
+				ID        string `json:"id"`
+				Name      string `json:"name"`
+				Text      string `json:"text"`
+				Thinking  string `json:"thinking"`
+				Signature string `json:"signature"`
+				Data      string `json:"data"`
 			} `json:"content_block"`
 			Delta *struct {
 				Type        string `json:"type"`
 				Text        string `json:"text"`
 				Thinking    string `json:"thinking"`
+				Signature   string `json:"signature"`
 				PartialJSON string `json:"partial_json"`
 				StopReason  string `json:"stop_reason"`
 			} `json:"delta"`
@@ -355,12 +467,11 @@ func parseAnthropicSSE(r io.Reader, cb llm.StreamCallbacks) (llm.ChatResponse, e
 				Message string `json:"message"`
 			} `json:"error"`
 		}
-		if err := json.Unmarshal([]byte(raw), &ev); err != nil {
-			continue
+		if uerr := json.Unmarshal([]byte(raw), &ev); uerr != nil {
+			return fmt.Errorf("anthropic SSE malformed JSON: %w", uerr)
 		}
 
-		if ev.Type == "error" || pendingEvent == "error" || ev.Error != nil {
-			finalizeOut()
+		if ev.Type == "error" || eventType == "error" || ev.Error != nil {
 			errType := "stream_error"
 			errMsg := raw
 			if ev.Error != nil {
@@ -371,7 +482,7 @@ func parseAnthropicSSE(r io.Reader, cb llm.StreamCallbacks) (llm.ChatResponse, e
 					errMsg = ev.Error.Message
 				}
 			}
-			return out, fmt.Errorf("anthropic stream error (%s): %s", errType, secret.Sanitize(errMsg))
+			return fmt.Errorf("anthropic stream error (%s): %s", errType, secret.Sanitize(errMsg))
 		}
 
 		switch ev.Type {
@@ -385,18 +496,45 @@ func parseAnthropicSSE(r io.Reader, cb llm.StreamCallbacks) (llm.ChatResponse, e
 				out.Usage.CacheWriteTokens = u.CacheCreationInputTokens
 			}
 		case "content_block_start":
-			if ev.ContentBlock != nil && ev.ContentBlock.Type == "tool_use" {
-				toolsByIdx[ev.Index] = &pendingTool{
-					id:   ev.ContentBlock.ID,
-					name: ev.ContentBlock.Name,
+			if ev.ContentBlock != nil {
+				switch ev.ContentBlock.Type {
+				case "thinking":
+					pb := getOrCreateBlock(ev.Index, llm.AssistantBlockThinking)
+					if ev.ContentBlock.Thinking != "" {
+						pb.text.WriteString(ev.ContentBlock.Thinking)
+						thoughtBuf.WriteString(ev.ContentBlock.Thinking)
+						if cb.OnThoughtDelta != nil {
+							cb.OnThoughtDelta(ev.ContentBlock.Thinking)
+						}
+					}
+					if ev.ContentBlock.Signature != "" {
+						pb.sig.WriteString(ev.ContentBlock.Signature)
+					}
+				case "redacted_thinking":
+					pb := getOrCreateBlock(ev.Index, llm.AssistantBlockRedactedThinking)
+					pb.data = ev.ContentBlock.Data
+				case "text":
+					pb := getOrCreateBlock(ev.Index, llm.AssistantBlockText)
+					if ev.ContentBlock.Text != "" {
+						pb.text.WriteString(ev.ContentBlock.Text)
+						textBuf.WriteString(ev.ContentBlock.Text)
+						if cb.OnDelta != nil {
+							cb.OnDelta(ev.ContentBlock.Text)
+						}
+					}
+				case "tool_use":
+					pb := getOrCreateBlock(ev.Index, llm.AssistantBlockToolUse)
+					pb.id = ev.ContentBlock.ID
+					pb.name = ev.ContentBlock.Name
 				}
-				toolOrder = append(toolOrder, ev.Index)
 			}
 		case "content_block_delta":
 			if ev.Delta != nil {
 				switch ev.Delta.Type {
 				case "text_delta":
 					if ev.Delta.Text != "" {
+						pb := getOrCreateBlock(ev.Index, llm.AssistantBlockText)
+						pb.text.WriteString(ev.Delta.Text)
 						textBuf.WriteString(ev.Delta.Text)
 						if cb.OnDelta != nil {
 							cb.OnDelta(ev.Delta.Text)
@@ -404,14 +542,22 @@ func parseAnthropicSSE(r io.Reader, cb llm.StreamCallbacks) (llm.ChatResponse, e
 					}
 				case "thinking_delta":
 					if ev.Delta.Thinking != "" {
+						pb := getOrCreateBlock(ev.Index, llm.AssistantBlockThinking)
+						pb.text.WriteString(ev.Delta.Thinking)
 						thoughtBuf.WriteString(ev.Delta.Thinking)
 						if cb.OnThoughtDelta != nil {
 							cb.OnThoughtDelta(ev.Delta.Thinking)
 						}
 					}
+				case "signature_delta":
+					if ev.Delta.Signature != "" {
+						pb := getOrCreateBlock(ev.Index, llm.AssistantBlockThinking)
+						pb.sig.WriteString(ev.Delta.Signature)
+					}
 				case "input_json_delta":
-					if pt, ok := toolsByIdx[ev.Index]; ok {
-						pt.args.WriteString(ev.Delta.PartialJSON)
+					if ev.Delta.PartialJSON != "" {
+						pb := getOrCreateBlock(ev.Index, llm.AssistantBlockToolUse)
+						pb.args.WriteString(ev.Delta.PartialJSON)
 					}
 				}
 			}
@@ -425,9 +571,10 @@ func parseAnthropicSSE(r io.Reader, cb llm.StreamCallbacks) (llm.ChatResponse, e
 		case "message_stop":
 			seenStop = true
 		}
-	}
+		return nil
+	})
 	finalizeOut()
-	if err := scanner.Err(); err != nil {
+	if err != nil {
 		return out, err
 	}
 	if !seenStop && out.FinishReason == "" {

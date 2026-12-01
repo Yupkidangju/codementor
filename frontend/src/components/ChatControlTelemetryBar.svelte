@@ -16,7 +16,7 @@
   import type { SearchCapabilities } from '../../bindings/codementor/internal/search/models.js';
   import type { SecretStatus, SlotStatus } from '../../bindings/codementor/internal/secret/models.js';
   import type { SkillMeta } from '../../bindings/codementor/internal/skills/models.js';
-  import { formatBrowserChipLabel } from '../lib/browserUi.js';
+  import { describeExternalWebNotice, formatBrowserChipLabel } from '../lib/browserUi.js';
   import {
     REASONING_LEVEL_OPTIONS,
     calcCacheHitRatePct,
@@ -53,6 +53,7 @@
     onSetBrowserMode?: (mode: BrowserMode, approvedLocalOrigin: string) => Promise<void>;
     onDisconnectBrowser?: () => Promise<void>;
     onTestLocalPreview?: (origin: string) => Promise<LocalProbeResult>;
+    onOpenSearchSettings?: () => void;
     onOpenBrowserSettings?: () => void;
     onChangeContentScale?: (pct: number) => void;
     onOpenSkillsSettings?: () => void;
@@ -88,6 +89,7 @@
     onSetBrowserMode,
     onDisconnectBrowser,
     onTestLocalPreview,
+    onOpenSearchSettings,
     onOpenBrowserSettings,
     onChangeContentScale,
     onOpenSkillsSettings,
@@ -197,6 +199,12 @@
   });
 
   let activeSearchEngine = $derived(config.search?.activeEngine ?? '');
+  let externalWebNotice = $derived(
+    describeExternalWebNotice({
+      activeSearchEngine,
+      allowArbitraryPublicHttps: Boolean(config.browser?.allowArbitraryPublicHttps),
+    })
+  );
   let activeSearchDisplayName = $derived.by(() => {
     if (!activeSearchEngine) return 'OFF';
     return searchCaps.find((c) => c.engineId === activeSearchEngine)?.displayName || activeSearchEngine;
@@ -418,7 +426,7 @@
         class:browser-local={browserMode === BrowserMode.ModeLocalPreview}
         aria-expanded={browserPopoverOpen}
         onclick={toggleBrowserPopover}
-        title="Agent Browser 모드 선택 (꺼짐 / 외부 웹 HTTPS / 로컬 프리뷰)"
+        title="Agent Browser (웹페이지·로컬 UI 직접 열람 전용 · 키워드 웹 검색은 좌측 SEARCH 사용)"
       >
         BROWSER {browserChipLabel}▾
       </button>
@@ -587,14 +595,41 @@
         >
           <span class="bp-radio">{browserMode === BrowserMode.ModeExternalWeb ? '◉' : '○'}</span>
           <span class="bp-label">
-            <strong>외부 웹 (HTTPS)</strong>
-            <small>
-              {config.browser?.allowArbitraryPublicHttps
-                ? '임의 공인 HTTPS 허용 (사설 IP·HTTP 차단)'
-                : '출처 제한: 사용자 입력 · 금턴 검색 URL만 허용'}
-            </small>
+            <strong>외부 웹 페이지 열람 (HTTPS)</strong>
+            <small>{externalWebNotice.shortSubtitle}</small>
           </span>
         </button>
+
+        {#if externalWebNotice.showSearchNotice}
+          <div class="bp-search-note" role="note">
+            <div class="bp-search-note-title">{externalWebNotice.noticeTitle}</div>
+            <div class="bp-search-note-body">{externalWebNotice.noticeBody}</div>
+            <div class="bp-search-note-actions">
+              <button
+                type="button"
+                class="pop-close"
+                onclick={() => {
+                  browserPopoverOpen = false;
+                  onOpenSearchSettings?.();
+                }}
+              >
+                검색 설정
+              </button>
+              {#if externalWebNotice.showBrowserSettingsAction}
+                <button
+                  type="button"
+                  class="pop-close"
+                  onclick={() => {
+                    browserPopoverOpen = false;
+                    onOpenBrowserSettings?.();
+                  }}
+                >
+                  자율 탐색 설정
+                </button>
+              {/if}
+            </div>
+          </div>
+        {/if}
 
         <div class="bp-local-box" class:active={browserMode === BrowserMode.ModeLocalPreview}>
           <div class="bp-local-head">
@@ -1154,6 +1189,11 @@
     line-height: 1.4;
   }
 
+  .browser-popover {
+    max-height: calc(100vh - 140px);
+    overflow-y: auto;
+  }
+
   .bp-warn {
     display: flex;
     align-items: center;
@@ -1165,6 +1205,36 @@
     border: 1px solid #f0d7a8;
     color: var(--status-warn-ink);
     font-size: 10.5px;
+  }
+
+  .bp-search-note {
+    padding: 6px 7px;
+    background: var(--status-warn-bg);
+    border: 1px solid #f0d7a8;
+    color: var(--status-warn-ink);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .bp-search-note-title {
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 1.35;
+  }
+
+  .bp-search-note-body {
+    font-size: 9.5px;
+    line-height: 1.4;
+    word-break: break-word;
+  }
+
+  .bp-search-note-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 4px;
   }
 
   .bp-modes {

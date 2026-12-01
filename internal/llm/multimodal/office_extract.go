@@ -356,6 +356,14 @@ func parseDocxXML(xmlBytes []byte) (string, error) {
 				if inParagraph {
 					pBuf.WriteByte('\n')
 				}
+			case "oMath", "oMathPara":
+				if inParagraph {
+					ommlTxt, oerr := decodeDocxOMMLElement(dec, el.Name.Local)
+					if oerr != nil {
+						return "", fmt.Errorf("%w: %v", ErrInvalidOOXML, oerr)
+					}
+					pBuf.WriteString(ommlTxt)
+				}
 			case "t":
 				if inParagraph {
 					var s string
@@ -393,6 +401,275 @@ func parseDocxXML(xmlBytes []byte) (string, error) {
 	}
 
 	return strings.TrimSpace(out.String()), nil
+}
+
+func decodeDocxOMMLElement(dec *xml.Decoder, rootLocal string) (string, error) {
+	depth := 1
+	type ommlFrame struct {
+		local   string
+		text    strings.Builder
+		num     string
+		den     string
+		deg     string
+		base    string
+		sub     string
+		sup     string
+		begChr  string
+		endChr  string
+		inChild string
+	}
+	var parseNode func(local string) (string, error)
+	parseNode = func(local string) (string, error) {
+		switch local {
+		case "f":
+			var numStr, denStr strings.Builder
+			cur := ""
+			for {
+				tok, err := dec.Token()
+				if err != nil {
+					return "", err
+				}
+				switch el := tok.(type) {
+				case xml.StartElement:
+					switch el.Name.Local {
+					case "num":
+						cur = "num"
+					case "den":
+						cur = "den"
+					case "oMath", "f", "rad", "sSup", "sSub", "sSubSup", "d":
+						sub, serr := parseNode(el.Name.Local)
+						if serr != nil {
+							return "", serr
+						}
+						if cur == "num" {
+							numStr.WriteString(sub)
+						} else if cur == "den" {
+							denStr.WriteString(sub)
+						}
+					case "t":
+						var s string
+						if serr := dec.DecodeElement(&s, &el); serr != nil {
+							return "", serr
+						}
+						if cur == "num" {
+							numStr.WriteString(s)
+						} else if cur == "den" {
+							denStr.WriteString(s)
+						}
+					}
+				case xml.EndElement:
+					if el.Name.Local == "num" || el.Name.Local == "den" {
+						cur = ""
+					} else if el.Name.Local == "f" {
+						n := strings.TrimSpace(numStr.String())
+						d := strings.TrimSpace(denStr.String())
+						if strings.ContainsAny(n, "+-*/ ") {
+							n = "(" + n + ")"
+						}
+						if strings.ContainsAny(d, "+-*/ ") {
+							d = "(" + d + ")"
+						}
+						return n + "/" + d, nil
+					}
+				}
+			}
+
+		case "rad":
+			var degStr, baseStr strings.Builder
+			cur := ""
+			for {
+				tok, err := dec.Token()
+				if err != nil {
+					return "", err
+				}
+				switch el := tok.(type) {
+				case xml.StartElement:
+					switch el.Name.Local {
+					case "deg":
+						cur = "deg"
+					case "e":
+						cur = "e"
+					case "oMath", "f", "rad", "sSup", "sSub", "sSubSup", "d":
+						sub, serr := parseNode(el.Name.Local)
+						if serr != nil {
+							return "", serr
+						}
+						if cur == "deg" {
+							degStr.WriteString(sub)
+						} else if cur == "e" {
+							baseStr.WriteString(sub)
+						}
+					case "t":
+						var s string
+						if serr := dec.DecodeElement(&s, &el); serr != nil {
+							return "", serr
+						}
+						if cur == "deg" {
+							degStr.WriteString(s)
+						} else if cur == "e" {
+							baseStr.WriteString(s)
+						}
+					}
+				case xml.EndElement:
+					if el.Name.Local == "deg" || el.Name.Local == "e" {
+						cur = ""
+					} else if el.Name.Local == "rad" {
+						d := strings.TrimSpace(degStr.String())
+						e := strings.TrimSpace(baseStr.String())
+						if d != "" {
+							return "sqrt[" + d + "](" + e + ")", nil
+						}
+						return "sqrt(" + e + ")", nil
+					}
+				}
+			}
+
+		case "sSup", "sSub", "sSubSup":
+			var baseStr, subStr, supStr strings.Builder
+			cur := ""
+			for {
+				tok, err := dec.Token()
+				if err != nil {
+					return "", err
+				}
+				switch el := tok.(type) {
+				case xml.StartElement:
+					switch el.Name.Local {
+					case "e":
+						cur = "e"
+					case "sub":
+						cur = "sub"
+					case "sup":
+						cur = "sup"
+					case "oMath", "f", "rad", "sSup", "sSub", "sSubSup", "d":
+						nested, serr := parseNode(el.Name.Local)
+						if serr != nil {
+							return "", serr
+						}
+						switch cur {
+						case "e":
+							baseStr.WriteString(nested)
+						case "sub":
+							subStr.WriteString(nested)
+						case "sup":
+							supStr.WriteString(nested)
+						}
+					case "t":
+						var s string
+						if serr := dec.DecodeElement(&s, &el); serr != nil {
+							return "", serr
+						}
+						switch cur {
+						case "e":
+							baseStr.WriteString(s)
+						case "sub":
+							subStr.WriteString(s)
+						case "sup":
+							supStr.WriteString(s)
+						}
+					}
+				case xml.EndElement:
+					if el.Name.Local == "e" || el.Name.Local == "sub" || el.Name.Local == "sup" {
+						cur = ""
+					} else if el.Name.Local == local {
+						out := baseStr.String()
+						if s := strings.TrimSpace(subStr.String()); s != "" {
+							if len([]rune(s)) > 1 {
+								out += "_(" + s + ")"
+							} else {
+								out += "_" + s
+							}
+						}
+						if s := strings.TrimSpace(supStr.String()); s != "" {
+							if len([]rune(s)) > 1 {
+								out += "^(" + s + ")"
+							} else {
+								out += "^" + s
+							}
+						}
+						return out, nil
+					}
+				}
+			}
+
+		case "d":
+			beg, end := "(", ")"
+			var body strings.Builder
+			for {
+				tok, err := dec.Token()
+				if err != nil {
+					return "", err
+				}
+				switch el := tok.(type) {
+				case xml.StartElement:
+					switch el.Name.Local {
+					case "begChr":
+						for _, a := range el.Attr {
+							if a.Name.Local == "val" {
+								beg = a.Value
+							}
+						}
+					case "endChr":
+						for _, a := range el.Attr {
+							if a.Name.Local == "val" {
+								end = a.Value
+							}
+						}
+					case "f", "rad", "sSup", "sSub", "sSubSup", "d":
+						nested, serr := parseNode(el.Name.Local)
+						if serr != nil {
+							return "", serr
+						}
+						body.WriteString(nested)
+					case "t":
+						var s string
+						if serr := dec.DecodeElement(&s, &el); serr != nil {
+							return "", serr
+						}
+						body.WriteString(s)
+					}
+				case xml.EndElement:
+					if el.Name.Local == "d" {
+						return beg + body.String() + end, nil
+					}
+				}
+			}
+
+		default:
+			var out strings.Builder
+			localDepth := depth
+			_ = localDepth
+			for {
+				tok, err := dec.Token()
+				if err != nil {
+					return "", err
+				}
+				switch el := tok.(type) {
+				case xml.StartElement:
+					switch el.Name.Local {
+					case "f", "rad", "sSup", "sSub", "sSubSup", "d", "oMath":
+						nested, serr := parseNode(el.Name.Local)
+						if serr != nil {
+							return "", serr
+						}
+						out.WriteString(nested)
+					case "t":
+						var s string
+						if serr := dec.DecodeElement(&s, &el); serr != nil {
+							return "", serr
+						}
+						out.WriteString(s)
+					}
+				case xml.EndElement:
+					if el.Name.Local == local {
+						return out.String(), nil
+					}
+				}
+			}
+		}
+	}
+	_ = ommlFrame{}
+	return parseNode(rootLocal)
 }
 
 // ExtractXlsx extracts worksheets into labeled CSV blocks capped at MaxXlsxSheets, MaxXlsxRowsPerSheet, and CapExtractedDocument.
@@ -618,7 +895,9 @@ func parseWorksheetRows(raw []byte, shared []string) ([][]string, bool, bool, er
 	var inCell bool
 	var cellType string
 	var cellCol int
+	var cellRef string
 	var cellVal string
+	var cellFormula string
 
 	for {
 		tok, err := dec.Token()
@@ -644,12 +923,15 @@ func parseWorksheetRows(raw []byte, shared []string) ([][]string, bool, bool, er
 					inCell = true
 					cellType = ""
 					cellVal = ""
+					cellRef = ""
+					cellFormula = ""
 					cellCol = len(curRow)
 					for _, a := range el.Attr {
 						switch a.Name.Local {
 						case "t":
 							cellType = a.Value
 						case "r":
+							cellRef = strings.TrimSpace(a.Value)
 							idx, perr := parseColumnIndex(a.Value)
 							if perr != nil {
 								return nil, false, false, perr
@@ -667,6 +949,14 @@ func parseWorksheetRows(raw []byte, shared []string) ([][]string, bool, bool, er
 						return nil, false, false, err
 					}
 					cellVal = s
+				}
+			case "f":
+				if inCell {
+					var s string
+					if err := dec.DecodeElement(&s, &el); err != nil {
+						return nil, false, false, err
+					}
+					cellFormula = strings.TrimSpace(s)
 				}
 			case "t":
 				if inCell && cellType == "inlineStr" {
@@ -691,6 +981,14 @@ func parseWorksheetRows(raw []byte, shared []string) ([][]string, bool, bool, er
 						if idx, err := strconv.Atoi(strings.TrimSpace(cellVal)); err == nil && idx >= 0 && idx < len(shared) {
 							resolved = shared[idx]
 						}
+					}
+					if resolved == "" && cellFormula != "" {
+						expr := strings.TrimPrefix(cellFormula, "=")
+						refLabel := cellRef
+						if refLabel == "" {
+							refLabel = fmt.Sprintf("col%d", cellCol+1)
+						}
+						resolved = fmt.Sprintf("[formula %s: =%s (uncached)]", refLabel, expr)
 					}
 					for len(curRow) <= cellCol {
 						curRow = append(curRow, "")

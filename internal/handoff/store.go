@@ -518,6 +518,9 @@ func (s *Store) Update(req UpdateRequest) (HandoffDocDetail, error) {
 	}
 	reg.Documents[idx] = rec
 	if err := s.registry.saveLocked(reg); err != nil {
+		if rbErr := atomicWriteInRoot(hoRoot, rec.FileName, diskBytes); rbErr != nil {
+			return HandoffDocDetail{}, fmt.Errorf("%w (문서 원복 실패: %v)", err, rbErr)
+		}
 		return HandoffDocDetail{}, err
 	}
 
@@ -598,12 +601,84 @@ func (s *Store) DeleteWithOptions(req DeleteRequest) error {
 		}
 	}
 
-	if err := hoRoot.Remove(rec.FileName); err != nil && !errors.Is(err, os.ErrNotExist) {
+	trashName := fmt.Sprintf(".%s.del-%d", rec.FileName, time.Now().UnixNano())
+	if err := hoRoot.Rename(rec.FileName, trashName); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			reg.Documents = append(reg.Documents[:idx], reg.Documents[idx+1:]...)
+			return s.registry.saveLocked(reg)
+		}
 		return fmt.Errorf("delete handoff doc: %w", err)
 	}
 
 	reg.Documents = append(reg.Documents[:idx], reg.Documents[idx+1:]...)
-	return s.registry.saveLocked(reg)
+	if err := s.registry.saveLocked(reg); err != nil {
+		if rbErr := hoRoot.Rename(trashName, rec.FileName); rbErr != nil {
+			if wbErr := atomicWriteInRoot(hoRoot, rec.FileName, diskBytes); wbErr != nil {
+				return fmt.Errorf("%w (삭제 원복 실패: %v)", err, errors.Join(rbErr, wbErr))
+			}
+			_ = hoRoot.Remove(trashName)
+		}
+		return err
+	}
+	_ = hoRoot.Remove(trashName)
+	return nil
+}
+
+// SuggestUniqueSlug returns baseSlug or "<baseSlug>-2", "<baseSlug>-3", ... if today's dated file
+// already exists in the registry or on disk under the scoped handoff root (FIN-F018).
+func (s *Store) SuggestUniqueSlug(rootPath, wsHash string, isRemote bool, baseSlug string, now time.Time) string {
+	cleanBase := strings.TrimSpace(strings.ToLower(baseSlug))
+	if ValidateSlug(cleanBase) != nil {
+		cleanBase = "session-handoff"
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+
+	s.registry.mu.Lock()
+	defer s.registry.mu.Unlock()
+
+	used := map[string]struct{}{}
+	if reg, err := s.registry.loadLocked(); err == nil {
+		for _, rec := range reg.Documents {
+			if rec.WorkspaceHash == wsHash && rec.FileName != "" {
+				used[rec.FileName] = struct{}{}
+			}
+		}
+	}
+
+	wsRoot, hoRoot, err := s.openTargetDirRoot(rootPath, wsHash, isRemote, false)
+	if err == nil && hoRoot != nil {
+		defer func() {
+			_ = hoRoot.Close()
+			if wsRoot != nil {
+				_ = wsRoot.Close()
+			}
+		}()
+	} else if wsRoot != nil {
+		_ = wsRoot.Close()
+	}
+
+	for n := 1; n < 1000; n++ {
+		candSlug := cleanBase
+		if n > 1 {
+			candSlug = fmt.Sprintf("%s-%d", cleanBase, n)
+		}
+		fileName, ferr := BuildFileName(now, candSlug)
+		if ferr != nil {
+			continue
+		}
+		if _, dup := used[fileName]; dup {
+			continue
+		}
+		if hoRoot != nil {
+			if _, statErr := hoRoot.Stat(fileName); statErr == nil || !errors.Is(statErr, os.ErrNotExist) {
+				continue
+			}
+		}
+		return candSlug
+	}
+	return fmt.Sprintf("%s-%d", cleanBase, now.Unix())
 }
 
 func atomicWriteInRoot(hoRoot *os.Root, fileName string, data []byte) error {

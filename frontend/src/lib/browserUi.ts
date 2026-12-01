@@ -235,3 +235,30 @@ export function createCapturePreviewStore(
     }),
   };
 }
+
+export interface ExternalWebNotice {
+  shortSubtitle: string;
+  showSearchNotice: boolean;
+  noticeTitle: string;
+  noticeBody: string;
+  showBrowserSettingsAction: boolean;
+}
+
+export function describeExternalWebNotice(input: {
+  activeSearchEngine?: string;
+  allowArbitraryPublicHttps?: boolean;
+}): ExternalWebNotice {
+  const hasSearch = (input.activeSearchEngine || '').trim() !== '';
+  const allowArbitrary = Boolean(input.allowArbitraryPublicHttps);
+  return {
+    shortSubtitle: allowArbitrary
+      ? '웹페이지 열람 전용(검색 아님) · 임의 공인 HTTPS 허용 (사설 IP·HTTP 차단)'
+      : '웹페이지 열람 전용(검색 아님) · 직접 입력 URL · 금턴 SEARCH 결과만 허용',
+    showSearchNotice: !hasSearch,
+    noticeTitle: '브라우저는 웹페이지 열람 전용입니다 (키워드 검색 아님)',
+    noticeBody: allowArbitrary
+      ? '임의 공인 HTTPS 페이지 열람은 허용되어 있으나, 키워드 웹 검색은 상단 SEARCH 활성화가 필요합니다.'
+      : '현재 SEARCH가 OFF입니다. 키워드 웹 검색은 상단 SEARCH에서 검색엔진을 켜거나, 채팅에 https:// URL을 직접 입력해 주세요.',
+    showBrowserSettingsAction: !allowArbitrary,
+  };
+}

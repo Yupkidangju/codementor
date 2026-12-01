@@ -199,6 +199,10 @@ func AssembleAndEvaluateBudget(req TurnRequest, attachmentEstTokens int) PromptA
 				ApprovedLocalOrigin:       st.ApprovedOrigin,
 				AllowArbitraryPublicHttps: req.BrowserConfig.AllowArbitraryPublicHttps,
 				SupportsVision:            caps.SupportsVision,
+				CurrentURL:                secret.Sanitize(st.CurrentURL),
+				PageTitle:                 secret.Sanitize(st.PageTitle),
+				Viewport:                  st.Viewport,
+				DefaultViewport:           req.BrowserConfig.DefaultViewport,
 			}
 		}
 	}
@@ -548,6 +552,7 @@ func runChatAndToolLoop(
 			Role:             "assistant",
 			Parts:            assistantParts,
 			ThoughtSignature: chatResp.ThoughtSignature,
+			AssistantBlocks:  chatResp.AssistantBlocks,
 			ToolCalls:        chatResp.ToolCalls,
 		})
 
@@ -1013,16 +1018,20 @@ func executeProposeSkillDraftTool(
 	emitState func(session.ChatRunState, string),
 ) (string, *skills.SkillDraft, bool) {
 	var args struct {
-		Name          string            `json:"name"`
-		Description   string            `json:"description"`
-		License       string            `json:"license"`
-		Compatibility string            `json:"compatibility"`
-		AllowedTools  []string          `json:"allowed_tools"`
-		Body          string            `json:"body"`
-		Resources     map[string]string `json:"resources"`
+		Name          string          `json:"name"`
+		Description   string          `json:"description"`
+		License       string          `json:"license"`
+		Compatibility string          `json:"compatibility"`
+		AllowedTools  []string        `json:"allowed_tools"`
+		Body          string          `json:"body"`
+		Resources     json.RawMessage `json:"resources"`
 	}
 	if err := json.Unmarshal([]byte(tc.ArgsJSON), &args); err != nil {
 		return "invalid JSON arguments for propose_skill_draft: " + err.Error(), nil, true
+	}
+	parsedResources, resErr := parseSkillDraftResources(args.Resources)
+	if resErr != nil {
+		return "invalid resources argument for propose_skill_draft: " + resErr.Error(), nil, true
 	}
 	emitState(session.RunStateToolReading, "SKILL DRAFT · "+strings.TrimSpace(args.Name))
 
@@ -1033,12 +1042,70 @@ func executeProposeSkillDraftTool(
 		Compatibility: args.Compatibility,
 		AllowedTools:  args.AllowedTools,
 		Body:          args.Body,
-		Resources:     args.Resources,
+		Resources:     parsedResources,
 	})
 	if !validated.Valid {
 		return fmt.Sprintf("Skill draft presented for user editing with validation warnings (%s). NOT written to disk.", strings.Join(validated.ValidationErrors, "; ")), &validated, false
 	}
 	return fmt.Sprintf("Skill draft %q passed agentskills.io validation and was presented to the user as an in-chat approval card. NOT written to disk until the user clicks Save.", validated.Name), &validated, false
+}
+
+type skillDraftResourceItem struct {
+	Path    string `json:"path"`
+	Content string `json:"content"`
+}
+
+// parseSkillDraftResources decodes the Gemini-safe array schema ([{path, content}]),
+// legacy path->content JSON object maps, or JSON-encoded string wrappers uniformly.
+func parseSkillDraftResources(raw json.RawMessage) (map[string]string, error) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return nil, nil
+	}
+	return decodeSkillDraftResourcesText(trimmed, 0)
+}
+
+func decodeSkillDraftResourcesText(trimmed string, depth int) (map[string]string, error) {
+	if depth > 1 {
+		return nil, errors.New("expected array of {path, content} objects or path->content object")
+	}
+	switch trimmed[0] {
+	case '[':
+		var items []skillDraftResourceItem
+		if err := json.Unmarshal([]byte(trimmed), &items); err != nil {
+			return nil, err
+		}
+		if len(items) == 0 {
+			return nil, nil
+		}
+		out := make(map[string]string, len(items))
+		for i, item := range items {
+			p := strings.TrimSpace(item.Path)
+			if p == "" {
+				return nil, fmt.Errorf("resources[%d].path must not be empty", i)
+			}
+			out[p] = item.Content
+		}
+		return out, nil
+	case '{':
+		var obj map[string]string
+		if err := json.Unmarshal([]byte(trimmed), &obj); err != nil {
+			return nil, err
+		}
+		return obj, nil
+	case '"':
+		var inner string
+		if err := json.Unmarshal([]byte(trimmed), &inner); err != nil {
+			return nil, err
+		}
+		innerTrimmed := strings.TrimSpace(inner)
+		if innerTrimmed == "" || innerTrimmed == "null" {
+			return nil, nil
+		}
+		return decodeSkillDraftResourcesText(innerTrimmed, depth+1)
+	default:
+		return nil, errors.New("expected array of {path, content} objects or path->content object")
+	}
 }
 
 func classifySkillError(err error) string {
@@ -1264,7 +1331,11 @@ func executeReadOnlyTool(ctx context.Context, ws *workspace.Workspace, tc llm.To
 		rec.LineRange = fmt.Sprintf("L%d-L%d", res.StartLine, res.EndLine)
 		rec.BytesRead = res.BytesRead
 		rec.DurationMs = time.Since(start).Milliseconds()
-		header := fmt.Sprintf("[File: %s %s (total=%d, truncated=%v)]\n", res.RelPath, rec.LineRange, res.TotalLines, res.Truncated)
+		totalLabel := fmt.Sprintf("total=%d", res.TotalLines)
+		if !res.TotalLinesKnown && res.TotalLines > 0 {
+			totalLabel = fmt.Sprintf("total>=%d", res.TotalLines)
+		}
+		header := fmt.Sprintf("[File: %s %s (%s, truncated=%v)]\n", res.RelPath, rec.LineRange, totalLabel, res.Truncated)
 		return header + res.Content, rec, false
 
 	case "search_text":

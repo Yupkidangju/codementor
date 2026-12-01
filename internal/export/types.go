@@ -15,11 +15,13 @@ const (
 
 // TextRun represents an inline formatted span inside a paragraph, blockquote, or list item.
 type TextRun struct {
-	Text   string `json:"text"`
-	Bold   bool   `json:"bold,omitempty"`
-	Italic bool   `json:"italic,omitempty"`
-	Code   bool   `json:"code,omitempty"`
-	Strike bool   `json:"strike,omitempty"`
+	Text        string `json:"text"`
+	Bold        bool   `json:"bold,omitempty"`
+	Italic      bool   `json:"italic,omitempty"`
+	Code        bool   `json:"code,omitempty"`
+	Strike      bool   `json:"strike,omitempty"`
+	MathTex     string `json:"mathTex,omitempty"`
+	MathDisplay bool   `json:"mathDisplay,omitempty"`
 }
 
 // ListItem represents a single list item with nesting depth, ordering, and inline runs.

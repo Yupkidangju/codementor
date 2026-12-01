@@ -29,6 +29,10 @@ type BrowserPromptContext struct {
 	ApprovedLocalOrigin       string
 	AllowArbitraryPublicHttps bool
 	SupportsVision            bool
+	CurrentURL                string
+	PageTitle                 string
+	Viewport                  browser.ViewportPreset
+	DefaultViewport           string
 }
 
 // ExtractGroundedHTTPSOrigins collects normalized https:// origins exclusively from

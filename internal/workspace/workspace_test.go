@@ -866,3 +866,76 @@ func TestClassifyNewFormatsAndSpoofChecks(t *testing.T) {
 		t.Fatal("expected binary spoofed ipynb to fail")
 	}
 }
+
+func TestNestedGitIgnoreAndAccurateTotalLinesAcrossEarlyByteCap(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(dir, "sub", "deep"), 0o755)
+	_ = os.MkdirAll(filepath.Join(dir, "blocked_dir"), 0o755)
+
+	_ = os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("*.log\nblocked_dir/\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "sub", ".gitignore"), []byte("!keep.log\n/localonly.txt\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "blocked_dir", ".gitignore"), []byte("!resurrect.txt\n"), 0o644)
+
+	_ = os.WriteFile(filepath.Join(dir, "sub", "keep.log"), []byte("kept_sub_log_token = 1\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "sub", "drop.log"), []byte("dropped_sub_log_token = 1\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "sub", "localonly.txt"), []byte("ignored_localonly = 1\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "sub", "deep", "localonly.txt"), []byte("kept_deep_localonly = 1\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "blocked_dir", "resurrect.txt"), []byte("never_resurrect = 1\n"), 0o644)
+
+	// FIN-F015: 200-line file exceeding MaxReadBytes (64 KiB) (~1,100 bytes/line -> stops ~line 58, must count 200 total).
+	var bigBuf strings.Builder
+	pad := strings.Repeat("A", 1080)
+	for i := 1; i <= 200; i++ {
+		fmt.Fprintf(&bigBuf, "LINE_%03d_%s\n", i, pad)
+	}
+	_ = os.WriteFile(filepath.Join(dir, "long200.txt"), []byte(bigBuf.String()), 0o644)
+
+	ws, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+
+	// Check index & ListDir parity for FIN-F016.
+	sum := ws.Summary()
+	_ = sum
+	if _, err := ws.ReadFileLines("sub/drop.log", 1, 10); !errors.Is(err, ErrDeniedPath) {
+		t.Fatalf("FIN-F016: expected sub/drop.log ignored by root *.log, got err=%v", err)
+	}
+	if _, err := ws.ReadFileLines("sub/localonly.txt", 1, 10); !errors.Is(err, ErrDeniedPath) {
+		t.Fatalf("FIN-F016: expected sub/localonly.txt ignored by sub/.gitignore /localonly.txt, got err=%v", err)
+	}
+	if _, err := ws.ReadFileLines("blocked_dir/resurrect.txt", 1, 10); !errors.Is(err, ErrDeniedPath) {
+		t.Fatalf("FIN-F016: ancestor-ignored dir must block !resurrect.txt, got err=%v", err)
+	}
+	if res, err := ws.ReadFileLines("sub/keep.log", 1, 10); err != nil || !strings.Contains(res.Content, "kept_sub_log_token") {
+		t.Fatalf("FIN-F016: expected sub/keep.log negated by sub/.gitignore !keep.log, res=%+v err=%v", res, err)
+	}
+	if res, err := ws.ReadFileLines("sub/deep/localonly.txt", 1, 10); err != nil || !strings.Contains(res.Content, "kept_deep_localonly") {
+		t.Fatalf("FIN-F016: expected sub/deep/localonly.txt NOT matched by anchored /localonly.txt, res=%+v err=%v", res, err)
+	}
+	subEntries := ws.GetWorkspaceEntriesFlat("sub", 1, 50)
+	seenNames := map[string]bool{}
+	for _, e := range subEntries {
+		seenNames[e.Name] = true
+	}
+	if !seenNames["keep.log"] || seenNames["drop.log"] || seenNames["localonly.txt"] {
+		t.Fatalf("FIN-F016: unexpected GetWorkspaceEntriesFlat('sub') entries: %+v", subEntries)
+	}
+	searchHits, _, err := ws.SearchText(context.Background(), "_token", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(searchHits) != 1 || searchHits[0].RelPath != "sub/keep.log" {
+		t.Fatalf("FIN-F016: unexpected SearchText matches: %+v", searchHits)
+	}
+
+	// FIN-F015: accurate TotalLines == 200 and TotalLinesKnown == true when 64 KiB cap stops early.
+	longRes, err := ws.ReadFileLines("long200.txt", 1, MaxReadLines)
+	if err != nil {
+		t.Fatalf("ReadFileLines(long200.txt): %v", err)
+	}
+	if !longRes.Truncated || longRes.EndLine >= 200 || !longRes.TotalLinesKnown || longRes.TotalLines != 200 {
+		t.Fatalf("FIN-F015: expected Truncated=true EndLine<200 TotalLinesKnown=true TotalLines=200, got %+v", longRes)
+	}
+}

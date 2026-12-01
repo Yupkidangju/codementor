@@ -12,10 +12,48 @@ import (
 )
 
 const (
-	MaxDocxImages     = 20
-	MaxDocxImageBytes = 5 * 1024 * 1024
-	maxDocxWidthEMU   = 5486400 // 6.0 inches
+	MaxDocxImages       = 20
+	MaxDocxImageBytes   = 5 * 1024 * 1024
+	docxPortraitW       = 11906
+	docxPortraitH       = 16838
+	docxMarginTwips     = 907 // ~16mm margins
+	docxPortraitBodyW   = docxPortraitW - 2*docxMarginTwips
+	docxLandscapeBodyW  = docxPortraitH - 2*docxMarginTwips
+	maxDocxWidthEMU     = 6126480 // ~6.7 inches (portrait printable width)
+	maxDocxHeightEMU    = 8229600 // ~9.0 inches
+	maxDocxLandWidthEMU = 9144000 // ~10.0 inches (landscape printable width)
+	maxDocxLandHeight   = 5486400 // ~6.0 inches
 )
+
+func maxDocxTableCols(blocks []ExportBlock) int {
+	maxCols := 0
+	for _, b := range blocks {
+		if b.Kind != BlockTable {
+			continue
+		}
+		for _, r := range b.Rows {
+			if len(r) > maxCols {
+				maxCols = len(r)
+			}
+		}
+	}
+	return maxCols
+}
+
+func docxDisplayWidth(s string) int {
+	w := 0
+	for _, r := range s {
+		if r < 0x20 || (r >= 0x7f && r <= 0x9f) {
+			continue
+		}
+		if r >= 0x1100 {
+			w += 2
+		} else {
+			w += 1
+		}
+	}
+	return w
+}
 
 var (
 	ErrEmptyExportContent = errors.New("ERR_EXPORT_EMPTY: 내보낼 콘텐츠가 비어 있습니다")
@@ -39,6 +77,15 @@ func BuildDOCX(req DocxExportRequest) ([]byte, error) {
 
 	var mediaList []docxMedia
 	var docBody strings.Builder
+	isLandscape := maxDocxTableCols(req.Blocks) >= 5
+	contentWidthTwips := docxPortraitBodyW
+	imgMaxWEMU := int64(maxDocxWidthEMU)
+	imgMaxHEMU := int64(maxDocxHeightEMU)
+	if isLandscape {
+		contentWidthTwips = docxLandscapeBodyW
+		imgMaxWEMU = maxDocxLandWidthEMU
+		imgMaxHEMU = maxDocxLandHeight
+	}
 
 	if title := SanitizeXMLText(strings.TrimSpace(req.Title)); title != "" {
 		writeStyledParagraph(&docBody, "Heading1", title, false)
@@ -146,7 +193,7 @@ func BuildDOCX(req DocxExportRequest) ([]byte, error) {
 			}
 
 		case BlockTable:
-			writeDocxTable(&docBody, b.Rows, b.HasHeader)
+			writeDocxTable(&docBody, b.Rows, b.HasHeader, contentWidthTwips)
 
 		case BlockImagePNG:
 			if len(mediaList) >= MaxDocxImages {
@@ -162,9 +209,13 @@ func BuildDOCX(req DocxExportRequest) ([]byte, error) {
 			}
 			cx := int64(cfg.Width) * 9525
 			cy := int64(cfg.Height) * 9525
-			if cx > maxDocxWidthEMU {
-				cy = (cy * maxDocxWidthEMU) / cx
-				cx = maxDocxWidthEMU
+			if cx > imgMaxWEMU {
+				cy = (cy * imgMaxWEMU) / cx
+				cx = imgMaxWEMU
+			}
+			if cy > imgMaxHEMU {
+				cx = (cx * imgMaxHEMU) / cy
+				cy = imgMaxHEMU
 			}
 			if cx < 95250 {
 				cx = 95250
@@ -201,7 +252,7 @@ func BuildDOCX(req DocxExportRequest) ([]byte, error) {
 		"_rels/.rels":                  []byte(rootRelsXML),
 		"word/_rels/document.xml.rels": []byte(buildDocumentRelsXML(mediaList)),
 		"word/styles.xml":              []byte(wordStylesXML),
-		"word/document.xml":            []byte(buildDocumentXML(docBody.String())),
+		"word/document.xml":            []byte(buildDocumentXML(docBody.String(), isLandscape)),
 	}
 	for _, m := range mediaList {
 		files["word/media/"+m.fileName] = m.data
@@ -301,7 +352,7 @@ func writeDocxListItem(sb *strings.Builder, prefix string, leftTwips int, runs [
 
 func hasNonEmptyRuns(runs []TextRun) bool {
 	for _, r := range runs {
-		if strings.TrimSpace(SanitizeXMLText(r.Text)) != "" {
+		if strings.TrimSpace(SanitizeXMLText(r.Text)) != "" || strings.TrimSpace(SanitizeXMLText(r.MathTex)) != "" {
 			return true
 		}
 	}
@@ -311,6 +362,11 @@ func hasNonEmptyRuns(runs []TextRun) bool {
 func splitRunsByNewline(runs []TextRun) [][]TextRun {
 	lines := [][]TextRun{{}}
 	for _, run := range runs {
+		if strings.TrimSpace(SanitizeXMLText(run.MathTex)) != "" {
+			last := len(lines) - 1
+			lines[last] = append(lines[last], run)
+			continue
+		}
 		clean := SanitizeXMLText(strings.ReplaceAll(run.Text, "\r\n", "\n"))
 		clean = strings.ReplaceAll(clean, "\r", "\n")
 		parts := strings.Split(clean, "\n")
@@ -330,6 +386,12 @@ func splitRunsByNewline(runs []TextRun) [][]TextRun {
 }
 
 func writeFormattedRun(sb *strings.Builder, run TextRun, baseColor string) {
+	if strings.TrimSpace(run.MathTex) != "" {
+		if omml := latexToOMML(run.MathTex); omml != "" {
+			sb.WriteString(omml)
+			return
+		}
+	}
 	txt := SanitizeXMLText(run.Text)
 	if txt == "" {
 		return
@@ -366,6 +428,12 @@ func writeStyledParagraphRuns(sb *strings.Builder, styleID string, runs []TextRu
 	sb.WriteString(`<w:p><w:pPr><w:pStyle w:val="`)
 	sb.WriteString(xmlEscape(styleID))
 	sb.WriteString(`"/></w:pPr>`)
+	if len(runs) == 1 && strings.TrimSpace(runs[0].MathTex) != "" && runs[0].MathDisplay {
+		if omml := latexToOMML(runs[0].MathTex); omml != "" {
+			sb.WriteString(`<m:oMathPara>` + omml + `</m:oMathPara></w:p>`)
+			return
+		}
+	}
 	for _, r := range runs {
 		writeFormattedRun(sb, r, baseColor)
 	}
@@ -384,7 +452,53 @@ func writeStyledParagraph(sb *strings.Builder, styleID, text string, preserveSpa
 	sb.WriteString(`</w:t></w:r></w:p>`)
 }
 
-func writeDocxTable(sb *strings.Builder, rows [][]string, hasHeader bool) {
+func computeDocxColWidths(rows [][]string, cols, totalWidthTwips int) []int {
+	weights := make([]int, cols)
+	sumW := 0
+	for c := 0; c < cols; c++ {
+		maxLen := 4
+		for _, r := range rows {
+			if c < len(r) {
+				if l := docxDisplayWidth(strings.TrimSpace(r[c])); l > maxLen {
+					maxLen = l
+				}
+			}
+		}
+		w := min(max(maxLen, 6), 64) + 4
+		weights[c] = w
+		sumW += w
+	}
+	widths := make([]int, cols)
+	assigned := 0
+	minCol := max(720, totalWidthTwips/(cols*3))
+	if minCol*cols > totalWidthTwips {
+		minCol = totalWidthTwips / cols
+	}
+	for c := 0; c < cols; c++ {
+		w := (totalWidthTwips * weights[c]) / max(sumW, 1)
+		if w < minCol {
+			w = minCol
+		}
+		widths[c] = w
+		assigned += w
+	}
+	// Normalize proportionally if minCol bumps exceeded totalWidthTwips, keeping exact total.
+	if assigned != totalWidthTwips && assigned > 0 {
+		diff := assigned - totalWidthTwips
+		// Re-scale to fit exact contentWidthTwips.
+		scaledTotal := 0
+		for c := 0; c < cols; c++ {
+			if diff > 0 {
+				widths[c] = max(480, (widths[c]*totalWidthTwips)/assigned)
+			}
+			scaledTotal += widths[c]
+		}
+		widths[cols-1] = max(240, widths[cols-1]+totalWidthTwips-scaledTotal)
+	}
+	return widths
+}
+
+func writeDocxTable(sb *strings.Builder, rows [][]string, hasHeader bool, contentWidthTwips int) {
 	if len(rows) == 0 {
 		return
 	}
@@ -397,21 +511,31 @@ func writeDocxTable(sb *strings.Builder, rows [][]string, hasHeader bool) {
 	if cols == 0 {
 		return
 	}
-	sb.WriteString(`<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblBorders>`)
+	colWidths := computeDocxColWidths(rows, cols, contentWidthTwips)
+
+	fmt.Fprintf(sb, `<w:tbl><w:tblPr><w:tblW w:w="%d" w:type="dxa"/><w:tblLayout w:type="autofit"/><w:tblBorders>`, contentWidthTwips)
 	for _, side := range []string{"top", "left", "bottom", "right", "insideH", "insideV"} {
 		fmt.Fprintf(sb, `<w:%s w:val="single" w:sz="6" w:space="0" w:color="D8DDE3"/>`, side)
 	}
-	sb.WriteString(`</w:tblBorders></w:tblPr>`)
+	sb.WriteString(`</w:tblBorders><w:tblCellMar><w:top w:w="60" w:type="dxa"/><w:left w:w="100" w:type="dxa"/><w:bottom w:w="60" w:type="dxa"/><w:right w:w="100" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid>`)
+	for _, cw := range colWidths {
+		fmt.Fprintf(sb, `<w:gridCol w:w="%d"/>`, cw)
+	}
+	sb.WriteString(`</w:tblGrid>`)
 
 	for rIdx, row := range rows {
-		sb.WriteString(`<w:tr>`)
 		isHdr := hasHeader && rIdx == 0
+		sb.WriteString(`<w:tr><w:trPr><w:cantSplit/>`)
+		if isHdr {
+			sb.WriteString(`<w:tblHeader/>`)
+		}
+		sb.WriteString(`</w:trPr>`)
 		for cIdx := 0; cIdx < cols; cIdx++ {
 			cellText := ""
 			if cIdx < len(row) {
 				cellText = SanitizeXMLText(strings.TrimSpace(row[cIdx]))
 			}
-			sb.WriteString(`<w:tc><w:tcPr>`)
+			fmt.Fprintf(sb, `<w:tc><w:tcPr><w:tcW w:w="%d" w:type="dxa"/>`, colWidths[cIdx])
 			if isHdr {
 				sb.WriteString(`<w:shd w:val="clear" w:color="auto" w:fill="F1F3F5"/>`)
 			}
@@ -531,18 +655,25 @@ const wordStylesXML = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` 
 	`<w:sz w:val="20"/><w:szCs w:val="20"/><w:color w:val="111315"/>` +
 	`</w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="100" w:line="320" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>` +
 	`<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>` +
-	`<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:before="200" w:after="100"/><w:pBdr><w:bottom w:val="single" w:sz="6" w:space="4" w:color="D8DDE3"/></w:pBdr></w:pPr><w:rPr><w:b/><w:sz w:val="32"/><w:szCs w:val="32"/></w:rPr></w:style>` +
-	`<w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:before="180" w:after="80"/></w:pPr><w:rPr><w:b/><w:sz w:val="28"/><w:szCs w:val="28"/></w:rPr></w:style>` +
-	`<w:style w:type="paragraph" w:styleId="Heading3"><w:name w:val="heading 3"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:before="140" w:after="60"/></w:pPr><w:rPr><w:b/><w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr></w:style>` +
-	`<w:style w:type="paragraph" w:styleId="Heading4"><w:name w:val="heading 4"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:before="120" w:after="40"/></w:pPr><w:rPr><w:b/><w:sz w:val="21"/><w:szCs w:val="21"/><w:color w:val="57606A"/></w:rPr></w:style>` +
+	`<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/><w:spacing w:before="200" w:after="100"/><w:pBdr><w:bottom w:val="single" w:sz="6" w:space="4" w:color="D8DDE3"/></w:pBdr></w:pPr><w:rPr><w:b/><w:sz w:val="32"/><w:szCs w:val="32"/></w:rPr></w:style>` +
+	`<w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/><w:spacing w:before="180" w:after="80"/></w:pPr><w:rPr><w:b/><w:sz w:val="28"/><w:szCs w:val="28"/></w:rPr></w:style>` +
+	`<w:style w:type="paragraph" w:styleId="Heading3"><w:name w:val="heading 3"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/><w:spacing w:before="140" w:after="60"/></w:pPr><w:rPr><w:b/><w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr></w:style>` +
+	`<w:style w:type="paragraph" w:styleId="Heading4"><w:name w:val="heading 4"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/><w:spacing w:before="120" w:after="40"/></w:pPr><w:rPr><w:b/><w:sz w:val="21"/><w:szCs w:val="21"/><w:color w:val="57606A"/></w:rPr></w:style>` +
 	`</w:styles>`
 
-func buildDocumentXML(body string) string {
+func buildDocumentXML(body string, isLandscape bool) string {
+	sect := fmt.Sprintf(`<w:sectPr><w:pgSz w:w="%d" w:h="%d"/><w:pgMar w:top="%d" w:right="%d" w:bottom="%d" w:left="%d"/></w:sectPr>`,
+		docxPortraitW, docxPortraitH, docxMarginTwips, docxMarginTwips, docxMarginTwips, docxMarginTwips)
+	if isLandscape {
+		sect = fmt.Sprintf(`<w:sectPr><w:pgSz w:w="%d" w:h="%d" w:orient="landscape"/><w:pgMar w:top="%d" w:right="%d" w:bottom="%d" w:left="%d"/></w:sectPr>`,
+			docxPortraitH, docxPortraitW, docxMarginTwips, docxMarginTwips, docxMarginTwips, docxMarginTwips)
+	}
 	return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
 		`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ` +
+		`xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" ` +
 		`xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" ` +
 		`xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing">` +
 		`<w:body>` + body +
-		`<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134"/></w:sectPr>` +
+		sect +
 		`</w:body></w:document>`
 }

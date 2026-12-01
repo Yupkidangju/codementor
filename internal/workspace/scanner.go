@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"io/fs"
@@ -20,8 +21,11 @@ const (
 	DefaultProjectMapDepth = 4
 	// DefaultProjectMapTokens caps project map tokens per spec.md §9.1.
 	DefaultProjectMapTokens = 2000
-	// maxGitIgnoreBytes caps root .gitignore reads against oversized files.
+	// maxGitIgnoreBytes caps a single .gitignore read against oversized files.
 	maxGitIgnoreBytes = 512 * 1024
+	// maxGitIgnoreFiles and maxGitIgnoreTotalBytes bound nested .gitignore loading per scan (FIN-F016).
+	maxGitIgnoreFiles      = 256
+	maxGitIgnoreTotalBytes = 2 * 1024 * 1024
 )
 
 var priorityMapDocs = []string{
@@ -33,17 +37,49 @@ var priorityMapDocs = []string{
 	"pyproject.toml",
 }
 
-// Rescan walks the workspace via os.Root, applying Hard Denylist and .gitignore filters.
+// Rescan walks the workspace via os.Root, applying Hard Denylist and root/nested .gitignore filters.
 func (w *Workspace) Rescan() error {
 	matcher := &GitIgnoreMatcher{}
-	if info, lerr := w.root.Lstat(".gitignore"); lerr == nil && !isReparseOrSymlink(info) && info.Mode().IsRegular() {
-		if f, err := w.root.Open(".gitignore"); err == nil {
-			if fInfo, serr := f.Stat(); serr == nil && !isReparseOrSymlink(fInfo) && fInfo.Mode().IsRegular() && os.SameFile(info, fInfo) {
-				matcher = ParseGitIgnore(io.LimitReader(f, maxGitIgnoreBytes))
-			}
-			_ = f.Close()
+	gitIgnoreCount := 0
+	var gitIgnoreTotalBytes int64
+	loadScopedGitIgnore := func(dirRel string) {
+		if gitIgnoreCount >= maxGitIgnoreFiles || gitIgnoreTotalBytes >= maxGitIgnoreTotalBytes {
+			return
 		}
+		giRel := ".gitignore"
+		if dirRel != "" {
+			giRel = dirRel + "/.gitignore"
+		}
+		info, lerr := w.root.Lstat(giRel)
+		if lerr != nil || isReparseOrSymlink(info) || !info.Mode().IsRegular() {
+			return
+		}
+		f, err := w.root.Open(giRel)
+		if err != nil {
+			return
+		}
+		defer f.Close()
+		fInfo, serr := f.Stat()
+		if serr != nil || isReparseOrSymlink(fInfo) || !fInfo.Mode().IsRegular() || !os.SameFile(info, fInfo) {
+			return
+		}
+		limit := int64(maxGitIgnoreBytes)
+		if rem := maxGitIgnoreTotalBytes - gitIgnoreTotalBytes; rem < limit {
+			limit = rem
+		}
+		if limit <= 0 {
+			return
+		}
+		data, rerr := io.ReadAll(io.LimitReader(f, limit))
+		if rerr != nil {
+			return
+		}
+		gitIgnoreCount++
+		gitIgnoreTotalBytes += int64(len(data))
+		matcher.AddScope(dirRel, bytes.NewReader(data))
 	}
+
+	loadScopedGitIgnore("")
 
 	var entries []FileEntry
 	skipped := 0
@@ -79,6 +115,7 @@ func (w *Workspace) Rescan() error {
 		}
 
 		if d.IsDir() {
+			loadScopedGitIgnore(rel)
 			return nil
 		}
 

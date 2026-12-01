@@ -14,25 +14,69 @@ import (
 )
 
 type anthropicModelsResp struct {
-	Data    []anthropicModelItem `json:"data"`
-	HasMore bool                 `json:"has_more"`
-	LastID  string               `json:"last_id"`
+	Data    []json.RawMessage `json:"data"`
+	HasMore bool              `json:"has_more"`
+	LastID  string            `json:"last_id"`
+}
+
+// capabilityFlag tolerates both compatible-gateway booleans (`true`/`false`)
+// and official Anthropic `/v1/models` capability objects (`{"supported": true, ...}`),
+// leaving `set=false` when null, missing, or unrecognized so defaults are preserved.
+type capabilityFlag struct {
+	set bool
+	val bool
+}
+
+func (c *capabilityFlag) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		*c = capabilityFlag{}
+		return nil
+	}
+	var b bool
+	if err := json.Unmarshal(data, &b); err == nil {
+		*c = capabilityFlag{set: true, val: b}
+		return nil
+	}
+	var obj struct {
+		Supported *bool `json:"supported"`
+		Enabled   *bool `json:"enabled"`
+	}
+	if err := json.Unmarshal(data, &obj); err == nil {
+		if obj.Supported != nil {
+			*c = capabilityFlag{set: true, val: *obj.Supported}
+			return nil
+		}
+		if obj.Enabled != nil {
+			*c = capabilityFlag{set: true, val: *obj.Enabled}
+			return nil
+		}
+		*c = capabilityFlag{}
+		return nil
+	}
+	*c = capabilityFlag{}
+	return nil
+}
+
+type anthropicCapabilities struct {
+	ContextWindow int            `json:"context_window"`
+	MaxTokens     int            `json:"max_tokens"`
+	Vision        capabilityFlag `json:"vision"`
+	ImageInput    capabilityFlag `json:"image_input"`
+	PDF           capabilityFlag `json:"pdf"`
+	PDFInput      capabilityFlag `json:"pdf_input"`
+	ToolUse       capabilityFlag `json:"tool_use"`
+	Tools         capabilityFlag `json:"tools"`
+	Thinking      capabilityFlag `json:"thinking"`
 }
 
 type anthropicModelItem struct {
-	ID             string `json:"id"`
-	DisplayName    string `json:"display_name"`
-	CreatedAt      string `json:"created_at"`
-	MaxInputTokens int    `json:"max_input_tokens"`
-	MaxTokens      int    `json:"max_tokens"`
-	Capabilities   *struct {
-		ContextWindow int   `json:"context_window"`
-		MaxTokens     int   `json:"max_tokens"`
-		Vision        *bool `json:"vision"`
-		PDF           *bool `json:"pdf"`
-		ToolUse       *bool `json:"tool_use"`
-		Thinking      *bool `json:"thinking"`
-	} `json:"capabilities"`
+	ID             string          `json:"id"`
+	DisplayName    string          `json:"display_name"`
+	CreatedAt      string          `json:"created_at"`
+	MaxInputTokens int             `json:"max_input_tokens"`
+	MaxTokens      int             `json:"max_tokens"`
+	Capabilities   json.RawMessage `json:"capabilities"`
 }
 
 func fetchAnthropicModels(ctx context.Context, client *http.Client, baseURL string, key []byte) ([]session.ModelSpec, error) {
@@ -71,7 +115,11 @@ func fetchAnthropicModels(ctx context.Context, client *http.Client, baseURL stri
 			return nil, fmt.Errorf("parse anthropic models JSON: %w", err)
 		}
 
-		for _, m := range parsed.Data {
+		for _, rawItem := range parsed.Data {
+			var m anthropicModelItem
+			if err := json.Unmarshal(rawItem, &m); err != nil {
+				continue
+			}
 			if m.ID == "" {
 				continue
 			}
@@ -86,24 +134,33 @@ func fetchAnthropicModels(ctx context.Context, client *http.Client, baseURL stri
 			supportsTools := true
 			supportsReasoning := false
 
-			if m.Capabilities != nil {
-				if m.Capabilities.ContextWindow > 0 {
-					inputLimit = m.Capabilities.ContextWindow
-				}
-				if m.Capabilities.MaxTokens > 0 {
-					outputLimit = m.Capabilities.MaxTokens
-				}
-				if m.Capabilities.Vision != nil {
-					supportsVision = *m.Capabilities.Vision
-				}
-				if m.Capabilities.PDF != nil {
-					supportsPDF = *m.Capabilities.PDF
-				}
-				if m.Capabilities.ToolUse != nil {
-					supportsTools = *m.Capabilities.ToolUse
-				}
-				if m.Capabilities.Thinking != nil {
-					supportsReasoning = *m.Capabilities.Thinking
+			if len(m.Capabilities) > 0 && string(m.Capabilities) != "null" {
+				var caps anthropicCapabilities
+				if json.Unmarshal(m.Capabilities, &caps) == nil {
+					if caps.ContextWindow > 0 {
+						inputLimit = caps.ContextWindow
+					}
+					if caps.MaxTokens > 0 {
+						outputLimit = caps.MaxTokens
+					}
+					if caps.ImageInput.set {
+						supportsVision = caps.ImageInput.val
+					} else if caps.Vision.set {
+						supportsVision = caps.Vision.val
+					}
+					if caps.PDFInput.set {
+						supportsPDF = caps.PDFInput.val
+					} else if caps.PDF.set {
+						supportsPDF = caps.PDF.val
+					}
+					if caps.ToolUse.set {
+						supportsTools = caps.ToolUse.val
+					} else if caps.Tools.set {
+						supportsTools = caps.Tools.val
+					}
+					if caps.Thinking.set {
+						supportsReasoning = caps.Thinking.val
+					}
 				}
 			}
 

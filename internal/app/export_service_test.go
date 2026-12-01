@@ -129,4 +129,70 @@ func TestExportServiceUIOnlyAndSafety(t *testing.T) {
 	if err != nil || !pdfFallbackRes.FallbackPrintRequired {
 		t.Fatalf("expected FallbackPrintRequired=true, got %+v err=%v", pdfFallbackRes, err)
 	}
+
+	// 5. LastExportDir persistence across saves & fallback when saved dir is deleted.
+	exportDirA := filepath.Join(outDir, "exports_a")
+	exportDirB := filepath.Join(outDir, "exports_b")
+	if err := os.MkdirAll(exportDirA, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(exportDirB, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rt.ExportService.saveDialog = func(_, _, _ string) (string, error) {
+		return filepath.Join(exportDirA, "first.docx"), nil
+	}
+	if _, err := rt.ExportService.ExportDOCX(export.DocxExportRequest{
+		Title:  "DirA",
+		Blocks: []export.ExportBlock{{Kind: export.BlockParagraph, Text: "Alpha"}},
+	}); err != nil {
+		t.Fatalf("ExportDOCX DirA: %v", err)
+	}
+	if got := rt.ExportService.resolveInitialExportDir(); !strings.EqualFold(got, exportDirA) {
+		t.Fatalf("resolveInitialExportDir after DirA save = %q, want %q", got, exportDirA)
+	}
+	if cfg, err := rt.ConfigStore.LoadConfig(); err != nil || !strings.EqualFold(cfg.LastExportDir, exportDirA) {
+		t.Fatalf("persisted LastExportDir = %q (err=%v), want %q", cfg.LastExportDir, err, exportDirA)
+	}
+
+	// Verify fresh ExportService (simulating app restart) restores LastExportDir from config.json.
+	restartedSvc := newExportService(rt)
+	if got := restartedSvc.resolveInitialExportDir(); !strings.EqualFold(got, exportDirA) {
+		t.Fatalf("restarted resolveInitialExportDir = %q, want %q", got, exportDirA)
+	}
+
+	// Save to DirB updates remembered directory, and deleting DirB falls back without returning missing dir.
+	restartedSvc.saveDialog = func(_, _, _ string) (string, error) {
+		return filepath.Join(exportDirB, "second.png"), nil
+	}
+	if _, err := restartedSvc.ExportImage(export.ImageExportRequest{
+		Format:     export.ImagePNG,
+		DataBase64: "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBuf.Bytes()),
+	}); err != nil {
+		t.Fatalf("ExportImage DirB: %v", err)
+	}
+	if got := restartedSvc.resolveInitialExportDir(); !strings.EqualFold(got, exportDirB) {
+		t.Fatalf("resolveInitialExportDir after DirB save = %q, want %q", got, exportDirB)
+	}
+	if err := os.RemoveAll(exportDirB); err != nil {
+		t.Fatal(err)
+	}
+	if got := restartedSvc.resolveInitialExportDir(); strings.EqualFold(got, exportDirB) {
+		t.Fatalf("expected fallback away from deleted directory %q, got %q", exportDirB, got)
+	}
+
+	// 6. NewRuntime startup cleanup removes stale orphan directories in tmp_export.
+	tmpExportDir := filepath.Join(appDir, "tmp_export")
+	staleOrphan := filepath.Join(tmpExportDir, "pdf-stale-orphan")
+	if err := os.MkdirAll(staleOrphan, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rt2, err := NewRuntime(session.NewPaths(appDir), testProtector{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt2.Shutdown()
+	if _, err := os.Stat(staleOrphan); !os.IsNotExist(err) {
+		t.Fatalf("expected NewRuntime startup cleanup to remove stale orphan dir, stat err=%v", err)
+	}
 }

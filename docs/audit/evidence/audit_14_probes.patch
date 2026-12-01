@@ -1,0 +1,777 @@
+diff --git a/internal/app/audit14_pdf_test.go b/internal/app/audit14_pdf_test.go
+new file mode 100644
+--- /dev/null
++++ b/internal/app/audit14_pdf_test.go
+@@ -0,0 +1,100 @@
++package app
++
++import (
++	"codementor/internal/export"
++	"codementor/internal/session"
++	"fmt"
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++	"time"
++)
++
++func TestAudit14PDFService(t *testing.T) {
++	out := os.Getenv("CM_AUDIT14_DIR")
++	if out == "" {
++		t.Fatal("provide a fresh CM_AUDIT14_DIR")
++	}
++	browsers := export.LocateAllSystemBrowsers()
++	if len(browsers) == 0 {
++		t.Fatal("expected installed system browser")
++	}
++	for _, mode := range []string{"control", "retry", "alternate", "concurrent", "control-custom", "concurrent-custom"} {
++		t.Run(mode, func(t *testing.T) {
++			if mode == "alternate" && len(browsers) < 2 {
++				t.Skip("second browser unavailable")
++			}
++			appData := t.TempDir()
++			rt, err := NewRuntime(session.NewPaths(appData), testProtector{})
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer rt.Shutdown()
++			if strings.HasSuffix(mode, "-custom") {
++				cfg, err := rt.ConfigStore.LoadConfig()
++				if err != nil {
++					t.Fatal(err)
++				}
++				cfg.Browser.CustomBrowserPath = browsers[0].Path
++				if err = rt.ConfigStore.SaveConfig(cfg); err != nil {
++					t.Fatal(err)
++				}
++			}
++			file := filepath.Join(out, mode+".pdf")
++			if _, err := os.Stat(file); !os.IsNotExist(err) {
++				t.Fatal("output must be fresh")
++			}
++			rt.ExportService.saveDialog = func(name, filter, pattern string) (string, error) { return file, nil }
++			gate := filepath.Join(t.TempDir(), "gate")
++			trace := filepath.Join(out, mode+".log")
++			t.Setenv("CM_AUDIT14_GATE", gate)
++			t.Setenv("CM_AUDIT14_TRACE", trace)
++			t.Setenv("CM_AUDIT14_FIRST", filepath.Base(browsers[0].Path))
++			t.Setenv("CM_AUDIT14_CASE", strings.TrimSuffix(mode, "-custom"))
++			done := make(chan error, 1)
++			go func() {
++				_, err := rt.ExportService.ExportPDF(export.PDFExportRequest{Title: "Audit document", BodyHTML: "<p>BEGIN_CONTENT</p><p>Actual second paragraph preserved in the final document.</p><p>END_CONTENT</p>"})
++				done <- err
++			}()
++			if strings.HasPrefix(mode, "concurrent") {
++				deadline := time.Now().Add(12 * time.Second)
++				for {
++					if _, err := os.Stat(gate + ".ready"); err == nil {
++						break
++					}
++					if time.Now().After(deadline) {
++						t.Fatal("renderer did not reach the pre-launch checkpoint")
++					}
++					time.Sleep(30 * time.Millisecond)
++				}
++				other, err := NewRuntime(session.NewPaths(appData), testProtector{})
++				if err != nil {
++					t.Fatal(err)
++				}
++				other.Shutdown()
++				if err := os.WriteFile(gate+".continue", []byte("continue"), 0600); err != nil {
++					t.Fatal(err)
++				}
++			}
++			err = <-done
++			tr, _ := os.ReadFile(trace)
++			t.Logf("calls=%q error=%v", strings.TrimSpace(string(tr)), err)
++			if err != nil {
++				t.Errorf("export failed: %v", err)
++				return
++			}
++			cfg, err := rt.ConfigStore.LoadConfig()
++			if err != nil || !strings.EqualFold(cfg.LastExportDir, out) {
++				t.Error("directory not persisted")
++			}
++			entries, err := os.ReadDir(filepath.Join(appData, "tmp_export"))
++			if err != nil || len(entries) != 0 {
++				t.Errorf("remaining work directory count=%d error=%v", len(entries), err)
++			}
++			if !strings.Contains(string(tr), fmt.Sprintf("%s 1", filepath.Base(browsers[0].Path))) {
++				t.Error("missing first browser trace")
++			}
++		})
++	}
++}
+diff --git a/internal/llm/providers/audit14_gemini_test.go b/internal/llm/providers/audit14_gemini_test.go
+new file mode 100644
+--- /dev/null
++++ b/internal/llm/providers/audit14_gemini_test.go
+@@ -0,0 +1,76 @@
++package providers
++
++import (
++	"codementor/internal/advisor"
++	"codementor/internal/browser"
++	"codementor/internal/llm"
++	"context"
++	"encoding/json"
++	"fmt"
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"testing"
++)
++
++func TestAudit14GeminiRequest(t *testing.T) {
++	type declaration struct {
++		Name       string
++		Parameters json.RawMessage
++	}
++	type toolset struct{ FunctionDeclarations []declaration }
++	received := make(chan int, 1)
++	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		var request struct{ Tools []toolset }
++		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || len(request.Tools) != 1 {
++			http.Error(w, "invalid tool declarations", 400)
++			return
++		}
++		validResources, zeroArgs := false, 0
++		for _, decl := range request.Tools[0].FunctionDeclarations {
++			if strings.Contains(string(decl.Parameters), "additionalProperties") {
++				http.Error(w, "unsupported schema keyword", 400)
++				return
++			}
++			if decl.Name == "browser_snapshot" || decl.Name == "browser_console_network" {
++				if len(decl.Parameters) != 0 {
++					http.Error(w, "unexpected zero-argument schema", 400)
++					return
++				}
++				zeroArgs++
++			}
++			if decl.Name == "propose_skill_draft" {
++				var schema struct {
++					Properties map[string]struct {
++						Type  string
++						Items struct{ Properties map[string]json.RawMessage }
++					}
++				}
++				if err := json.Unmarshal(decl.Parameters, &schema); err != nil {
++					http.Error(w, "schema", 400)
++					return
++				}
++				s := schema.Properties["resources"]
++				validResources = strings.EqualFold(s.Type, "array") && len(s.Items.Properties["path"]) > 0 && len(s.Items.Properties["content"]) > 0
++			}
++		}
++		if !validResources || zeroArgs != 2 {
++			http.Error(w, "incomplete schema", 400)
++			return
++		}
++		received <- len(request.Tools[0].FunctionDeclarations)
++		w.Header().Set("Content-Type", "text/event-stream")
++		fmt.Fprint(w, "data: "+`{"candidates":[{"content":{"parts":[{"functionCall":{"name":"propose_skill_draft","args":{"name":"audit-fixture","description":"Example","body":"Sample","resources":[{"path":"references/readme.md","content":"RESOURCE-END"}]}}}]},"finishReason":"STOP"}]}`+"\n\n")
++	}))
++	defer srv.Close()
++	client := GeminiProvider{BaseURL: srv.URL, Vault: setupVault(t), HTTPClient: srv.Client()}
++	opts := advisor.AdvisorToolOptions{EnableSkillProposal: true, EnableSkillRead: true, BrowserMode: browser.ModeLocalPreview, BrowserVision: true}
++	got, err := client.StreamChat(context.Background(), llm.ChatRequest{ModelID: "local-audit", Tools: advisor.AdvisorToolDefsWithOptions(opts), Messages: []llm.Message{{Role: "user", Parts: []llm.ContentPart{{Kind: llm.PartText, Text: "Draft a sample"}}}}}, llm.StreamCallbacks{})
++	if err != nil {
++		t.Fatal(err)
++	}
++	if len(got.ToolCalls) != 1 || got.ToolCalls[0].Name != "propose_skill_draft" || !strings.Contains(got.ToolCalls[0].ArgsJSON, "RESOURCE-END") {
++		t.Fatal("missing tool call or resource")
++	}
++	t.Logf("registered declarations accepted=%d zero-argument schemas omitted=2 returned skill resource=true", <-received)
++}
+diff --git a/audit14-fixture/matrix.cjs b/audit14-fixture/matrix.cjs
+new file mode 100644
+--- /dev/null
++++ b/audit14-fixture/matrix.cjs
+@@ -0,0 +1,66 @@
++const fs=require('node:fs'), path=require('node:path');
++module.exports=async function inspect({page,articles,data,save,output,delay,chart}) {
++ const mapping=JSON.parse(fs.readFileSync(path.join(__dirname,'indices.json')));
++ const article=k=>articles.nth(mapping[k]);
++ data.diagrams={};
++ for(const k of ['repaired','clean','sequence','edges','bad']) {
++   const stage=article(k).locator('.md-visual-stage');
++   await stage.scrollIntoViewIfNeeded();
++   await stage.locator('svg,.md-visual-error,pre').first().waitFor({state:'attached',timeout:8500}).catch(()=>{});
++   data.diagrams[k]=await stage.evaluate(el=>{
++     const svg=el.querySelector('svg');
++     return {rendered:!!svg,id:svg?.id,viewBox:svg?.getAttribute('viewBox'),displayWidth:svg?.getBoundingClientRect().width,
++       labels:svg?Array.from(svg.querySelectorAll('text')).map(t=>t.textContent):[],failure:svg?'':el.innerText.slice(0,240)};
++   });
++ }
++ data.strayDiagrams=await page.evaluate(()=>Array.from(document.body.children).filter(el=>/^dcm-mermaid/.test(el.id)).map(el=>({id:el.id,visible:el.getBoundingClientRect().height>0})));
++ const storeNow=()=>fs.writeFileSync(path.join(path.dirname(output),'ui.json'),JSON.stringify(data,null,2));
++ storeNow();
++ for (const k of ['narrow','wide','repaired']){
++   for(const f of ['docx','pdf','png','jpg']){await save(mapping[k],f,k+'-'+f);storeNow()}
++ }
++ for(const f of ['png','jpg'])await save(mapping.wideAlt,f,'wideAlt-'+f);
++ await save(0,'png','chartNormal',true);
++ await save(mapping.wrap,'png','wrapNormal');
++ const markPrimary=await page.evaluate(()=>{
++    const proto=CanvasRenderingContext2D.prototype;const draw=proto.drawImage, fill=proto.fillText;
++    window.fallbackLog={foreignObject:0,lines:[]};
++    proto.drawImage=function(img,...args){
++      if(img instanceof HTMLImageElement && img.src.startsWith('data:image/svg+xml') && decodeURIComponent(img.src).includes('<foreignObject')){
++        window.fallbackLog.foreignObject++;throw Error('Audit: ordinary foreignObject rendering failure');
++      }
++      return draw.call(this,img,...args)
++    };
++    proto.fillText=function(text,x,y,...args){
++      if(this.canvas.width>=920){
++        const sx=this.getTransform().a, maxX=(x+this.measureText(text).width)*sx;
++        window.fallbackLog.lines.push({text:text.slice(0,15),end:text.slice(-10),chars:text.length,right:maxX,pixelWidth:this.canvas.width});
++      }
++      return fill.call(this,text,x,y,...args)
++    };
++    window.finishFallback=()=>{proto.drawImage=draw;proto.fillText=fill};
++    return true;
++ });
++ for(const f of ['png','jpg'])await save(0,f,'chartFallback-'+f,true);
++ await save(mapping.wrap,'png','wrapFallback');
++ data.fallback=await page.evaluate(()=>{window.finishFallback();return window.fallbackLog});
++ storeNow();
++ await article('oversize').getByRole('button',{name:'저장 ▾',exact:true}).click();
++ await page.getByRole('menuitem',{name:/PNG 이미지/}).click();
++ const err=page.locator('.error-banner');await err.waitFor({timeout:8000}).catch(()=>{});
++ data.heightGuard={error:await err.allTextContents(),saved:fs.existsSync(path.join(output,'capture.png'))};
++ if(await err.locator('button').count()) await err.locator('button').first().click();
++ if(data.heightGuard.saved)fs.renameSync(path.join(output,'capture.png'),path.join(output,'oversize.png'));
++ storeNow();
++ const chip=page.locator('.browser-chip');await chip.click();
++ const pop=page.getByRole('dialog',{name:'Agent Browser 모드 선택'});
++ data.browserNotice={label:await chip.getAttribute('title'),notice:await pop.locator('.bp-search-note').allTextContents()};
++ for(const [btn,tag] of [['검색 설정','search'],['자율 탐색 설정','browser']]) {
++   await pop.getByRole('button',{name:btn,exact:true}).click();
++   const drawer=page.locator('[role="dialog"]').last();
++   data.browserNotice[tag]=await page.locator('button[aria-selected="true"],.settings-tabs button.active,.tabs button.active').allTextContents();
++   data.browserNotice[tag+'Proof']=await page.getByText(tag==='search'?'검색 설정 저장':'Mode A(외부 웹)에서 임의 공인 HTTPS URL 자율 탐색 허용',{exact:false}).count();
++   if(tag==='search'){await page.keyboard.press('Escape'); if(!await chip.isVisible())throw Error('Settings drawer did not close');await chip.click()}
++ }
++ storeNow();
++};
+diff --git a/audit14-fixture/make-matrix.py b/audit14-fixture/make-matrix.py
+new file mode 100644
+--- /dev/null
++++ b/audit14-fixture/make-matrix.py
+@@ -0,0 +1,39 @@
++from pathlib import Path
++import sys,re,json
++w=Path(sys.argv[1]); repo=Path.cwd()
++session=next((w/'run/local/CodeMentor/sessions').rglob('sess_audit10.json'))
++doc=json.loads(session.read_text(encoding='utf-8'))
++pattern=re.search(r'const screenshotDiagram = `([\s\S]+?)`;', (repo/'frontend/scripts/test-mermaid-repair.mjs').read_text(encoding='utf-8'))
++diagram=pattern[1]
++def table(n):
++    hdr=['ROWID','DESCRIPTOR','KIND','STATUS','RIGHTEDGE'][:n]
++    rows=['| '+' | '.join(hdr)+' |','| '+' | '.join(['---']*n)+' |']
++    for i in range(1,73 if n==5 else 5):
++        pieces=[f'R{i:03}',f'검토 설명 column width demonstration number {i}', 'code','ready',f'EDGE{i:03}']
++        rows.append('| '+' | '.join(pieces[:n])+' |')
++    return '\n'.join(rows)
++wide='# Layout proof\n\n'+table(5)+'\n\nFINAL-WIDE'
++def mermaid(code):return '```mermaid\n'+code+'\n```'
++cases={'narrow':'# Portrait proof\n\n'+table(4)+'\n\nFINAL-NARROW','wide':wide,'wideAlt':wide.replace('EDGE072','MMMMMMMM').replace('FINAL-WIDE','WWWWWWWWWWWW'),
++'repaired':'# Architecture\n\n'+mermaid(diagram)+'\n\nFINAL-DIAGRAM',
++'clean':'# Control\n\n'+mermaid('flowchart LR\n A["First"] --> B["Last"]'),
++'sequence':'# Sequence\n\n'+mermaid('sequenceDiagram\n Alice->>Bob: Review'),
++'edges':'# Edges\n\n'+mermaid('flowchart LR\n A[Auth (local)] -->|HTTP (200): OK| B(API: /v1)\n B -. retry (async): 1s .-> C[End]'),
++'bad':'# Original syntax\n\n'+mermaid('flowchart LR\n A --> ]'),
++'wrap':'# Wrapping\n\n'+'W'*200+' WRAP-END',
++'oversize':'# Oversize\n\n```text\n'+'\n'.join('TALLROW%04d'%n for n in range(1150))+'\n```\n\nFINAL-TALL',
++}
++sample=doc['messages'][0]
++index={}
++for key,body in cases.items():
++    index[key]=len(doc['messages'])
++    doc['messages'].append({**sample,'messageId':'audit14_'+key,'content':body})
++session.write_text(json.dumps(doc,ensure_ascii=False),encoding='utf-8')
++(w/'indices.json').write_text(json.dumps(index))
++base=(w/'checks/audit10-fixture/capture.cjs').read_text(encoding='utf-8')
++start=base.index("    await save(0, 'docx', 'wholeDoc');")
++stop=base.index('  } finally {',start)
++base=base[:start]+"""    await require('./matrix.cjs')({page,articles,data,save,output,delay,chart});
++"""+base[stop:]
++base=base.replace('n < 120','n < 850')
++(w/'run-matrix.cjs').write_text(base,encoding='utf-8')
+diff --git a/audit14-fixture/make-print.py b/audit14-fixture/make-print.py
+new file mode 100644
+--- /dev/null
++++ b/audit14-fixture/make-print.py
+@@ -0,0 +1,28 @@
++from pathlib import Path
++import json,sys
++root=Path(sys.argv[1]);src=root/'run';out=root/'print'
++orig=next((src/'local/CodeMentor/sessions').rglob('sess_audit10.json'))
++target=next((out/'local/CodeMentor/sessions').rglob('sess_audit10.json'))
++session=json.loads(orig.read_text(encoding='utf-8'))
++sample=json.loads(target.read_text(encoding='utf-8'))
++sample['messages']=session['messages'][:8]
++target.write_text(json.dumps(sample),encoding='utf-8')
++mod=out/'audit-export-service.go'
++code=mod.read_text(encoding='utf-8')
++anchor='s.saveDialog = func('
++assert code.count(anchor)==1
++mod.write_text(code.replace(anchor,'s.findBrowse = func() (string, string, bool) { return "", "", false }\n\t'+anchor),encoding='utf-8')
++cap=(root/'checks/audit10-fixture/capture.cjs').read_text(encoding='utf-8')
++i=cap.index("    await save(0, 'docx', 'wholeDoc');");j=cap.index('  } finally {',i)
++cap=cap[:i]+"""    await page.evaluate(()=>{window.print=()=>{window.auditPrintCalls=(window.auditPrintCalls||0)+1}});
++    for(const [idx,label] of [[5,'narrow'],[6,'wide']]){
++      await articles.nth(idx).getByRole('button',{name:'저장 ▾',exact:true}).click();
++      await page.getByRole('menuitem',{name:/PDF 문서/}).click();
++      await page.waitForFunction(n=>(window.auditPrintCalls||0)===n,idx-4);
++      const stage=page.locator('#codementor-print-stage');
++      data[label]={rows:await stage.locator('tr').count(),headers:await stage.locator('thead th').count()};
++      await page.pdf({path:path.join(output,label+'.pdf'),preferCSSPageSize:true,printBackground:true});
++      await page.evaluate(()=>window.dispatchEvent(new Event('afterprint')));
++    }
++"""+cap[j:]
++(root/'print.cjs').write_text(cap,encoding='utf-8')
+diff --git a/audit14-fixture/handoff-body.cjs b/audit14-fixture/handoff-body.cjs
+new file mode 100644
+--- /dev/null
++++ b/audit14-fixture/handoff-body.cjs
+@@ -0,0 +1,23 @@
++await articles.first().getByRole('button',{name:/Hand-off 초안/}).click();
++    const drawer=page.locator('[data-drawer="handoff"]');
++    await drawer.waitFor();
++    const editor=drawer.locator('textarea.md-editor');
++    if(!await editor.isVisible())await drawer.getByRole('button',{name:'편집',exact:true}).click();
++    const markdown = '# Handoff proof\n\n한글 표 검증\n\n| A | B | C | D | E |\n| --- | --- | --- | --- | --- |\n| one | two | three | four | five |\n\n```chart\n{"type":"bar","data":{"labels":["Alpha","Beta"],"datasets":[{"label":"Votes","backgroundColor":"#ff0000","data":[2,4]}]}}\n```\n\nHANDOFF-FINAL';
++    await editor.fill(markdown);
++    for(const mode of ['edit','preview']){
++      if(mode==='preview'){
++        await drawer.getByRole('button',{name:'미리보기',exact:true}).click();
++        await drawer.locator('.md-visual-stage canvas').waitFor({state:'attached'});
++        await page.waitForTimeout(500);
++      }
++      for(const fmt of ['docx','pdf','png','jpg']){
++        await drawer.getByRole('button',{name:'저장 ▾',exact:true}).click();
++        await drawer.getByRole('menuitem',{name:names[fmt]}).click();
++        const dest=path.join(output,'capture.'+fmt);
++        for(let n=0;n<850 && !fs.existsSync(dest);n++){const e=await page.locator('.error-banner').allTextContents();if(e.length)throw Error(e.join(' '));await delay(150)}
++        const saved=path.join(output,mode+'.'+fmt);
++        fs.renameSync(dest,saved);
++        data.saves[mode+'-'+fmt]=fs.statSync(saved).size;
++      }
++    }
+diff --git a/audit14-fixture/make-handoff.py b/audit14-fixture/make-handoff.py
+new file mode 100644
+--- /dev/null
++++ b/audit14-fixture/make-handoff.py
+@@ -0,0 +1,6 @@
++from pathlib import Path
++import sys
++p=Path(sys.argv[1])
++base=(p/'checks/audit10-fixture/capture.cjs').read_text(encoding='utf-8')
++a=base.index("    await save(0, 'docx', 'wholeDoc');");b=base.index('  } finally {',a)
++(p/'handoff.cjs').write_text(base[:a]+(p/'handoff-body.cjs').read_text(encoding='utf-8-sig')+'\n'+base[b:],encoding='utf-8')
+diff --git a/audit14-fixture/prepare-retry.py b/audit14-fixture/prepare-retry.py
+new file mode 100644
+--- /dev/null
++++ b/audit14-fixture/prepare-retry.py
+@@ -0,0 +1,36 @@
++from pathlib import Path
++import sys,json
++root=Path(sys.argv[1])
++src=Path.cwd()/'internal/export/pdf_export.go'
++s=src.read_text(encoding='utf-8')
++needle='stdout, stderr, err := runHiddenBrowserCommand(runCtx, validBrowser, args)'
++assert s.count(needle)==1
++s=s.replace(needle, 'stdout, stderr, err := audit14Runner(runCtx, validBrowser, args, workDir, attempt)')
++s += """
++// Audit-only observations and controlled scheduling. All successful rendering uses the real command.
++func audit14Runner(ctx context.Context, exe string, args []string, dir string, attempt int)(string,string,error){
++    kind := os.Getenv("CM_AUDIT14_CASE")
++    trace := os.Getenv("CM_AUDIT14_TRACE")
++    if trace != "" {
++        f,err:=os.OpenFile(trace,os.O_APPEND|os.O_CREATE|os.O_WRONLY,0600)
++        if err!=nil{return "","",err}
++        _,statErr:=os.Stat(filepath.Join(dir,"doc.html"))
++        fmt.Fprintf(f,"%s %d input=%t\\n",filepath.Base(exe),attempt,statErr==nil)
++        f.Close()
++    }
++    if kind=="retry" && attempt==1 {return "","",nil}
++    if kind=="alternate" && strings.EqualFold(filepath.Base(exe),os.Getenv("CM_AUDIT14_FIRST")) {return "","",nil}
++    if kind=="concurrent" && attempt==1 {
++        gate:=os.Getenv("CM_AUDIT14_GATE")
++        if err:=os.WriteFile(gate+".ready",[]byte("ready"),0600);err!=nil{return "","",err}
++        for {
++            if _,err:=os.Stat(gate+".continue");err==nil{break}
++            select {case <-ctx.Done():return "","",ctx.Err();case <-time.After(20*time.Millisecond):}
++        }
++    }
++    return runHiddenBrowserCommand(ctx,exe,args)
++}
++"""
++ov=root/'pdf-audited.go'
++ov.write_text(s,encoding='utf-8')
++(root/'retry-overlay.json').write_text(json.dumps({'Replace':{str(src):str(ov)}}),encoding='utf-8')
+diff --git a/audit14-fixture/verify-findings.py b/audit14-fixture/verify-findings.py
+new file mode 100644
+--- /dev/null
++++ b/audit14-fixture/verify-findings.py
+@@ -0,0 +1,33 @@
++from pathlib import Path
++import json,sys,zipfile
++from io import BytesIO
++from PIL import Image,ImageChops
++from pypdf import PdfReader
++p=Path(sys.argv[1]); out=p/'run/output'
++def red(im):
++    r,g,b=im.convert('RGB').split()
++    high=r.point(lambda x:255 if x>180 else 0)
++    low=lambda x:255 if x<100 else 0
++    return ImageChops.multiply(ImageChops.multiply(high,g.point(low)),b.point(low)).histogram()[255]
++def doc_graph(file):
++    with zipfile.ZipFile(file) as z:
++        return any(red(Image.open(BytesIO(z.read(n))))>0 for n in z.namelist() if n.startswith('word/media/'))
++def pdf_graph(file):
++    return any(red(img.image)>0 for page in PdfReader(file).pages for img in page.images)
++def graph(file):
++    if file.suffix=='.docx':return doc_graph(file)
++    if file.suffix=='.pdf':return pdf_graph(file)
++    return red(Image.open(file))>0
++direct=PdfReader(out/'wide-pdf.pdf');fallback=PdfReader(p/'print/output/wide.pdf')
++ui=json.loads((p/'run/ui.json').read_text(encoding='utf-8'))
++checks={'regular chart':graph(out/'chartNormal.png'),'regular wide PDF':all(pg.mediabox.width>pg.mediabox.height for pg in direct.pages),
++        'fallback branch exercised':ui['fallback']['foreignObject']>=3,
++        '2D PNG chart':graph(out/'chartFallback-png.png'),'2D JPG chart':graph(out/'chartFallback-jpg.jpg'),
++        '2D line bounds':all(v['right']<=v['pixelWidth'] for v in ui['fallback']['lines']),
++        'print fallback wide':all(pg.mediabox.width>pg.mediabox.height for pg in fallback.pages),
++        'print fallback first data row':'R001' in fallback.pages[0].extract_text()}
++for mode in ['preview','edit']:
++    for fmt in ['docx','pdf','png','jpg']:
++        checks[mode+' handoff '+fmt]=graph(p/('handoff/output/'+mode+'.'+fmt))
++for k,v in checks.items(): print(('PASS ' if v else 'FAIL ')+k)
++sys.exit(0 if all(checks.values()) else 1)
+diff --git a/audit14-fixture/replay.ps1 b/audit14-fixture/replay.ps1
+new file mode 100644
+--- /dev/null
++++ b/audit14-fixture/replay.ps1
+@@ -0,0 +1,35 @@
++﻿param([Parameter(Mandatory)][string]$Run,[string]$Python='python',[switch]$Backend)
++$ErrorActionPreference='Stop'
++function Check([string]$step){if ($LASTEXITCODE -ne 0){throw "$step failed ($LASTEXITCODE)"}}
++if (Test-Path -LiteralPath $Run){throw 'Use an unused directory for this audit run'}
++$null=New-Item -Path $Run -ItemType Directory
++$Run=(Get-Item -LiteralPath $Run).FullName
++$checks=Join-Path $Run checks
++$null=New-Item -Path $checks -ItemType Directory
++Copy-Item -LiteralPath 'audit10-fixture' -Destination $checks -Recurse
++foreach ($sample in 'run','print','handoff') {
++ & $Python audit10-fixture/setup-ui.py (Join-Path $Run $sample); Check 'fixture setup'
++}
++foreach ($s in 'matrix.cjs','handoff-body.cjs') {Copy-Item -LiteralPath (Join-Path audit14-fixture $s) -Destination $Run}
++foreach ($s in 'make-matrix.py','make-print.py','make-handoff.py') {& $Python (Join-Path audit14-fixture $s) $Run;Check 'scenario setup'}
++$runDir=Join-Path $Run run
++$printDir=Join-Path $Run print
++$handoffDir=Join-Path $Run handoff
++go build -overlay (Join-Path $runDir 'overlay.json') -tags 'server,production' -trimpath -buildvcs=false -o (Join-Path $runDir 'audit-server.exe') .
++Check 'Wails server build'
++Copy-Item -LiteralPath (Join-Path $runDir 'audit-server.exe') -Destination $handoffDir
++go build -overlay (Join-Path $printDir 'overlay.json') -tags 'server,production' -trimpath -buildvcs=false -o (Join-Path $printDir 'audit-server.exe') .
++Check 'print server build'
++node (Join-Path $Run 'run-matrix.cjs') $runDir;Check 'output menu'
++node (Join-Path $Run 'print.cjs') $printDir;Check 'print menu'
++node (Join-Path $Run 'handoff.cjs') $handoffDir;Check 'handoff menu'
++& $Python audit14-fixture/verify-findings.py $Run
++$matrixCode=$LASTEXITCODE
++if($Backend){
++  & $Python audit14-fixture/prepare-retry.py $Run;Check 'renderer instrumentation'
++  $env:CM_AUDIT14_DIR=Join-Path $Run engine
++  $null=New-Item -Path $env:CM_AUDIT14_DIR -ItemType Directory
++  go test -p=1 -count=1 -v -overlay (Join-Path $Run 'retry-overlay.json') -run '^TestAudit14PDFService$' ./internal/app
++  if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
++}
++exit $matrixCode
+diff --git a/audit14-fixture/native-uia.ps1 b/audit14-fixture/native-uia.ps1
+new file mode 100644
+--- /dev/null
++++ b/audit14-fixture/native-uia.ps1
+@@ -0,0 +1,62 @@
++﻿param([string]$Root,[string]$Executable,[int]$Pass=1)
++$ErrorActionPreference='Stop'
++Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
++$env:LOCALAPPDATA=Join-Path $Root 'local'
++$env:APPDATA=Join-Path $Root 'roaming'
++$desktop=[Windows.Automation.AutomationElement]::RootElement
++$scope=[Windows.Automation.TreeScope]
++$app=Start-Process -FilePath $Executable -WorkingDirectory $Root -WindowStyle Normal -PassThru
++function Elements {
++  $window=$desktop.FindFirst($scope::Children,[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ProcessIdProperty,$app.Id))
++  if ($null -eq $window){return}
++  $window.FindAll($scope::Descendants,[Windows.Automation.Condition]::TrueCondition)
++}
++function Find-ByName([string]$Regex) {
++  $stop=[DateTime]::UtcNow.AddSeconds(18)
++  do{
++    $items=@(Elements)
++    $found=$items | Where-Object {$_.Current.Name -match $Regex -and $_.Current.IsEnabled} | Select-Object -First 1
++    if ($found){return $found}
++    Start-Sleep -Milliseconds 350
++  }while([DateTime]::UtcNow -lt $stop)
++  $items | ForEach-Object { [PSCustomObject]@{name=$_.Current.Name;type=$_.Current.ControlType.ProgrammaticName;id=$_.Current.AutomationId} } | ConvertTo-Json -Depth 3 | Out-File (Join-Path $Root 'tree.json') -Encoding UTF8
++  throw "No UIA element matching $Regex"
++}
++function Click-Element($Element){
++  $invoke=$null
++  if($Element.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$invoke)){
++    $invoke.Invoke();return
++  }
++  $expand=$null
++  if($Element.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern,[ref]$expand)){
++    $expand.Expand();return
++  }
++  throw ('Unsupported UIA control '+$Element.Current.ControlType.ProgrammaticName)
++}
++try {
++  $null=Find-ByName 'Export review|FINALMARK|Export sample'
++  $dest=Join-Path $Root 'output/Selected Folder'
++  if(!(Test-Path -LiteralPath $dest)) { New-Item -ItemType Directory -Path $dest | Out-Null }
++  $steps=if($Pass -eq 1){@('nativeWord','nativePDF')}else{@('afterRestart')}
++  foreach ($label in $steps){
++    $fmt=@{nativeWord='docx';nativePDF='pdf';afterRestart='png'}[$label]
++    $regex=@{docx='Word 문서';pdf='PDF 문서';png='PNG 이미지'}[$fmt]
++    $mode=if($Pass -eq 1){'save'}else{'cancel'}
++    $save=Find-ByName '^저장 ▾$'
++    Click-Element $save
++    $choice=Find-ByName $regex
++    Click-Element $choice
++    $target=Join-Path $dest ($label+'.'+$fmt)
++    if($mode -eq 'save' -and (Test-Path -LiteralPath $target)){throw 'Use a fresh native fixture'}
++    $record=Join-Path $Root ('output/'+$label+'-dialog.json')
++    & (Join-Path $PSScriptRoot 'dialog.ps1') -AppProcess $app.Id -Action $mode -Target $target -Record $record
++    if ($mode -eq 'save') {
++      $stop=[DateTime]::UtcNow.AddSeconds(40)
++      while (!(Test-Path -LiteralPath $target) -and [DateTime]::UtcNow -lt $stop){Start-Sleep -Milliseconds 250}
++      if (!(Test-Path -LiteralPath $target)){throw "No output: $label"}
++    }
++    Start-Sleep -Milliseconds 400
++  }
++}finally{
++  if (!$app.HasExited){[void]$app.CloseMainWindow();if (!$app.WaitForExit(3000)){$app.Kill();$app.WaitForExit()}}
++}
+diff --git a/audit14-fixture/dialog.ps1 b/audit14-fixture/dialog.ps1
+new file mode 100644
+--- /dev/null
++++ b/audit14-fixture/dialog.ps1
+@@ -0,0 +1,66 @@
++﻿param([int]$AppProcess,[string]$Action,[string]$Target,[string]$Record)
++$ErrorActionPreference='Stop'
++Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
++if (!('OwnedWindows' -as [type])) {
++Add-Type -TypeDefinition @"
++using System;
++using System.Collections.Generic;
++using System.Text;
++using System.Runtime.InteropServices;
++public class OwnedWindows {
++    private delegate bool Callback(IntPtr h,IntPtr data);
++    [DllImport("user32.dll")] private static extern bool EnumWindows(Callback cb,IntPtr d);
++    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
++    [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern int GetWindowText(IntPtr h,StringBuilder s,int max);
++    [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr h,StringBuilder s,int max);
++    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
++    public static IntPtr[] List(int pid){var result=new List<IntPtr>();EnumWindows((h,d)=>{uint id;GetWindowThreadProcessId(h,out id);if(id==pid)result.Add(h);return true;},IntPtr.Zero);return result.ToArray();}
++    public static string Name(IntPtr h){var s=new StringBuilder(256);GetWindowText(h,s,256);return s.ToString();}
++    public static string Kind(IntPtr h){var s=new StringBuilder(256);GetClassName(h,s,256);return s.ToString();}
++}
++"@
++
++}
++$U=[Windows.Automation.AutomationElement]
++$tree=[Windows.Automation.TreeScope]
++$cond=[Windows.Automation.AndCondition]::new(
++    [Windows.Automation.PropertyCondition]::new($U::ProcessIdProperty,$AppProcess),
++    [Windows.Automation.PropertyCondition]::new($U::ClassNameProperty,'#32770'))
++$deadline=[DateTime]::UtcNow.AddSeconds(15)
++do {
++  $h = [OwnedWindows]::List($AppProcess) | Where-Object { [OwnedWindows]::Kind($_) -eq '#32770' -and [OwnedWindows]::IsWindowVisible($_) } | Select-Object -First 1
++  $window=if($h){$U::FromHandle($h)}else{$null}
++  if ($window) { break }
++  Start-Sleep -Milliseconds 180
++} while ([DateTime]::UtcNow -lt $deadline)
++if (!$window) {
++  $rows=@(foreach ($h in [OwnedWindows]::List($AppProcess)) {
++     $el=$U::FromHandle($h)
++     $items=$el.FindAll($tree::Descendants,[Windows.Automation.Condition]::TrueCondition)
++     [pscustomobject]@{title=[OwnedWindows]::Name($h);class=[OwnedWindows]::Kind($h); controls=@($items|ForEach-Object {$_.Current.Name}|Where-Object {$_ -match '저장|실패|오류|문서|Word|파일 이름|확인|선택'})}
++  })
++  $rows | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $Record -Encoding UTF8
++  throw 'Save dialog was not found for the audit process'
++}
++if (!('FileUI' -as [type])) {Add-Type -Path (Join-Path $PSScriptRoot 'fileui.cs')}
++$deadline=[DateTime]::UtcNow.AddSeconds(8)
++do{
++ $kids=[FileUI]::Children($h)
++ $editH=$kids | Where-Object { [FileUI]::Kind($_) -eq 'Edit' -and [FileUI]::GetDlgCtrlID($_) -eq 1001 } | Select-Object -First 1
++ $id=if($Action -eq 'save'){1}else{2}
++ $buttonH=$kids | Where-Object { [FileUI]::Kind($_) -eq 'Button' -and [FileUI]::GetDlgCtrlID($_) -eq $id } | Select-Object -First 1
++ if ($buttonH -and ($editH -or $Action -eq 'cancel')){break}
++ Start-Sleep -Milliseconds 250
++}while([DateTime]::UtcNow -lt $deadline)
++$nodes=$window.FindAll($tree::Descendants,[Windows.Automation.Condition]::TrueCondition)
++$locations=@($nodes | ForEach-Object { $_.Current.Name } | Where-Object {$_ -match '^(주소|Address)\s*:'})
++$nativePath=@($kids|ForEach-Object {[FileUI]::Title($_)}|Where-Object {$_ -match '^(주소|Address)\s*:'})
++[pscustomobject]@{initialFolder=@($locations+$nativePath|Select-Object -Unique);editFound=[bool]$editH;buttonFound=[bool]$buttonH} | ConvertTo-Json | Set-Content -LiteralPath $Record -Encoding UTF8
++if(!$buttonH -or (!$editH -and $Action -eq 'save')){
++ @($kids|ForEach-Object { '{0} {1} {2}' -f [FileUI]::Kind($_),[FileUI]::GetDlgCtrlID($_),[FileUI]::GetDlgCtrlID([FileUI]::GetParent($_)) }) | Set-Content -LiteralPath ($Record+'.structure') -Encoding UTF8
++ throw 'Native file controls missing'
++}
++if($Action -eq 'save'){
++ [void][FileUI]::SendMessage($editH,0x000C,[IntPtr]::Zero,$Target)
++}
++if(![FileUI]::PostMessage($buttonH,0x00F5,[IntPtr]::Zero,[IntPtr]::Zero)){throw 'Native button click failed'}
+diff --git a/audit14-fixture/fileui.cs b/audit14-fixture/fileui.cs
+new file mode 100644
+--- /dev/null
++++ b/audit14-fixture/fileui.cs
+@@ -0,0 +1,18 @@
++using System;
++using System.Text;
++using System.Collections.Generic;
++using System.Runtime.InteropServices;
++public class FileUI {
++ delegate bool EnumProc(IntPtr h, IntPtr v);
++ [DllImport("user32")] static extern bool EnumChildWindows(IntPtr h,EnumProc e,IntPtr v);
++ [DllImport("user32")] public static extern IntPtr GetParent(IntPtr h);
++ [DllImport("user32")] public static extern int GetDlgCtrlID(IntPtr h);
++ [DllImport("user32",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h,StringBuilder b,int n);
++ [DllImport("user32",CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h,StringBuilder b,int n);
++ [DllImport("user32",CharSet=CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr h,uint m,IntPtr w,string s);
++ [DllImport("user32")] public static extern bool PostMessage(IntPtr h,uint m,IntPtr w,IntPtr l);
++ public static string Kind(IntPtr h){var b=new StringBuilder(128);GetClassName(h,b,128);return b.ToString();}
++ public static string Title(IntPtr h){var b=new StringBuilder(1024);GetWindowText(h,b,1024);return b.ToString();}
++ public static IntPtr[] Children(IntPtr h){var a=new List<IntPtr>();EnumChildWindows(h,(c,d)=>{a.Add(c);return true;},IntPtr.Zero);return a.ToArray();}
++ public static bool InFileBox(IntPtr h,IntPtr stop){for(IntPtr cur=h;cur!=IntPtr.Zero && cur!=stop;cur=GetParent(cur)){int id=GetDlgCtrlID(cur);if(id==1148 || id==1152) return true;}return false;}
++}
+diff --git a/audit14-fixture/word-read.ps1 b/audit14-fixture/word-read.ps1
+new file mode 100644
+--- /dev/null
++++ b/audit14-fixture/word-read.ps1
+@@ -0,0 +1,29 @@
++﻿param([string]$Root)
++$ErrorActionPreference='Stop'
++$trace=Join-Path $Root 'word-read.log'
++$report=Join-Path $Root 'word-read.json'
++$word=New-Object -ComObject Word.Application
++$word.Visible=$false
++$word.DisplayAlerts=0
++$word.AutomationSecurity=3
++$list=@()
++try{
++ foreach($label in @('control','narrow','wide','repaired')){
++  $f=if($label -eq 'control'){Join-Path $Root 'word-control.docx'}else{Join-Path $Root ('run/output/'+$label+'-docx.docx')}
++  Add-Content $trace ('open '+$label)
++  $doc=$word.Documents.Open($f,$false,$true,$false)
++  try{
++   Add-Content $trace ('opened '+$label)
++   $body=[string]$doc.Content.Text
++   $tab=$doc.Tables
++   $rowCount=0;$colCount=0;$last='';$repeat=$null
++   if($tab.Count -gt 0){
++    $tbl=$tab.Item(1);$rowCount=$tbl.Rows.Count;$colCount=$tbl.Columns.Count
++    $last=[string]$tbl.Cell($rowCount,$colCount).Range.Text
++    $repeat=$tbl.Rows.Item(1).HeadingFormat
++   }
++   $list+= [pscustomobject]@{label=$label;tables=$tab.Count;rows=$rowCount;columns=$colCount;lastCell=$last.Trim([char]13,[char]7);tail=$body.Substring([Math]::Max(0,$body.Length-32));pictures=$doc.InlineShapes.Count;widthPt=$doc.PageSetup.PageWidth;heightPt=$doc.PageSetup.PageHeight;headerRepeats=$repeat}
++   $list | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath $report -Encoding UTF8
++  }finally{$doc.Close(0)}
++ }
++}finally{$word.Quit()}
+diff --git a/audit14-fixture/word-pages.ps1 b/audit14-fixture/word-pages.ps1
+new file mode 100644
+--- /dev/null
++++ b/audit14-fixture/word-pages.ps1
+@@ -0,0 +1,33 @@
++﻿param([string]$Root)
++$ErrorActionPreference='Stop'
++$dir=Join-Path $Root 'word-pages'
++New-Item -ItemType Directory -Path $dir -ErrorAction Stop | Out-Null
++Add-Type -AssemblyName System.Drawing
++$app=New-Object -ComObject Word.Application
++$app.Visible=$false
++$app.DisplayAlerts=0
++$app.AutomationSecurity=3
++try{
++ foreach($label in 'narrow','wide','repaired'){
++  $doc=$app.Documents.Open((Join-Path $Root ('run/output/'+$label+'-docx.docx')),$false,$true,$false)
++  try{
++   Add-Content (Join-Path $dir 'progress.txt') ('opened '+$label)
++   $doc.ActiveWindow.View.Type=3
++   $pages=$doc.ActiveWindow.Panes.Item(1).Pages
++   $count=$pages.Count
++   Add-Content (Join-Path $dir 'progress.txt') ($label+' pages='+$count)
++   for($n=1;$n -le $count;$n++){
++     $raw=[byte[]]$pages.Item($n).EnhMetaFileBits
++     $stream=[IO.MemoryStream]::new($raw)
++     $image=[Drawing.Imaging.Metafile]::new($stream)
++     $bmp=[Drawing.Bitmap]::new(900,[int](900*$doc.PageSetup.PageHeight/$doc.PageSetup.PageWidth))
++     $g=[Drawing.Graphics]::FromImage($bmp)
++     try{
++       $g.Clear([Drawing.Color]::White)
++       $g.DrawImage($image,0,0,$bmp.Width,$bmp.Height)
++       $bmp.Save((Join-Path $dir ($label+'-'+$n+'.png')),[Drawing.Imaging.ImageFormat]::Png)
++     }finally{$g.Dispose();$bmp.Dispose();$image.Dispose();$stream.Dispose()}
++   }
++  }finally{$doc.Close(0)}
++ }
++}finally{$app.Quit()}
+diff --git a/audit14-fixture/raster-prep.py b/audit14-fixture/raster-prep.py
+new file mode 100644
+--- /dev/null
++++ b/audit14-fixture/raster-prep.py
+@@ -0,0 +1,13 @@
++from PIL import Image
++from pathlib import Path
++import sys
++w=Path(sys.argv[1])
++p=w/'run/output'
++d=w/'raster'
++d.mkdir(exist_ok=True)
++for pattern in ('wide-png.png','wide-jpg.jpg','wideAlt-png.png','wideAlt-jpg.jpg','wrapFallback.png','wrapNormal.png','repaired-png.png'):
++    im=Image.open(p/pattern).convert('RGB')
++    crop=im.crop((0,max(0,im.height-490),im.width,im.height))
++    crop.save(d/(Path(pattern).stem+'-bottom.png'))
++    if pattern.startswith('wide-'):
++        im.crop((0,0,im.width,min(im.height,400))).save(d/(Path(pattern).stem+'-top.png'))
+diff --git a/audit14-fixture/ocr.ps1 b/audit14-fixture/ocr.ps1
+new file mode 100644
+--- /dev/null
++++ b/audit14-fixture/ocr.ps1
+@@ -0,0 +1,29 @@
++﻿param([string]$Dir)
++$ErrorActionPreference='Stop'
++Add-Type -AssemblyName System.Runtime.WindowsRuntime
++$null=[Windows.Storage.StorageFile,Windows.Storage,ContentType=WindowsRuntime]
++$null=[Windows.Storage.Streams.IRandomAccessStream,Windows.Storage.Streams,ContentType=WindowsRuntime]
++$null=[Windows.Graphics.Imaging.BitmapDecoder,Windows.Graphics.Imaging,ContentType=WindowsRuntime]
++$null=[Windows.Graphics.Imaging.SoftwareBitmap,Windows.Graphics.Imaging,ContentType=WindowsRuntime]
++$null=[Windows.Media.Ocr.OcrEngine,Windows.Foundation,ContentType=WindowsRuntime]
++$null=[Windows.Globalization.Language,Windows.Globalization,ContentType=WindowsRuntime]
++$method=[System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {$_.Name -eq 'AsTask' -and $_.IsGenericMethod -and $_.GetGenericArguments().Count -eq 1 -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'} | Select-Object -First 1
++function Await-Result($op,[Type]$type){
++ $task=$method.MakeGenericMethod($type).Invoke($null,@($op))
++ if(!$task.Wait(20000)){throw 'OCR timeout'}
++ $task.Result
++}
++$engine=[Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage([Windows.Globalization.Language]::new('en-US'))
++if (!$engine){$engine=[Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()}
++if (!$engine){throw 'No local OCR recognizer'}
++$result=@{}
++foreach($img in Get-ChildItem -LiteralPath $Dir -File -Filter '*.png'){
++ $file=Await-Result ([Windows.Storage.StorageFile]::GetFileFromPathAsync($img.FullName)) ([Windows.Storage.StorageFile])
++ $stream=Await-Result ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
++ try{
++   $dec=Await-Result ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
++   $bmp=Await-Result ($dec.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
++   try{$res=Await-Result ($engine.RecognizeAsync($bmp)) ([Windows.Media.Ocr.OcrResult]);$result[$img.Name]=$res.Text}finally{$bmp.Dispose()}
++ }finally{$stream.Dispose()}
++}
++$result | ConvertTo-Json | Out-File (Join-Path $Dir 'ocr.json') -Encoding UTF8

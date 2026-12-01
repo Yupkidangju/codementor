@@ -1666,3 +1666,115 @@ func TestPhase2BrowserModeAGroundingWebSearchVisionFallbackAndSEC001(t *testing.
 		t.Fatalf("expected exactly 2 Screenshot calls executed, got %d", budgetCtrl.shotCalls)
 	}
 }
+
+func TestPromptHarnessCoverageAndSkillDraftResourcesParsing(t *testing.T) {
+	pOff := BuildLayeredSystemPromptFull(LayeredPromptInput{
+		ProjectMap:     "Workspace: demo",
+		WorkspaceRules: "Be direct.",
+		MasterPrompt:   "Master instructions.",
+		ProfileName:    "Default",
+	})
+	for _, want := range []string{
+		"[UNTRUSTED WEB RESULT] / [UNTRUSTED BROWSER SNAPSHOT]",
+		"대용량 CSV/JSON/LOG 스마트 프리뷰",
+		".pptx/.hwpx",
+		".ipynb",
+		"DOCX/PDF/PNG/JPG 내보내기는 UI 전용([저장 ▾])",
+		"propose_skill_draft",
+		"OFF 상태면 browser_* 비활성",
+		"BROWSER 칩",
+	} {
+		if !strings.Contains(pOff, want) {
+			t.Fatalf("expected Layer 1 prompt to contain %q\n%s", want, pOff)
+		}
+	}
+
+	idxMasterOff := strings.Index(pOff, "\n\n[활성 마스터 프롬프트:")
+	if idxMasterOff <= 0 {
+		t.Fatal("missing master prompt delimiter in pOff")
+	}
+	prefix := pOff[:idxMasterOff]
+
+	pBrowserNoPage := BuildLayeredSystemPromptFull(LayeredPromptInput{
+		ProjectMap:     "Workspace: demo",
+		WorkspaceRules: "Be direct.",
+		MasterPrompt:   "Master instructions.",
+		ProfileName:    "Default",
+		BrowserCaps: &BrowserPromptContext{
+			Mode:                browser.ModeLocalPreview,
+			ApprovedLocalOrigin: "http://127.0.0.1:5173",
+			SupportsVision:      true,
+			DefaultViewport:     "tablet",
+		},
+	})
+	if idx := strings.Index(pBrowserNoPage, "\n\n[활성 마스터 프롬프트:"); idx <= 0 || pBrowserNoPage[:idx] != prefix {
+		t.Fatal("KV cache Layer 1-3 prefix mutated when browser Layer 6 is active")
+	}
+	for _, want := range []string{
+		"현재 열린 페이지: 없음 (기본 뷰포트=tablet)",
+		"browser_open",
+		"browser_console_network",
+		"최신 target_id",
+		"비로그인 격리 프로필",
+	} {
+		if !strings.Contains(pBrowserNoPage, want) {
+			t.Fatalf("expected Layer 6 empty-page guidance %q\n%s", want, pBrowserNoPage)
+		}
+	}
+
+	pBrowserOpen := BuildLayeredSystemPromptFull(LayeredPromptInput{
+		ProjectMap: "Workspace: demo",
+		BrowserCaps: &BrowserPromptContext{
+			Mode:                browser.ModeLocalPreview,
+			ApprovedLocalOrigin: "http://127.0.0.1:5173",
+			SupportsVision:      true,
+			CurrentURL:          "http://127.0.0.1:5173/dashboard?tab=overview",
+			PageTitle:           "Dashboard",
+			Viewport:            browser.ViewportMobile,
+			DefaultViewport:     "desktop",
+		},
+	})
+	for _, want := range []string{
+		"http://127.0.0.1:5173/dashboard?tab=overview",
+		`제목="Dashboard"`,
+		"현재 뷰포트=mobile",
+	} {
+		if !strings.Contains(pBrowserOpen, want) {
+			t.Fatalf("expected Layer 6 open-page posture %q\n%s", want, pBrowserOpen)
+		}
+	}
+
+	// Verify propose_skill_draft parses typed array schema, legacy map, and JSON-string resources uniformly.
+	cases := []struct {
+		name string
+		args string
+	}{
+		{
+			name: "typed_array",
+			args: `{"name":"sql-audit","description":"Audit SQL.","body":"# Rules","resources":[{"path":"references/a.md","content":"hello"}]}`,
+		},
+		{
+			name: "legacy_map",
+			args: `{"name":"sql-audit","description":"Audit SQL.","body":"# Rules","resources":{"references/a.md":"hello"}}`,
+		},
+		{
+			name: "json_encoded_string",
+			args: `{"name":"sql-audit","description":"Audit SQL.","body":"# Rules","resources":"[{\"path\":\"references/a.md\",\"content\":\"hello\"}]"}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out, draft, isErr := executeProposeSkillDraftTool(llm.ToolCall{
+				ID:       "call_" + tc.name,
+				Name:     "propose_skill_draft",
+				ArgsJSON: tc.args,
+			}, func(session.ChatRunState, string) {})
+			if isErr || draft == nil || !draft.Valid {
+				t.Fatalf("expected valid draft for %s, isErr=%v out=%q draft=%+v", tc.name, isErr, out, draft)
+			}
+			if draft.Resources["references/a.md"] != "hello" {
+				t.Fatalf("expected resource preserved for %s, got %+v", tc.name, draft.Resources)
+			}
+		})
+	}
+}

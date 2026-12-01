@@ -3,6 +3,51 @@
 All notable changes to **CodeMentor** will be documented in this file.  
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.1] - 2026-12-02 (Audit #14 & Multi-Audit #1 Hardening Release)
+
+### Fixed (멀티 감사 1회 `final_audit_report_1.md` 시정)
+- **세션·Hand-off·스킬 동시성 및 실패 원자성 강화 (`FIN-F001`~`FIN-F005`)**:
+  - `SessionStore.Update` 필드 단위 병합으로 원격 파일 정리(`CleanupRemoteFiles`)와 채팅 저장/삭제 경합 유실·부활 방지(`FIN-F001`)
+  - Hand-off 수정·삭제 시 레지스트리 쓰기 실패하면 디스크 파일 역복구·임시 휴지통 복원(`FIN-F002`), 스킬 덮어쓰기 스테이징 디렉터리 선검증·원자 교체(`FIN-F003`)
+  - `ChatMessage.FinishReason` 영속화 및 `truncated`/`blocked` 상태·UI 배지·Hand-off 경고 배너 보존(`FIN-F004`), 3사 어댑터 WHATWG 다중 행 `data:` SSE 프레이밍·손상 JSON 오류 보존(`FIN-F005`)
+- **제공자 계약·문서 추출·`.gitignore` 정확성 (`FIN-F006`~`FIN-F010`, `FIN-F016`)**:
+  - Anthropic `/v1/models` 객체/불리언 혼합 `capabilities` 파싱(`FIN-F006`), `thinking`+`signature`+`redacted_thinking` 블록 순서 보존 왕복(`FIN-F007`), `max_tokens <= effectiveOutputLimit` 강제 및 사전 거부(`FIN-F008`)
+  - OpenAI 호환 `o1`/`o3`/`o4`/`gpt-5` `max_completion_tokens` 선택 및 400 자동 적응(`FIN-F009`), XLSX 미계산 수식 `[formula <좌표>: =<수식> (uncached)]` 보존(`FIN-F010`), 중첩 하위 `.gitignore` 스캔/읽기/검색/첨부 전수 적용(`FIN-F016`)
+- **내보내기 충실도·수식·PDF 텍스트·중복 제목·충돌 UX (`FIN-F011`~`FIN-F015`, `FIN-F017`~`FIN-F018`, `A04-F004`)**:
+  - `blockquote`/`list` 내부 중첩 차트·이미지 순서·색상 보존(`FIN-F011`), 수식 원문(`data-math-tex`)·단일 `<math>`·DOCX `<m:oMath>`·Unicode 읽기용 포맷 일원화(`FIN-F012`), Shadow DOM CSS 격리 높이 측정으로 `<foreignObject>` PNG/JPG 꼬리 잘림 제거(`FIN-F013`)
+  - PDF 폰트 폭/커서 기반 단어 경계 판별로 영단어 내부 공백 제거(`FIN-F014`)·단문 안내 보강(`A04-F004`), `read_file` 정확한 전체 줄 수/하한 표기(`FIN-F015`), 첫 Markdown 제목 중복 헤더 제거(`FIN-F017`), 동날 Hand-off 초안 슬러그 자동 순번 제안 및 한국어 안내(`FIN-F018`)
+
+### Fixed (14차 감사 `audit_report_14.md` 시정)
+- **Hand-off 편집 탭 4형식 차트·다이어그램 동등 내보내기 (`IMP-F022`, `frontend/src/components/HandoffDrawer.svelte`, `frontend/src/lib/richRender.ts`, `frontend/src/lib/clipboard.ts`, `frontend/src/App.svelte`)**:
+  - `renderVisualsInContainer`/`destroyVisualsInContainer` 및 비동기 오프스크린 렌더링 라이프사이클(`withRenderedHandoffSource`)을 도입해 편집 탭·미리보기 탭 모두 `DOCX`/`PDF`/`PNG`/`JPG` 저장 및 서식 복사 전에 `Chart.js`/`Mermaid` 시각물 렌더링 완료를 대기·정리하며, 파싱 오류 블록(`.md-visual-error`)은 오류 제목과 원문 코드를 보존
+- **`PNG`/`JPG` 2D 캔버스 폴백 이미지 렌더링·폰트 일치 래핑·높이 한도 가드 (`DBG-F024`, `frontend/src/lib/exportCapture.ts`)**:
+  - `foreignObject` 렌더 실패 폴백(`renderBlocksCanvasFallback`)이 이미 인라인화된 `image_png` 차트·다이어그램 비트맵을 디코드·배치(`drawImage`)하고, 측정(`probeCtx`)과 그리기(`ctx`) 폰트를 일치시켜 오른쪽 텍스트 잘림 없이 래핑(`right <= pixelWidth`)하며, 텍스트+이미지 합산 높이 `16,384 px` 초과 시 절단 저장 대신 오류를 반환
+- **동시 기동 시 진행 중 헤드리스 PDF 작업 디렉터리 보호 (`DBG-F025`, `internal/export/pdf_export.go`, `internal/export/lock_windows.go`, `internal/export/lock_other.go`)**:
+  - 작업 디렉터리(`tmp_export/pdf-*`) 생성 전 형제 OS 배타 잠금 파일(`pdf-*.lock`) 선행 획득 및 프로세스 내 활성 맵 보호를 적용해 동시 인스턴스 `CleanupStaleExportTemp`가 활성 작업의 `doc.html`/디렉터리를 삭제하지 않도록 차단하면서 비정상 종료 고아 디렉터리와 잠금 파일은 정상 회수
+- **인쇄 폴백 5열 가로 방향 및 1페이지 표 시작 보정 (`IMP-F023`, `frontend/src/lib/exportCapture.ts`, `frontend/src/styles/tokens.css`)**:
+  - `triggerIsolatedPrint`가 `5`열 이상 표 감지 시 `@page { size: A4 landscape; margin: 14mm; }`를 동적 주입하고, `#codementor-print-stage`의 `table`/`pre` `break-inside: avoid`를 해제·`thead { display: table-header-group; }`·`tr { break-inside: avoid; }`를 적용해 1페이지 제목 직후 1행부터 출력
+
+### Fixed
+- **Gemini 도구 선언 JSON Schema HTTP 400 수정 (`internal/llm/providers/gemini.go`, `internal/advisor/modes.go`, `internal/advisor/loop.go`)**:
+  - `propose_skill_draft.resources`의 `additionalProperties` 사용으로 Gemini `v1beta` API에서 발생하던 `HTTP 400 INVALID_ARGUMENT (Unknown name "additionalProperties")` 오류를 수정하고, `resources`를 `{path, content}` 객체 배열 스키마로 교체(`parseSkillDraftResources`는 배열·레거시 맵·JSON 문자열 모두 호환 파싱)
+  - `buildGeminiPayload`에 `sanitizeGeminiToolParameters`를 도입해 Gemini 미지원 키워드(`additionalProperties`, `$schema`, `$defs`, `default` 등)를 재귀 제거하고, 무인자 도구(`browser_snapshot`, `browser_console_network`)의 빈 루트 `object` `parameters` 생략 및 중첩 빈 `object`의 문자열 스키마 변환을 적용(원본 `ToolDef.Parameters` 및 Anthropic/OpenAI 스키마 비변경)
+- **Mermaid Flowchart/Graph 파싱 실패 자동 보정 폴백 (`frontend/src/lib/mermaidRepair.ts`, `frontend/src/lib/richRender.ts`, `internal/advisor/modes.go`)**:
+  - 1차 `mermaid.render()` 실패 시에만 `repairMermaidForRender`가 동작해 `A[...]`/`B(...)` 등 미인용 노드·`subgraph`·엣지 라벨의 괄호/콜론/슬래시 등 특수문자를 큰따옴표로 보정해 1회 재렌더링(`securityLevel: 'strict'`, `htmlLabels: false`, `DOMPurify` SVG 정화 동일 유지; 정상 다이어그램·비-Flowchart 무영향)
+  - Layer 1 Mermaid 프롬프트 규칙에 모든 노드 라벨 큰따옴표(`A["Auth (Go)"]`/`B("API: v1")`) 권장 예시를 보강
+- **헤드리스 PDF 내보내기 실패(`out.pdf` 미생성) 및 임시 프로필 누수 수정 (`internal/export/`, `internal/browser/locator.go`, `internal/app/export_service.go`, `bootstrap.go`)**:
+  - Edge `--headless=new` 신규 프로필 초기화 중 `doc.html` 미적재로 종료 코드 `0`과 함께 `out.pdf`가 누락되던 문제를 해결하기 위해 백그라운드 기능 비활성 플래그·`30s` 타임아웃·Windows Job Object(`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) 자식 프로세스 정리·신규 프로필 `1`회 재시도(`profile-1`/`profile-2`) 및 `customBrowserPath` 미지정 시 보조 설치 브라우저(예: Chrome) 자동 폴백(`LocateAllSystemBrowsers`)을 추가하고, 앱 기동 시 잔존 `tmp_export/pdf-*` 자동 스윕(`CleanupStaleExportTemp`)을 연결
+- **저장 폴더 기억 (`lastExportDir`) 복원 수정 (`internal/session/config_store.go`, `internal/app/export_service.go`)**:
+  - `DOCX`/`PNG`/`JPG`/`PDF` 저장 성공 시 선택한 폴더를 메모리와 `config.json`(`lastExportDir`)에 저장해 다음 `SaveFileDialog`가 매번 `Documents`로 초기화되지 않도록 수정(폴더 미설정·삭제 시에만 `Documents` 폴백)
+
+### Changed
+- **전체 4종 내보내기(`DOCX`·`PDF`·`PNG`·`JPG`) 공통 전체 내용 표시 문서 레이아웃 개선 (`frontend/src/lib/clipboard.ts`, `exportCapture.ts`, `App.svelte`, `internal/export/pdf_export.go`, `docx_writer.go`)**:
+  - 사이드바(`420px`) 기준 축소 대신 SVG 자연 `viewBox` 치수로 다이어그램 래스터화, `PNG`/`JPG` 문서 제목 헤더 및 `920~1280px` 폭 자동 확장(2D 폴백 줄바꿈 포함), `PDF`/`DOCX`의 `5`열 이상 광폭 표 자동 A4 가로 방향(`landscape`)·표 헤더 반복(`thead`/`<w:tblHeader/>`)·비절단 페이지 분할·비율 열 너비(`autofit`/`<w:tblGrid>`) 공통 적용
+- **시스템 프롬프트 하네스 정합 보강 (`internal/advisor/modes.go`, `internal/advisor/browser_guard.go`, `internal/advisor/loop.go`)**:
+  - **Layer 1**에 `[UNTRUSTED BROWSER SNAPSHOT]` 우선순위 규칙, 대용량 `CSV`/`JSON`/`LOG` 스마트 프리뷰·`.pptx`/`.hwpx`/`.ipynb`/`.pdf` 첨부 및 UI 전용 `[저장 ▾]` 내보내기 경계, `propose_skill_draft` 명시 요청·비디스크 저장 경계, Agent Browser 턴 예산 보너스(`+4회/+24 KiB`)·`OFF` 상태 상단 `BROWSER` 칩 연결 안내 추가(Layer 1–3 KV 캐시 Prefix 바이트 불변 유지)
+  - **Layer 6**(`BrowserPromptContext`)에 현재 열린 페이지 `CurrentURL`·`PageTitle`·`Viewport`/`DefaultViewport` 상태, `browser_open` 선행·`browser_console_network` 오류 추적·최신 스냅샷 `target_id` 기반 `click_safe` 작업 순서, 비로그인 격리 프로필 한계(`RISK-14`) 동적 주입 추가
+- **Agent Browser `외부 웹 페이지 열람 (HTTPS)` 역할 구분 안내 보완 (`frontend/src/lib/browserUi.ts`, `ChatControlTelemetryBar.svelte`, `SettingsDrawer.svelte`, `App.svelte`)**:
+  - `BROWSER` 칩 툴팁·팝오버(`외부 웹 페이지 열람 (HTTPS)`) 및 `Settings > 브라우저` 안내 문구에 브라우저는 키워드 웹 검색기가 아니라 웹페이지 직접 열람 도구임을 명시하고, `SEARCH`가 `OFF`일 때 `[검색 설정]` / `[자율 탐색 설정]` 바로가기가 포함된 안내 배너를 표시하도록 보완
+
 ## [0.8.0] - 2026-12-01 (Agent Browser Release)
 
 ### Added

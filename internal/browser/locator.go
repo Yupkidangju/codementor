@@ -15,19 +15,43 @@ type browserCandidate struct {
 	path string
 }
 
-// LocateSystemBrowser locates an installed Chromium-based Windows system browser (Edge or Chrome)
-// using standard installation paths while rejecting UNC paths, symlinks, and NTFS reparse points.
-func LocateSystemBrowser() (name string, exePath string, ok bool) {
+// SystemBrowser describes a validated Chromium-based browser installation.
+type SystemBrowser struct {
+	Name string
+	Path string
+}
+
+// LocateAllSystemBrowsers locates all installed Chromium-based Windows system browsers
+// (Edge, Chrome) using standard installation paths in priority order, deduplicated by path.
+func LocateAllSystemBrowsers() []SystemBrowser {
+	var out []SystemBrowser
+	seen := make(map[string]bool)
 	for _, cand := range systemBrowserCandidates() {
 		if strings.TrimSpace(cand.path) == "" {
 			continue
 		}
 		validPath, err := ValidateBrowserExecutablePath(cand.path)
-		if err == nil {
-			return cand.name, validPath, true
+		if err != nil {
+			continue
 		}
+		key := strings.ToLower(filepath.Clean(validPath))
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, SystemBrowser{Name: cand.name, Path: validPath})
 	}
-	return "", "", false
+	return out
+}
+
+// LocateSystemBrowser locates an installed Chromium-based Windows system browser (Edge or Chrome)
+// using standard installation paths while rejecting UNC paths, symlinks, and NTFS reparse points.
+func LocateSystemBrowser() (name string, exePath string, ok bool) {
+	all := LocateAllSystemBrowsers()
+	if len(all) == 0 {
+		return "", "", false
+	}
+	return all[0].Name, all[0].Path, true
 }
 
 // ResolveBrowserExecutable resolves either a validated user-specified browser path (fail-closed:

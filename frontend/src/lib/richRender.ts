@@ -1,5 +1,6 @@
 import DOMPurify from 'dompurify';
 import { extractTableTSV } from './clipboard.ts';
+import { repairMermaidForRender } from './mermaidRepair.ts';
 
 export interface VisualZoomPayload {
   kind: 'mermaid' | 'chart' | 'image';
@@ -79,6 +80,7 @@ function readCopySource(btn: HTMLElement): string {
 }
 
 const activeCharts = new WeakMap<HTMLElement, ChartLikeInstance>();
+const pendingVisualRenders = new WeakMap<HTMLElement, Promise<void>>();
 
 export function destroyVisualContainer(container: HTMLElement): void {
   const existing = activeCharts.get(container);
@@ -119,6 +121,29 @@ const ALLOWED_CHART_TYPES = new Set([
   'bubble',
 ]);
 
+function sanitizeMermaidSvg(svg: string): string {
+  return typeof window !== 'undefined' && typeof DOMPurify?.sanitize === 'function'
+    ? DOMPurify.sanitize(svg, {
+        USE_PROFILES: { svg: true, svgFilters: true },
+        FORBID_TAGS: [
+          'script',
+          'iframe',
+          'object',
+          'embed',
+          'foreignObject',
+          'animate',
+          'animateMotion',
+          'animateTransform',
+          'set',
+          'use',
+          'image',
+          'feImage',
+        ],
+        FORBID_ATTR: ['onerror', 'onload', 'onclick', 'onmouseover', 'onfocus', 'xlink:href'],
+      })
+    : svg;
+}
+
 export async function renderVisualIntoContainer(
   container: HTMLElement,
   kind: 'mermaid' | 'chart',
@@ -127,122 +152,186 @@ export async function renderVisualIntoContainer(
 ): Promise<void> {
   const cancelled = opts?.cancelled ?? (() => false);
   const heightPx = opts?.heightPx ?? 240;
-  destroyVisualContainer(container);
 
-  if (kind === 'mermaid') {
-    mermaidUidCounter += 1;
-    const renderId = `cm-mermaid-${mermaidUidCounter}-${Date.now().toString(36)}`;
+  const task = (async () => {
+    destroyVisualContainer(container);
+
+    if (kind === 'mermaid') {
+      mermaidUidCounter += 1;
+      const renderId = `cm-mermaid-${mermaidUidCounter}-${Date.now().toString(36)}`;
+      const retryRenderId = `${renderId}-repair`;
+      try {
+        const mermaid = await getMermaid();
+        if (cancelled()) return;
+        try {
+          const { svg } = await mermaid.render(renderId, code);
+          if (cancelled()) return;
+          container.innerHTML = sanitizeMermaidSvg(svg);
+          return;
+        } catch (primaryErr) {
+          if (cancelled()) return;
+          const primaryMsg = primaryErr instanceof Error ? primaryErr.message : String(primaryErr);
+          const repaired = repairMermaidForRender(code);
+          if (repaired !== null) {
+            try {
+              const { svg } = await mermaid.render(retryRenderId, repaired);
+              if (cancelled()) return;
+              container.innerHTML = sanitizeMermaidSvg(svg);
+              return;
+            } catch {
+              // Fall through to show the original diagram syntax error and raw source.
+            }
+          }
+          if (cancelled()) return;
+          renderVisualError(container, 'Mermaid 구문 오류', primaryMsg, code);
+        }
+      } catch (err) {
+        if (cancelled()) return;
+        const msg = err instanceof Error ? err.message : String(err);
+        renderVisualError(container, 'Mermaid 구문 오류', msg, code);
+      } finally {
+        removeMermaidScratchNodes(renderId, container);
+        removeMermaidScratchNodes(retryRenderId, container);
+      }
+      return;
+    }
+
+    let parsed: unknown;
     try {
-      const mermaid = await getMermaid();
+      parsed = JSON.parse(code);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      renderVisualError(container, 'Chart JSON 파싱 오류', msg, code);
+      return;
+    }
+
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      renderVisualError(container, 'Chart 스펙 오류', '최상위 값은 JSON 객체여야 합니다.', code);
+      return;
+    }
+
+    const spec = parsed as {
+      type?: unknown;
+      data?: unknown;
+      options?: Record<string, unknown>;
+    };
+    if (typeof spec.type !== 'string' || !ALLOWED_CHART_TYPES.has(spec.type)) {
+      renderVisualError(
+        container,
+        'Chart 스펙 오류',
+        `지원하지 않는 차트 type입니다: ${String(spec.type ?? '(없음)')}`,
+        code
+      );
+      return;
+    }
+    if (!spec.data || typeof spec.data !== 'object' || Array.isArray(spec.data)) {
+      renderVisualError(container, 'Chart 스펙 오류', '"data" 객체가 필요합니다.', code);
+      return;
+    }
+
+    try {
+      const { default: Chart } = await import('chart.js/auto');
       if (cancelled()) return;
-      const { svg } = await mermaid.render(renderId, code);
-      if (cancelled()) return;
-      const cleanSvg =
-        typeof window !== 'undefined' && typeof DOMPurify?.sanitize === 'function'
-          ? DOMPurify.sanitize(svg, {
-              USE_PROFILES: { svg: true, svgFilters: true },
-              FORBID_TAGS: [
-                'script',
-                'iframe',
-                'object',
-                'embed',
-                'foreignObject',
-                'animate',
-                'animateMotion',
-                'animateTransform',
-                'set',
-                'use',
-                'image',
-                'feImage',
-              ],
-              FORBID_ATTR: ['onerror', 'onload', 'onclick', 'onmouseover', 'onfocus', 'xlink:href'],
-            })
-          : svg;
-      container.innerHTML = cleanSvg;
+
+      container.innerHTML = '';
+      const canvasWrap = document.createElement('div');
+      canvasWrap.className = 'md-chart-canvas-wrap';
+      canvasWrap.style.height = `${heightPx}px`;
+      const canvas = document.createElement('canvas');
+      canvasWrap.appendChild(canvas);
+      container.appendChild(canvasWrap);
+
+      const rawOptions =
+        spec.options && typeof spec.options === 'object' && !Array.isArray(spec.options)
+          ? spec.options
+          : {};
+      const dpr =
+        typeof window !== 'undefined' &&
+        typeof window.devicePixelRatio === 'number' &&
+        Number.isFinite(window.devicePixelRatio)
+          ? Math.max(1, Math.min(window.devicePixelRatio, 2))
+          : 1;
+      const chartOptions = {
+        ...rawOptions,
+        responsive: true,
+        maintainAspectRatio: false,
+        animation: false as const,
+        devicePixelRatio: dpr,
+      };
+
+      const instance = new Chart(canvas, {
+        type: spec.type as never,
+        data: spec.data as never,
+        options: chartOptions as never,
+      });
+      activeCharts.set(container, instance);
     } catch (err) {
       if (cancelled()) return;
       const msg = err instanceof Error ? err.message : String(err);
-      renderVisualError(container, 'Mermaid 구문 오류', msg, code);
-    } finally {
-      removeMermaidScratchNodes(renderId, container);
+      renderVisualError(container, 'Chart 렌더링 오류', msg, code);
     }
-    return;
-  }
+  })();
 
-  let parsed: unknown;
+  pendingVisualRenders.set(container, task);
   try {
-    parsed = JSON.parse(code);
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    renderVisualError(container, 'Chart JSON 파싱 오류', msg, code);
-    return;
+    await task;
+  } finally {
+    if (pendingVisualRenders.get(container) === task) {
+      pendingVisualRenders.delete(container);
+    }
   }
+}
 
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    renderVisualError(container, 'Chart 스펙 오류', '최상위 값은 JSON 객체여야 합니다.', code);
-    return;
+export async function renderVisualsInContainer(
+  root: HTMLElement,
+  opts?: { heightPx?: number; cancelled?: () => boolean }
+): Promise<void> {
+  const blocks: HTMLElement[] = [];
+  if (root.matches?.('.md-visual-block[data-visual-kind]')) {
+    blocks.push(root);
   }
+  root.querySelectorAll<HTMLElement>('.md-visual-block[data-visual-kind]').forEach((el) => {
+    if (!blocks.includes(el)) {
+      blocks.push(el);
+    }
+  });
 
-  const spec = parsed as {
-    type?: unknown;
-    data?: unknown;
-    options?: Record<string, unknown>;
-  };
-  if (typeof spec.type !== 'string' || !ALLOWED_CHART_TYPES.has(spec.type)) {
-    renderVisualError(
-      container,
-      'Chart 스펙 오류',
-      `지원하지 않는 차트 type입니다: ${String(spec.type ?? '(없음)')}`,
-      code
+  const tasks: Promise<void>[] = [];
+  for (const block of blocks) {
+    if (block.classList.contains('is-streaming') || block.getAttribute('data-visual-streaming') === 'true') {
+      continue;
+    }
+    const kindAttr = block.getAttribute('data-visual-kind');
+    if (kindAttr !== 'mermaid' && kindAttr !== 'chart') continue;
+    const stage = block.querySelector<HTMLElement>('.md-visual-stage');
+    if (!stage) continue;
+
+    const inflight = pendingVisualRenders.get(stage);
+    if (inflight) {
+      tasks.push(inflight);
+      continue;
+    }
+    if (stage.querySelector('svg, canvas, .md-visual-error')) {
+      continue;
+    }
+    const code = readVisualSource(block);
+    tasks.push(
+      renderVisualIntoContainer(stage, kindAttr, code, {
+        heightPx: opts?.heightPx ?? 240,
+        cancelled: opts?.cancelled,
+      })
     );
-    return;
   }
-  if (!spec.data || typeof spec.data !== 'object' || Array.isArray(spec.data)) {
-    renderVisualError(container, 'Chart 스펙 오류', '"data" 객체가 필요합니다.', code);
-    return;
+  if (tasks.length > 0) {
+    await Promise.all(tasks);
   }
+}
 
-  try {
-    const { default: Chart } = await import('chart.js/auto');
-    if (cancelled()) return;
-
-    container.innerHTML = '';
-    const canvasWrap = document.createElement('div');
-    canvasWrap.className = 'md-chart-canvas-wrap';
-    canvasWrap.style.height = `${heightPx}px`;
-    const canvas = document.createElement('canvas');
-    canvasWrap.appendChild(canvas);
-    container.appendChild(canvasWrap);
-
-    const rawOptions =
-      spec.options && typeof spec.options === 'object' && !Array.isArray(spec.options)
-        ? spec.options
-        : {};
-    const dpr =
-      typeof window !== 'undefined' &&
-      typeof window.devicePixelRatio === 'number' &&
-      Number.isFinite(window.devicePixelRatio)
-        ? Math.max(1, Math.min(window.devicePixelRatio, 2))
-        : 1;
-    const chartOptions = {
-      ...rawOptions,
-      responsive: true,
-      maintainAspectRatio: false,
-      animation: false as const,
-      devicePixelRatio: dpr,
-    };
-
-    const instance = new Chart(canvas, {
-      type: spec.type as never,
-      data: spec.data as never,
-      options: chartOptions as never,
-    });
-    activeCharts.set(container, instance);
-  } catch (err) {
-    if (cancelled()) return;
-    const msg = err instanceof Error ? err.message : String(err);
-    renderVisualError(container, 'Chart 렌더링 오류', msg, code);
+export function destroyVisualsInContainer(root: HTMLElement): void {
+  if (root.matches?.('.md-visual-stage')) {
+    destroyVisualContainer(root);
   }
+  root.querySelectorAll<HTMLElement>('.md-visual-stage').forEach((stage) => destroyVisualContainer(stage));
 }
 
 export function enhanceRichMarkdown(node: HTMLElement, initialOpts: RichMarkdownActionOptions) {

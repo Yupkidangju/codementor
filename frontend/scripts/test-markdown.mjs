@@ -97,6 +97,12 @@ container.innerHTML = mathHtml;
 assert.ok(container.querySelectorAll('.katex').length >= 4, 'expected rendered KaTeX spans');
 assert.ok(container.querySelectorAll('.katex-mathml msqrt').length >= 2, 'expected MathML msqrt elements');
 assert.ok(container.querySelectorAll('.katex-mathml mroot').length >= 1, 'expected MathML mroot element');
+const inlineMathEl = container.querySelector('.md-math-inline');
+assert.equal(inlineMathEl?.getAttribute('data-math-tex'), '\\sqrt{x}', 'expected inline data-math-tex attribute preserved');
+assert.equal(inlineMathEl?.getAttribute('data-math-display'), 'false');
+const displayMathEl = container.querySelector('.md-math-block');
+assert.equal(displayMathEl?.getAttribute('data-math-tex'), '\\frac{\\sqrt{y}}{2}', 'expected display data-math-tex attribute preserved');
+assert.equal(displayMathEl?.getAttribute('data-math-display'), 'true');
 assert.ok(
   container.querySelectorAll('.katex-html svg path').length >= 3,
   'DBG-F007 regression: KaTeX geometric SVG paths inside .katex-html must survive DOMPurify'

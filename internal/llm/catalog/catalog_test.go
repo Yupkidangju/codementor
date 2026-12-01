@@ -148,3 +148,55 @@ func TestAnthropicCapabilitiesExplicitFalseRespected(t *testing.T) {
 		t.Fatalf("expected explicit false capabilities to override defaults, got %+v", m)
 	}
 }
+
+func TestAnthropicOfficialObjectCapabilitiesAndMalformedItemIsolation(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{
+			"data": [
+				{
+					"id": "claude-official",
+					"display_name": "Claude Official Object",
+					"max_input_tokens": 200000,
+					"max_tokens": 64000,
+					"capabilities": {
+						"thinking": {"supported": true},
+						"image_input": {"supported": false},
+						"pdf_input": {"supported": true},
+						"tool_use": {"supported": true}
+					}
+				},
+				{
+					"id": "claude-empty-caps",
+					"display_name": "Empty Caps Defaults",
+					"capabilities": {}
+				},
+				{
+					"id": "claude-odd-cap-shape",
+					"display_name": "Odd Cap Shape",
+					"capabilities": {"thinking": "custom-string-val"}
+				},
+				12345
+			],
+			"has_more": false
+		}`))
+	}))
+	defer srv.Close()
+
+	vault := newTestVault(t)
+	models, err := Discover(context.Background(), session.ProviderAnthropic, srv.URL, vault, srv.Client())
+	if err != nil {
+		t.Fatalf("FIN-F006: Discover failed on official/mixed object capabilities: %v", err)
+	}
+	if len(models) != 3 {
+		t.Fatalf("FIN-F006: expected 3 valid models ignoring corrupt item 12345, got %d (%+v)", len(models), models)
+	}
+	if !models[0].SupportsReasoning || models[0].SupportsVision || !models[0].SupportsPDF || !models[0].SupportsTools || models[0].OutputTokenLimit != 64000 {
+		t.Fatalf("FIN-F006: unexpected parsed official object model: %+v", models[0])
+	}
+	if !models[1].SupportsVision || !models[1].SupportsPDF || !models[1].SupportsTools || models[1].SupportsReasoning {
+		t.Fatalf("FIN-F006: empty {} capabilities must preserve defaults, got %+v", models[1])
+	}
+	if models[2].ID != "claude-odd-cap-shape" || !models[2].SupportsVision {
+		t.Fatalf("FIN-F006: unexpected model[2]: %+v", models[2])
+	}
+}

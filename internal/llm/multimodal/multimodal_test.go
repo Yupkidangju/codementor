@@ -1278,3 +1278,124 @@ func TestExtractPDFTextRepeatedFormXObjectAndCycleGuard(t *testing.T) {
 		t.Fatalf("expected Do flood to be bounded at %d calls, got %d", maxPDFFormCallsPerPage, got)
 	}
 }
+
+func TestExtractXlsxPreservesUncachedFormulaAndPrefersCachedValue(t *testing.T) {
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	writeEntry := func(name, content string) {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeEntry("[Content_Types].xml", `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>`)
+	writeEntry("xl/workbook.xml", `<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheets><sheet name="Calc" sheetId="1" r:id="rId1"/></sheets></workbook>`)
+	writeEntry("xl/_rels/workbook.xml.rels", `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`)
+	writeEntry("xl/sharedStrings.xml", `<?xml version="1.0" encoding="UTF-8"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><t>Metric</t></si><si><t>Result</t></si></sst>`)
+	writeEntry("xl/worksheets/sheet1.xml", `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>`+
+		`<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row>`+
+		`<row r="2"><c r="A2"><v>10</v></c><c r="B2"><f>A2*3</f></c></row>`+
+		`<row r="3"><c r="A3"><v>20</v></c><c r="B3"><f>=SUM(A2:A3)</f><v>30</v></c></row>`+
+		`</sheetData></worksheet>`)
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := ExtractXlsx(buf.Bytes())
+	if err != nil {
+		t.Fatalf("ExtractXlsx: %v", err)
+	}
+	if !strings.Contains(out, "[formula B2: =A2*3 (uncached)]") {
+		t.Fatalf("FIN-F010: expected uncached formula B2 preserved, got:\n%s", out)
+	}
+	if !strings.Contains(out, "20,30") || strings.Contains(out, "[formula B3:") {
+		t.Fatalf("FIN-F010: cached cell B3 should emit cached value 30, got:\n%s", out)
+	}
+}
+
+func TestExtractPDFTextFontWidthsSpacingAndShortTextMessage(t *testing.T) {
+	// Edge/Skia Type0 CID font with DW=600, W mapping narrow 'i'/'l'/'t'/'r' + space (0x0001 -> ' ', width=280),
+	// split mid-word using both Td and Tm coordinates plus small kerning adjustment (-45) that must NOT insert spaces.
+	cmap := `/CIDInit /ProcSet findresource begin
+12 dict begin
+begincmap
+1 begincodespacerange
+<0000> <FFFF>
+endcodespacerange
+17 beginbfchar
+<0001> <0020>
+<0002> <0045>
+<0003> <0078>
+<0004> <0070>
+<0005> <006F>
+<0006> <0072>
+<0007> <0074>
+<0008> <0065>
+<0009> <0064>
+<000A> <006E>
+<000B> <0075>
+<000C> <006D>
+<000D> <0062>
+<000E> <0066>
+<000F> <0079>
+<0010> <0077>
+<0011> <002E>
+endbfchar
+endcmap`
+	// Glyph advance calculation check:
+	// "Expor" CIDs 2,3,4,5,6 with widths [650,500,550,550,350] -> sum=2600 -> at 12pt: 31.2pt.
+	// Immediate next Tm at +31.3pt (gap 0.1pt < threshold) + "ted" -> "Exported" (no false space!).
+	// Next Tm after "ted" ([350,600,600]=1550 -> 18.6pt -> end 99.9pt) moves to 102.5pt (gap 2.6pt > threshold) -> inserts " "!
+	// Plus Td mid-word split on "num" + "ber" where dx equals width of "num" -> no false space!
+	// Plus TJ with small kerning -45 inside "forty" -> no false space, and real word gap -280 before "two." -> inserts space!
+	// Repeat on a second line so total extracted text exceeds the 40-non-space-rune minimum.
+	content := strings.Join([]string{
+		"BT /F1 12 Tf",
+		"1 0 0 -1 50 100 Tm <00020003000400050006> Tj",        // Expor (width 31.2)
+		"1 0 0 -1 81.3 100 Tm <000700080009> Tj",              // ted (end 81.3+18.6=99.9)
+		"1 0 0 -1 102.5 100 Tm <000600080004000500060007> Tj", // report
+		"ET",
+		"BT /F1 12 Tf 1 0 0 -1 50 130 Tm <000A000B000C> Tj 21.6 0 Td <000D00080006> Tj", // num (600*3=1800 -> 21.6pt) + ber -> number
+		"1 0 0 -1 100 130 Tm [<000E00050006> -45 <0007000F> -280 <0007001000050011>] TJ ET",
+		"BT /F1 12 Tf 1 0 0 -1 50 160 Tm <0002000300040005000600070008000900010006000800040005000600070001000A000B000C000D000800060001000E000500060007000F00010007001000050011> Tj ET",
+	}, "\n")
+
+	edgePDF := buildTestPDFForMultimodal(map[int]string{
+		1: "<< /Type /Catalog /Pages 2 0 R >>",
+		2: "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		3: "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+		4: "<< /Type /Font /Subtype /Type0 /Encoding /Identity-H /ToUnicode 6 0 R /DescendantFonts [7 0 R] >>",
+		5: zlibWrapPDFObj([]byte(content)),
+		6: zlibWrapPDFObj([]byte(cmap)),
+		7: "<< /Type /Font /Subtype /CIDFontType2 /DW 600 /W [1 [280 650 500 550 550 350 350]] >>",
+	})
+	txt, err := ExtractPDFText(edgePDF)
+	if err != nil {
+		t.Fatalf("FIN-F014 ExtractPDFText(Edge Skia simulation): %v", err)
+	}
+	if !strings.Contains(txt, "Exported report") {
+		t.Fatalf("FIN-F014: expected clean 'Exported report' without intra-word split, got:\n%s", txt)
+	}
+	if !strings.Contains(txt, "number") {
+		t.Fatalf("FIN-F014: expected clean 'number' across Td boundary, got:\n%s", txt)
+	}
+	if !strings.Contains(txt, "forty two.") {
+		t.Fatalf("FIN-F014: expected clean 'forty two.' across TJ kerning/space, got:\n%s", txt)
+	}
+
+	// A04-F004: Short <40-char PDF error retains sentinel while explaining short-text possibility.
+	shortPDF := buildTestPDFForMultimodal(map[int]string{
+		1: "<< /Type /Catalog /Pages 2 0 R >>",
+		2: "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		3: "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+		4: "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+		5: zlibWrapPDFObj([]byte("BT /F1 12 Tf 72 720 Td (Hi) Tj ET")),
+	})
+	_, serr := ExtractPDFText(shortPDF)
+	if !errors.Is(serr, ErrPDFScannedNoText) || !strings.Contains(serr.Error(), "ERR_PDF_SCANNED_NO_TEXT") || !strings.Contains(serr.Error(), "짧은 문서") {
+		t.Fatalf("A04-F004: expected clarified ErrPDFScannedNoText message, got %v", serr)
+	}
+}

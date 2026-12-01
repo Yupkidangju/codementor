@@ -2164,12 +2164,12 @@
           <div class="err-box">
             <div class="box-title">주의: Mode A 출처 제한 완화됨</div>
             <p class="small-note">
-              사용자 입력·검색 결과에 없는 공인 HTTPS URL도 <code>browser_open</code>으로 열 수 있습니다(단, 사설 IP·루프백·메타데이터·HTTP 차단 및 SSRF/DNS Rebinding 방어는 계속 유지됩니다).
+              사용자 입력·검색 결과에 없는 공인 HTTPS URL도 <code>browser_open</code>으로 열 수 있습니다(단, 브라우저는 웹페이지 열람 전용이며 키워드 웹 검색은 별도의 검색 탭/상단 SEARCH를 사용합니다; 사설 IP·루프백·메타데이터·HTTP 차단 및 SSRF/DNS Rebinding 방어는 유지됩니다).
             </p>
           </div>
         {:else}
           <p class="small-note">
-            기본값(권장): Mode A는 사용자 입력 또는 같은 턴 웹 검색 결과에 등장한 <code>https://</code> 오리진만 열 수 있습니다.
+            기본값(권장): Agent Browser는 키워드 웹 검색기가 아니라 웹페이지 직접 열람 도구입니다. Mode A는 사용자가 입력한 URL 또는 같은 턴 SEARCH(웹 검색) 결과에 등장한 <code>https://</code> 오리진만 열 수 있습니다.
           </p>
         {/if}
 

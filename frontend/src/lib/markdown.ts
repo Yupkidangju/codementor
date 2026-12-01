@@ -123,6 +123,7 @@ function isSafeHref(rawUrl: string): boolean {
 }
 
 function renderKatexSafe(tex: string, displayMode: boolean): string {
+  const escapedTex = escapeHtml(tex);
   try {
     const html = katex.renderToString(tex, {
       displayMode,
@@ -130,7 +131,9 @@ function renderKatexSafe(tex: string, displayMode: boolean): string {
       strict: 'ignore',
       output: 'htmlAndMathml',
     });
-    return displayMode ? `<div class="md-math-block">${html}</div>` : html;
+    return displayMode
+      ? `<div class="md-math-block" data-math-tex="${escapedTex}" data-math-display="true">${html}</div>`
+      : `<span class="md-math-inline" data-math-tex="${escapedTex}" data-math-display="false">${html}</span>`;
   } catch {
     return displayMode
       ? `<pre class="md-visual-raw"><code>$$${escapeHtml(tex)}$$</code></pre>`
@@ -435,6 +438,8 @@ export function renderMarkdown(raw: string, opts?: RenderOptions): string {
         'data-visual-action',
         'data-copy-action',
         'data-export-block',
+        'data-math-tex',
+        'data-math-display',
       ],
       FORBID_TAGS: [
         'script',

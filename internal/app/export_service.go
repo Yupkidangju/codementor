@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"codementor/internal/export"
 	"codementor/internal/session"
@@ -17,9 +18,11 @@ type locateBrowserFunc func() (name string, exePath string, ok bool)
 // ExportService exposes UI-only file exports (DOCX, PNG/JPG, PDF) backed by OS SaveFileDialog.
 // Security invariant: ExportService methods MUST NOT be registered in advisor tool schemas.
 type ExportService struct {
-	rt         *Runtime
-	saveDialog saveDialogFunc
-	findBrowse locateBrowserFunc
+	rt            *Runtime
+	saveDialog    saveDialogFunc
+	findBrowse    locateBrowserFunc
+	dirMu         sync.Mutex
+	lastExportDir string
 }
 
 func newExportService(rt *Runtime) *ExportService {
@@ -30,9 +33,12 @@ func newExportService(rt *Runtime) *ExportService {
 	return s
 }
 
-func (s *ExportService) resolveBrowser() (string, string, bool) {
+func (s *ExportService) resolveBrowsers() []export.SystemBrowser {
 	if s.findBrowse != nil {
-		return s.findBrowse()
+		if name, exe, ok := s.findBrowse(); ok {
+			return []export.SystemBrowser{{Name: name, Path: exe}}
+		}
+		return nil
 	}
 	customPath := ""
 	if s.rt != nil && s.rt.ConfigStore != nil {
@@ -40,11 +46,22 @@ func (s *ExportService) resolveBrowser() (string, string, bool) {
 			customPath = strings.TrimSpace(cfg.Browser.CustomBrowserPath)
 		}
 	}
-	name, exePath, err := export.ResolveBrowserExecutable(customPath)
-	if err != nil {
+	if customPath != "" {
+		name, exePath, err := export.ResolveBrowserExecutable(customPath)
+		if err != nil {
+			return nil
+		}
+		return []export.SystemBrowser{{Name: name, Path: exePath}}
+	}
+	return export.LocateAllSystemBrowsers()
+}
+
+func (s *ExportService) resolveBrowser() (string, string, bool) {
+	browsers := s.resolveBrowsers()
+	if len(browsers) == 0 {
 		return "", "", false
 	}
-	return name, exePath, true
+	return browsers[0].Name, browsers[0].Path, true
 }
 
 // GetExportCapabilities reports whether direct headless browser PDF export is available locally.
@@ -75,6 +92,7 @@ func (s *ExportService) ExportDOCX(req export.DocxExportRequest) (export.ExportR
 	if err := session.AtomicWriteFile(destPath, docxBytes, 0o600); err != nil {
 		return export.ExportResult{}, err
 	}
+	s.rememberExportDir(destPath)
 	return export.ExportResult{
 		SavedPath:    destPath,
 		BytesWritten: int64(len(docxBytes)),
@@ -105,6 +123,7 @@ func (s *ExportService) ExportImage(req export.ImageExportRequest) (export.Expor
 	if err := session.AtomicWriteFile(destPath, imgBytes, 0o600); err != nil {
 		return export.ExportResult{}, err
 	}
+	s.rememberExportDir(destPath)
 	return export.ExportResult{
 		SavedPath:    destPath,
 		BytesWritten: int64(len(imgBytes)),
@@ -118,8 +137,8 @@ func (s *ExportService) ExportPDF(req export.PDFExportRequest) (export.ExportRes
 	if strings.TrimSpace(req.BodyHTML) == "" {
 		return export.ExportResult{}, export.ErrEmptyExportContent
 	}
-	_, browserPath, ok := s.resolveBrowser()
-	if !ok {
+	browsers := s.resolveBrowsers()
+	if len(browsers) == 0 {
 		return export.ExportResult{
 			FallbackPrintRequired: true,
 			Message:               "설치된 Edge/Chrome 브라우저가 없어 기본 인쇄(Microsoft Print to PDF) 대화상자로 전환합니다.",
@@ -136,13 +155,21 @@ func (s *ExportService) ExportPDF(req export.PDFExportRequest) (export.ExportRes
 	}
 
 	tmpBaseDir := filepath.Join(s.rt.Paths.BaseDir, "tmp_export")
-	pdfBytes, err := export.RenderPDFWithBrowser(context.Background(), browserPath, tmpBaseDir, req)
-	if err != nil {
-		return export.ExportResult{}, err
+	var pdfBytes []byte
+	var renderErr error
+	for _, br := range browsers {
+		pdfBytes, renderErr = export.RenderPDFWithBrowser(context.Background(), br.Path, tmpBaseDir, req)
+		if renderErr == nil {
+			break
+		}
+	}
+	if renderErr != nil {
+		return export.ExportResult{}, renderErr
 	}
 	if err := session.AtomicWriteFile(destPath, pdfBytes, 0o600); err != nil {
 		return export.ExportResult{}, err
 	}
+	s.rememberExportDir(destPath)
 	return export.ExportResult{
 		SavedPath:    destPath,
 		BytesWritten: int64(len(pdfBytes)),
@@ -170,6 +197,51 @@ func (s *ExportService) promptSavePath(suggestedName, filterName, filterPattern,
 	return clean, false, nil
 }
 
+func (s *ExportService) resolveInitialExportDir() string {
+	s.dirMu.Lock()
+	cached := s.lastExportDir
+	s.dirMu.Unlock()
+
+	candidate := cached
+	if s.rt != nil && s.rt.ConfigStore != nil {
+		if cfg, err := s.rt.ConfigStore.LoadConfig(); err == nil {
+			if cfgDir := strings.TrimSpace(cfg.LastExportDir); cfgDir != "" {
+				candidate = cfgDir
+				s.dirMu.Lock()
+				s.lastExportDir = cfgDir
+				s.dirMu.Unlock()
+			}
+		}
+	}
+	if candidate != "" {
+		clean := filepath.Clean(candidate)
+		if info, err := os.Stat(clean); err == nil && info.IsDir() {
+			return clean
+		}
+	}
+	return userDocumentsDir()
+}
+
+func (s *ExportService) rememberExportDir(savedPath string) {
+	cleanFile := filepath.Clean(strings.TrimSpace(savedPath))
+	if cleanFile == "" || cleanFile == "." {
+		return
+	}
+	dir := filepath.Clean(filepath.Dir(cleanFile))
+	if dir == "" || dir == "." {
+		return
+	}
+	if absDir, err := filepath.Abs(dir); err == nil && absDir != "" {
+		dir = absDir
+	}
+	s.dirMu.Lock()
+	s.lastExportDir = dir
+	s.dirMu.Unlock()
+	if s.rt != nil && s.rt.ConfigStore != nil {
+		_ = s.rt.ConfigStore.SetLastExportDir(dir)
+	}
+}
+
 func (s *ExportService) defaultSaveFileDialog(suggestedName, filterName, filterPattern string) (string, error) {
 	a := s.rt.app()
 	if a == nil {
@@ -178,8 +250,8 @@ func (s *ExportService) defaultSaveFileDialog(suggestedName, filterName, filterP
 	dlg := a.Dialog.SaveFile().
 		SetFilename(suggestedName).
 		AddFilter(filterName, filterPattern)
-	if docsDir := userDocumentsDir(); docsDir != "" {
-		dlg.SetDirectory(docsDir)
+	if initDir := s.resolveInitialExportDir(); initDir != "" {
+		dlg.SetDirectory(initDir)
 	}
 	if win := s.rt.window(); win != nil {
 		dlg.AttachToWindow(win)

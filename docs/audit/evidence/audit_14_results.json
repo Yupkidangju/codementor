@@ -1,0 +1,1185 @@
+{
+  "recordedAt": "2026-12-01T21:20:05+09:00",
+  "commit": "3dc0b7bc1747e7e3f439478e579320edbdad6f5e",
+  "binary": {
+    "version": "0.8.0",
+    "bytes": 24192512,
+    "submitted": "187AED0442CC9851300105BD63F3F3FD8AEE15188267BFAD449D03F682D0A3C5",
+    "rebuilt": "187AED0442CC9851300105BD63F3F3FD8AEE15188267BFAD449D03F682D0A3C5"
+  },
+  "build": {
+    "racePackages": [
+      "codementor/internal/advisor",
+      "codementor/internal/app",
+      "codementor/internal/browser",
+      "codementor/internal/export",
+      "codementor/internal/gitremote",
+      "codementor/internal/handoff",
+      "codementor/internal/llm",
+      "codementor/internal/llm/catalog",
+      "codementor/internal/llm/multimodal",
+      "codementor/internal/llm/providers",
+      "codementor/internal/search",
+      "codementor/internal/secret",
+      "codementor/internal/session",
+      "codementor/internal/skills",
+      "codementor/internal/workspace"
+    ],
+    "frontend": [
+      "svelte-check found 0 errors and 0 warnings",
+      "markdown.ts + DOMPurify(jsdom) verification PASS (27.80ms for tricky fences)",
+      "skillMarkdown.ts YAML 1.2 round-trip verification PASS",
+      "test-clipboard.mjs: all assertions passed",
+      "test-export.mjs: all assertions passed",
+      "browserUi assertions passed."
+    ]
+  },
+  "prior": {
+    "audit10": {
+      "sourceChart": true,
+      "sourceInline": true,
+      "scale": true,
+      "richCopy": true,
+      "selectionPlain": true,
+      "wholePNGChart": true,
+      "wholeDocChart": true,
+      "wholePDFChart": true,
+      "wholePDFEnd": true,
+      "wholeJPGChart": true,
+      "longTextPNG": true,
+      "shortTextPNG": true,
+      "blockDocChart": true,
+      "blockPNGChart": true,
+      "blockPDFChart": true,
+      "blockJPGChart": true,
+      "inlineWord": true
+    },
+    "audit11": {
+      "mouseDragIncludesChart": true,
+      "mouseDragChartDOCX": true,
+      "nestedListItemsSeparate": true,
+      "controls": true,
+      "selectedChartActuallyInsideRange": true,
+      "selectedTextBounds": true,
+      "selectedChartDOCX": true,
+      "selectedChartPDF": true,
+      "selectedChartPNG": true,
+      "selectedChartJPG": true,
+      "selectedRichClipboardChart": true,
+      "wholeWord": true,
+      "paragraphSelectionWord": true,
+      "singleWordSelectionWord": true,
+      "mermaidDirect": true,
+      "codeDirect": true
+    },
+    "http": [
+      "audit13_navigation_test.go:104: top=404 observed=404 children=1 title=\"Gallery\"",
+      "audit13_navigation_test.go:104: top=200 observed=200 children=63 title=\"Gallery\"",
+      "audit13_navigation_test.go:104: top=200 observed=200 children=64 title=\"Gallery\"",
+      "audit13_navigation_test.go:104: top=404 observed=404 children=64 title=\"Gallery\"",
+      "audit13_navigation_test.go:123: first=200 fragment=200 additionalHTTPRequests=0"
+    ],
+    "go": [
+      "--- PASS: TestAudit12ApprovedPreview (3.25s)",
+      "--- PASS: TestAudit13TopLevelNavigation (7.18s)",
+      "--- PASS: TestAudit9StyleRollbackFailureReopenAndPartialLegacyMigration (0.53s)",
+      "--- PASS: TestAudit9ReopenAfterFailedRollback (0.22s)",
+      "--- PASS: TestAudit9MigrationRegistryFailure (0.61s)",
+      "--- PASS: TestBrowserScreenshotURLSanitizedInEventsAndSessionJSON (1.41s)",
+      "--- PASS: TestExportServiceUIOnlyAndSafety (0.11s)",
+      "--- PASS: TestPromptHarnessCoverageAndSkillDraftResourcesParsing (0.00s)",
+      "--- PASS: TestAudit10PresentationOrder (0.04s)",
+      "--- PASS: TestAudit10ReusablePDFText (0.03s)",
+      "--- PASS: TestAudit11AdjacentDocuments (0.02s)",
+      "--- PASS: TestGeminiBuildPayloadSanitizesToolSchemas (0.00s)",
+      "--- PASS: TestExportWideLayoutLandscapeAndCleanup (0.01s)"
+    ]
+  },
+  "results": {
+    "regular": {
+      "wide": {
+        "docx": {
+          "landscape": true,
+          "rows": [
+            73
+          ],
+          "grids": [
+            [
+              1615,
+              8077,
+              1615,
+              1615,
+              2102
+            ]
+          ],
+          "headers": 1,
+          "cantSplit": 73,
+          "rightMarkers": 72,
+          "tail": [
+            "FINAL-WIDE"
+          ],
+          "images": []
+        },
+        "pdf": [
+          {
+            "pt": [
+              841.92,
+              594.96
+            ],
+            "header": true,
+            "rows": [
+              "R001",
+              "R002",
+              "R003",
+              "R004",
+              "R005",
+              "R006",
+              "R007",
+              "R008",
+              "R009",
+              "R010",
+              "R011",
+              "R012",
+              "R013",
+              "R014",
+              "R015",
+              "R016",
+              "R017"
+            ],
+            "right": [
+              "EDGE001",
+              "EDGE002",
+              "EDGE003",
+              "EDGE004",
+              "EDGE005",
+              "EDGE006",
+              "EDGE007",
+              "EDGE008",
+              "EDGE009",
+              "EDGE010",
+              "EDGE011",
+              "EDGE012",
+              "EDGE013",
+              "EDGE014",
+              "EDGE015",
+              "EDGE016",
+              "EDGE017"
+            ],
+            "images": 0,
+            "ends": "n width demonstration number 17 code ready EDGE017",
+            "handoffEnd": false,
+            "red": []
+          },
+          {
+            "pt": [
+              841.92,
+              594.96
+            ],
+            "header": true,
+            "rows": [
+              "R018",
+              "R019",
+              "R020",
+              "R021",
+              "R022",
+              "R023",
+              "R024",
+              "R025",
+              "R026",
+              "R027",
+              "R028",
+              "R029",
+              "R030",
+              "R031",
+              "R032",
+              "R033",
+              "R034",
+              "R035",
+              "R036",
+              "R037"
+            ],
+            "right": [
+              "EDGE018",
+              "EDGE019",
+              "EDGE020",
+              "EDGE021",
+              "EDGE022",
+              "EDGE023",
+              "EDGE024",
+              "EDGE025",
+              "EDGE026",
+              "EDGE027",
+              "EDGE028",
+              "EDGE029",
+              "EDGE030",
+              "EDGE031",
+              "EDGE032",
+              "EDGE033",
+              "EDGE034",
+              "EDGE035",
+              "EDGE036",
+              "EDGE037"
+            ],
+            "images": 0,
+            "ends": "n width demonstration number 37 code ready EDGE037",
+            "handoffEnd": false,
+            "red": []
+          },
+          {
+            "pt": [
+              841.92,
+              594.96
+            ],
+            "header": true,
+            "rows": [
+              "R038",
+              "R039",
+              "R040",
+              "R041",
+              "R042",
+              "R043",
+              "R044",
+              "R045",
+              "R046",
+              "R047",
+              "R048",
+              "R049",
+              "R050",
+              "R051",
+              "R052",
+              "R053",
+              "R054",
+              "R055",
+              "R056",
+              "R057"
+            ],
+            "right": [
+              "EDGE038",
+              "EDGE039",
+              "EDGE040",
+              "EDGE041",
+              "EDGE042",
+              "EDGE043",
+              "EDGE044",
+              "EDGE045",
+              "EDGE046",
+              "EDGE047",
+              "EDGE048",
+              "EDGE049",
+              "EDGE050",
+              "EDGE051",
+              "EDGE052",
+              "EDGE053",
+              "EDGE054",
+              "EDGE055",
+              "EDGE056",
+              "EDGE057"
+            ],
+            "images": 0,
+            "ends": "n width demonstration number 57 code ready EDGE057",
+            "handoffEnd": false,
+            "red": []
+          },
+          {
+            "pt": [
+              841.92,
+              594.96
+            ],
+            "header": true,
+            "rows": [
+              "R058",
+              "R059",
+              "R060",
+              "R061",
+              "R062",
+              "R063",
+              "R064",
+              "R065",
+              "R066",
+              "R067",
+              "R068",
+              "R069",
+              "R070",
+              "R071",
+              "R072"
+            ],
+            "right": [
+              "EDGE058",
+              "EDGE059",
+              "EDGE060",
+              "EDGE061",
+              "EDGE062",
+              "EDGE063",
+              "EDGE064",
+              "EDGE065",
+              "EDGE066",
+              "EDGE067",
+              "EDGE068",
+              "EDGE069",
+              "EDGE070",
+              "EDGE071",
+              "EDGE072"
+            ],
+            "images": 0,
+            "ends": "onstration number 72 code ready EDGE072\nFINAL-WIDE",
+            "handoffEnd": false,
+            "red": []
+          }
+        ],
+        "png": {
+          "dimensions": [
+            1840,
+            5232
+          ],
+          "red": 0,
+          "tailChangeBox": [
+            72,
+            258,
+            1663,
+            5126
+          ]
+        },
+        "jpg": {
+          "dimensions": [
+            1840,
+            5232
+          ],
+          "red": 0,
+          "tailChangeBox": [
+            72,
+            255,
+            1664,
+            5136
+          ]
+        }
+      },
+      "narrow": {
+        "docx": {
+          "landscape": false,
+          "rows": [
+            5
+          ],
+          "grids": [
+            [
+              1277,
+              6259,
+              1277,
+              1279
+            ]
+          ],
+          "headers": 1,
+          "cantSplit": 5,
+          "rightMarkers": 0,
+          "tail": [
+            "FINAL-NARROW"
+          ],
+          "images": []
+        },
+        "pdf": [
+          {
+            "pt": [
+              594.96,
+              841.92
+            ],
+            "header": true,
+            "rows": [
+              "R001",
+              "R002",
+              "R003",
+              "R004"
+            ],
+            "right": [],
+            "images": 0,
+            "ends": "dth demonstration number 4 code ready\nFINAL-NARROW",
+            "handoffEnd": false,
+            "red": []
+          }
+        ],
+        "png": {
+          "dimensions": [
+            1840,
+            744
+          ],
+          "red": 0
+        },
+        "jpg": {
+          "dimensions": [
+            1840,
+            744
+          ],
+          "red": 0
+        }
+      },
+      "repaired": {
+        "docx": {
+          "landscape": false,
+          "rows": [],
+          "grids": [],
+          "headers": 0,
+          "cantSplit": 0,
+          "rightMarkers": 0,
+          "tail": [
+            "FINAL-DIAGRAM"
+          ],
+          "images": [
+            {
+              "part": "word/media/image1.png",
+              "size": [
+                2386,
+                2116
+              ],
+              "red": 0
+            }
+          ]
+        },
+        "pdf": [
+          {
+            "pt": [
+              594.96,
+              841.92
+            ],
+            "header": false,
+            "rows": [],
+            "right": [],
+            "images": 1,
+            "ends": "Architecture\nArchitecture\nFINAL-DIAGRAM",
+            "handoffEnd": false,
+            "red": [
+              0
+            ]
+          }
+        ],
+        "png": {
+          "dimensions": [
+            2560,
+            2576
+          ],
+          "red": 0
+        },
+        "jpg": {
+          "dimensions": [
+            2560,
+            2576
+          ],
+          "red": 0
+        }
+      }
+    },
+    "printFallback": {
+      "wide": [
+        {
+          "pt": [
+            594.96,
+            841.92
+          ],
+          "header": false,
+          "rows": [],
+          "right": [],
+          "images": 0,
+          "ends": "Layout proof\nLayout proof",
+          "handoffEnd": false,
+          "red": []
+        },
+        {
+          "pt": [
+            594.96,
+            841.92
+          ],
+          "header": true,
+          "rows": [
+            "R001",
+            "R002",
+            "R003",
+            "R004",
+            "R005",
+            "R006",
+            "R007",
+            "R008",
+            "R009",
+            "R010",
+            "R011",
+            "R012",
+            "R013",
+            "R014",
+            "R015",
+            "R016",
+            "R017",
+            "R018",
+            "R019",
+            "R020",
+            "R021",
+            "R022",
+            "R023",
+            "R024",
+            "R025",
+            "R026",
+            "R027",
+            "R028",
+            "R029"
+          ],
+          "right": [
+            "EDGE001",
+            "EDGE002",
+            "EDGE003",
+            "EDGE004",
+            "EDGE005",
+            "EDGE006",
+            "EDGE007",
+            "EDGE008",
+            "EDGE009",
+            "EDGE010",
+            "EDGE011",
+            "EDGE012",
+            "EDGE013",
+            "EDGE014",
+            "EDGE015",
+            "EDGE016",
+            "EDGE017",
+            "EDGE018",
+            "EDGE019",
+            "EDGE020",
+            "EDGE021",
+            "EDGE022",
+            "EDGE023",
+            "EDGE024",
+            "EDGE025",
+            "EDGE026",
+            "EDGE027",
+            "EDGE028",
+            "EDGE029"
+          ],
+          "images": 0,
+          "ends": "n width demonstration number 29 code ready EDGE029",
+          "handoffEnd": false,
+          "red": []
+        },
+        {
+          "pt": [
+            594.96,
+            841.92
+          ],
+          "header": true,
+          "rows": [
+            "R030",
+            "R031",
+            "R032",
+            "R033",
+            "R034",
+            "R035",
+            "R036",
+            "R037",
+            "R038",
+            "R039",
+            "R040",
+            "R041",
+            "R042",
+            "R043",
+            "R044",
+            "R045",
+            "R046",
+            "R047",
+            "R048",
+            "R049",
+            "R050",
+            "R051",
+            "R052",
+            "R053",
+            "R054",
+            "R055",
+            "R056",
+            "R057",
+            "R058"
+          ],
+          "right": [
+            "EDGE030",
+            "EDGE031",
+            "EDGE032",
+            "EDGE033",
+            "EDGE034",
+            "EDGE035",
+            "EDGE036",
+            "EDGE037",
+            "EDGE038",
+            "EDGE039",
+            "EDGE040",
+            "EDGE041",
+            "EDGE042",
+            "EDGE043",
+            "EDGE044",
+            "EDGE045",
+            "EDGE046",
+            "EDGE047",
+            "EDGE048",
+            "EDGE049",
+            "EDGE050",
+            "EDGE051",
+            "EDGE052",
+            "EDGE053",
+            "EDGE054",
+            "EDGE055",
+            "EDGE056",
+            "EDGE057",
+            "EDGE058"
+          ],
+          "images": 0,
+          "ends": "n width demonstration number 58 code ready EDGE058",
+          "handoffEnd": false,
+          "red": []
+        },
+        {
+          "pt": [
+            594.96,
+            841.92
+          ],
+          "header": true,
+          "rows": [
+            "R059",
+            "R060",
+            "R061",
+            "R062",
+            "R063",
+            "R064",
+            "R065",
+            "R066",
+            "R067",
+            "R068",
+            "R069",
+            "R070",
+            "R071",
+            "R072"
+          ],
+          "right": [
+            "EDGE059",
+            "EDGE060",
+            "EDGE061",
+            "EDGE062",
+            "EDGE063",
+            "EDGE064",
+            "EDGE065",
+            "EDGE066",
+            "EDGE067",
+            "EDGE068",
+            "EDGE069",
+            "EDGE070",
+            "EDGE071",
+            "EDGE072"
+          ],
+          "images": 0,
+          "ends": "onstration number 72 code ready EDGE072\nFINAL-WIDE",
+          "handoffEnd": false,
+          "red": []
+        }
+      ],
+      "narrow": [
+        {
+          "pt": [
+            594.96,
+            841.92
+          ],
+          "header": true,
+          "rows": [
+            "R001",
+            "R002",
+            "R003",
+            "R004"
+          ],
+          "right": [],
+          "images": 0,
+          "ends": "dth demonstration number 4 code ready\nFINAL-NARROW",
+          "handoffEnd": false,
+          "red": []
+        }
+      ]
+    },
+    "handoff": {
+      "edit": {
+        "docx": {
+          "landscape": true,
+          "rows": [
+            2
+          ],
+          "grids": [
+            [
+              3004,
+              3004,
+              3004,
+              3004,
+              3008
+            ]
+          ],
+          "headers": 1,
+          "cantSplit": 2,
+          "rightMarkers": 0,
+          "tail": [
+            "HANDOFF-FINAL"
+          ],
+          "images": []
+        },
+        "pdf": [
+          {
+            "pt": [
+              841.92,
+              594.96
+            ],
+            "header": false,
+            "rows": [],
+            "right": [],
+            "images": 0,
+            "ends": "undColor\":\"#ff0000\",\"data\":[2,4]}]}}\nHANDOFF-FINAL",
+            "handoffEnd": true,
+            "red": []
+          }
+        ],
+        "png": {
+          "dimensions": [
+            1840,
+            684
+          ],
+          "red": 0
+        },
+        "jpg": {
+          "dimensions": [
+            1840,
+            684
+          ],
+          "red": 0
+        }
+      },
+      "preview": {
+        "docx": {
+          "landscape": true,
+          "rows": [
+            2
+          ],
+          "grids": [
+            [
+              3004,
+              3004,
+              3004,
+              3004,
+              3008
+            ]
+          ],
+          "headers": 1,
+          "cantSplit": 2,
+          "rightMarkers": 0,
+          "tail": [
+            "HANDOFF-FINAL"
+          ],
+          "images": [
+            {
+              "part": "word/media/image1.png",
+              "size": [
+                286,
+                240
+              ],
+              "red": 24965
+            }
+          ]
+        },
+        "pdf": [
+          {
+            "pt": [
+              841.92,
+              594.96
+            ],
+            "header": false,
+            "rows": [],
+            "right": [],
+            "images": 1,
+            "ends": "검증\nA B C D E\none two three four five\nHANDOFF-FINAL",
+            "handoffEnd": true,
+            "red": [
+              24965
+            ]
+          }
+        ],
+        "png": {
+          "dimensions": [
+            1840,
+            1156
+          ],
+          "red": 100336
+        },
+        "jpg": {
+          "dimensions": [
+            1840,
+            1156
+          ],
+          "red": 100330
+        }
+      }
+    },
+    "rasterFallback": {
+      "chartNormal.png": {
+        "dimensions": [
+          1840,
+          804
+        ],
+        "red": 127697
+      },
+      "chartFallback-png.png": {
+        "dimensions": [
+          1840,
+          320
+        ],
+        "red": 0
+      },
+      "chartFallback-jpg.jpg": {
+        "dimensions": [
+          1840,
+          320
+        ],
+        "red": 0
+      },
+      "wrapNormal.png": {
+        "dimensions": [
+          1840,
+          510
+        ],
+        "red": 0
+      },
+      "wrapFallback.png": {
+        "dimensions": [
+          1840,
+          540
+        ],
+        "red": 0
+      }
+    },
+    "retry": {
+      "alternate": {
+        "calls": [
+          "msedge.exe 1 input=true",
+          "msedge.exe 2 input=true",
+          "chrome.exe 1 input=true"
+        ],
+        "saved": true,
+        "bodyIntact": true
+      },
+      "concurrent-custom": {
+        "calls": [
+          "msedge.exe 1 input=true",
+          "msedge.exe 2 input=false"
+        ],
+        "saved": false,
+        "bodyIntact": false
+      },
+      "concurrent": {
+        "calls": [
+          "msedge.exe 1 input=true",
+          "msedge.exe 2 input=false",
+          "chrome.exe 1 input=true"
+        ],
+        "saved": true,
+        "bodyIntact": true
+      },
+      "control-custom": {
+        "calls": [
+          "msedge.exe 1 input=true"
+        ],
+        "saved": true,
+        "bodyIntact": true
+      },
+      "control": {
+        "calls": [
+          "msedge.exe 1 input=true"
+        ],
+        "saved": true,
+        "bodyIntact": true
+      },
+      "retry": {
+        "calls": [
+          "msedge.exe 1 input=true",
+          "msedge.exe 2 input=true"
+        ],
+        "saved": true,
+        "bodyIntact": true
+      }
+    },
+    "forcedForeignObjectFailures": 3,
+    "outOfBoundsText": [
+      {
+        "text": "WWWWWWWWWWWWWWW",
+        "end": "WWWWWWWWWW",
+        "chars": 88,
+        "right": 2253.8671875,
+        "pixelWidth": 1840
+      },
+      {
+        "text": "WWWWWWWWWWWWWWW",
+        "end": "WWWWWWWWWW",
+        "chars": 88,
+        "right": 2253.8671875,
+        "pixelWidth": 1840
+      }
+    ],
+    "mermaid": {
+      "repaired": {
+        "rendered": true,
+        "repairRetry": true,
+        "viewBox": "4 3 1193 1058.300048828125",
+        "sourceDisplay": 358,
+        "labels": [
+          "CodeMentor Application (Windows Desktop AI Assistant)",
+          "핵심 원칙 및 기능",
+          "주요 프로젝트 구조 및 문서",
+          "Go Backend 주요 모듈",
+          "Wails 런타임 바인딩 (UI이벤트, API 호출)",
+          "강제 적용",
+          "구현 및 관리",
+          "기반 기술",
+          "질문",
+          "Wails Frontend(Svelte/Web)",
+          "Go Backend:핵심 로직",
+          "API 및 서비스레이어",
+          "AI 통합: Gemini,Anthropic,OpenAI 등 동적연동",
+          "파일 시스템관리자:Read-Only 작업강제",
+          "보안: WindowsDPAPI 키 보호",
+          "Hand-off 문서생성/관리자",
+          ".github/workflows/: CI/CD워크플로우",
+          "docs/: 감사보고서, 설계문서, Hand-off기록 등",
+          "AGENTS.md: AI에이전트의 동작원칙 및 규칙",
+          "Zero-Edit 및Read-Only 원칙",
+          "완전 격리된Hand-off 문서관리",
+          "WindowsDPAPI를 통한API 키 암호화",
+          "Zero-Hardcoding 동적 AI 모델전환"
+        ],
+        "failure": ""
+      },
+      "clean": {
+        "rendered": true,
+        "repairRetry": false,
+        "viewBox": "4 4 360 61",
+        "sourceDisplay": 358,
+        "labels": [
+          "First",
+          "Last"
+        ],
+        "failure": ""
+      },
+      "sequence": {
+        "rendered": true,
+        "repairRetry": false,
+        "viewBox": "-50 -10 450 277",
+        "sourceDisplay": 358,
+        "labels": [
+          "Bob",
+          "Alice",
+          "Bob",
+          "Alice",
+          "Review"
+        ],
+        "failure": ""
+      },
+      "edges": {
+        "rendered": true,
+        "repairRetry": true,
+        "viewBox": "4 4 863.46875 67",
+        "sourceDisplay": 358,
+        "labels": [
+          "HTTP (200): OK",
+          "retry (async): 1s",
+          "Auth (local)",
+          "API: /v1",
+          "End"
+        ],
+        "failure": ""
+      },
+      "bad": {
+        "rendered": false,
+        "repairRetry": false,
+        "viewBox": null,
+        "sourceDisplay": null,
+        "labels": [],
+        "failure": "Mermaid 구문 오류: Lexical error on line 2. Unrecognized text. flowchart LR A --> ] -------------------^\nflowchart LR\n A --> ]"
+      }
+    },
+    "heightGuard": {
+      "error": [
+        "이미지 높이가 WebView2 최대 한도(16,384 px)를 초과합니다. 장문 전체는 PDF 또는 DOCX로 저장하세요. ×"
+      ],
+      "saved": false
+    },
+    "links": {
+      "label": "Agent Browser (웹페이지·로컬 UI 직접 열람 전용 · 키워드 웹 검색은 좌측 SEARCH 사용)",
+      "notice": [
+        "브라우저는 웹페이지 열람 전용입니다 (키워드 검색 아님) 현재 SEARCH가 OFF입니다. 키워드 웹 검색은 상단 SEARCH에서 검색엔진을 켜거나, 채팅에 https:// URL을 직접 입력해 주세요. 검색 설정 자율 탐색 설정"
+      ],
+      "search": [
+        "검색"
+      ],
+      "searchProof": 1,
+      "browser": [
+        "브라우저"
+      ],
+      "browserProof": 1
+    },
+    "word": [
+      {
+        "label": "control",
+        "tables": 0,
+        "rows": 0,
+        "columns": 0,
+        "lastCell": "",
+        "tail": "document for print verification\r",
+        "pictures": 0,
+        "widthPt": 612,
+        "heightPt": 792,
+        "headerRepeats": null
+      },
+      {
+        "label": "narrow",
+        "tables": 1,
+        "rows": 5,
+        "columns": 4,
+        "lastCell": "ready",
+        "tail": " 4\r\u0007code\r\u0007ready\r\u0007\r\u0007FINAL-NARROW\r",
+        "pictures": 0,
+        "widthPt": 595.3,
+        "heightPt": 841.9,
+        "headerRepeats": -1
+      },
+      {
+        "label": "wide",
+        "tables": 1,
+        "rows": 73,
+        "columns": 5,
+        "lastCell": "EDGE072",
+        "tail": "e\r\u0007ready\r\u0007EDGE072\r\u0007\r\u0007FINAL-WIDE\r",
+        "pictures": 0,
+        "widthPt": 841.9,
+        "heightPt": 595.3,
+        "headerRepeats": -1
+      },
+      {
+        "label": "repaired",
+        "tables": 0,
+        "rows": 0,
+        "columns": 0,
+        "lastCell": "",
+        "tail": "re\rArchitecture\r/\rFINAL-DIAGRAM\r",
+        "pictures": 1,
+        "widthPt": 595.3,
+        "heightPt": 841.9,
+        "headerRepeats": null
+      }
+    ],
+    "imageText": {
+      "wide-png-top.png": "Layout 엔00f Layout 엔00f ROWID R001 DESCRIPTOR 검토 설명 column width demonstration number 1 KIND COde STATUS ready RIGHTEDGE EDGEOOI",
+      "wideAlt-png-bottom.png": "R068 R069 R070 R071 R072 검토 검토 검토 검토 검토 설명 설명 설명 설명 설명 column width demonstration number 68 column width demonstration number 69 column width demonstration number 70 column width demonstration number 71 column width demonstration number 72 COde COde COde COde COde ready ready ready ready ready EDGE068 EDGE069 EDGE070 EDGE071 WWWWWWWWWWWW",
+      "wide-jpg-bottom.png": "R068 R069 R070 R071 R072 FINAL-WIDE 검토 설명 검토 설명 검토 설명 검토 설명 검토 설명 column width demonstration number 68 column width demonstration number 69 column width demonstration number 70 column width demonstration number 71 column width demonstration number 72 COde COde COde COde COde ready ready ready ready ready EDGE068 EDGE069 EDGE070 EDGE071 EDGE072",
+      "wideAlt-jpg-bottom.png": "R068 R069 R070 R071 R072 검토 거 토 검토 검토 검토 설명 설명 설명 설명 설명 column width demonstration number 68 column width demonstration number 69 column width demonstration number 70 column width demonstration number 71 column width demonstration number 72 COde COde COde COde COde ready ready ready ready ready EDGE068 EDGE069 EDGE070 EDGE071 MMMMMMMM WWWWWWWWWWWW",
+      "wide-png-bottom.png": "R068 R069 R070 R071 R072 FINAL-WIDE 검토 설명 검토 설명 검토 설명 검토 설명 검토 설명 column width demonstration number 68 column width demonstration number 69 column width demonstration number 70 column width demonstration number 71 column width demonstration number 72 COde COde COde COde COde ready ready ready ready ready EDGE068 EDGE069 EDGE070 EDGE071 EDGE072",
+      "wide-jpg-top.png": "Layout 얜00f Layout 얜00f ROWID R001 DESCRIPTOR 검토 설명 column width demonstration number 1 KIND COde STATUS ready RIGHTEDGE EDGEOOI"
+    },
+    "native": {
+      "firstUsedChosen": false,
+      "nextUsedChosen": true,
+      "restartUsedChosen": true,
+      "persisted": true,
+      "cancelCreatedFile": false,
+      "docx": {
+        "landscape": false,
+        "rows": [
+          2
+        ],
+        "grids": [
+          [
+            5046,
+            5046
+          ]
+        ],
+        "headers": 1,
+        "cantSplit": 2,
+        "rightMarkers": 0,
+        "tail": [
+          "끝 표시 FINALMARK."
+        ],
+        "images": [
+          {
+            "part": "word/media/image1.png",
+            "size": [
+              352,
+              240
+            ],
+            "red": 31389
+          }
+        ]
+      },
+      "pdf": [
+        {
+          "pt": [
+            594.96,
+            841.92
+          ],
+          "header": false,
+          "rows": [],
+          "right": [],
+          "images": 1,
+          "ends": "al BOLDMARK and ITALICMARK normal.\n끝 표시 FINALMARK.",
+          "handoffEnd": false,
+          "red": [
+            31389
+          ]
+        }
+      ]
+    },
+    "gemini": [
+      "audit14_gemini_test.go:75: registered declarations accepted=11 zero-argument schemas omitted=2 returned skill resource=true"
+    ]
+  },
+  "wordPageCounts": {
+    "narrow": 1,
+    "wide": 6,
+    "repaired": 1
+  },
+  "missingLastFolderUsedDocuments": true,
+  "concurrentCustomError": true,
+  "sampleSHA256": {
+    "run/output/chartFallback-jpg.jpg": "422AF0423D06EEEDEDED26953B83D0562A1FE0194C74D6F2BB1F92AD471143A5",
+    "run/output/chartFallback-png.png": "D9D5DE49E3A8D9BAD305EF18D7D0845D2781C023DE73F983456E15A14C72739D",
+    "run/output/chartNormal.png": "1478749B95F8BE1D077BAF3B3906374A0A16BCF3D18FBF4FFDC9A10DF23D7F02",
+    "run/output/narrow-docx.docx": "56660C71B780438FAA9C467F875BEB3DD0E2172A472D66599B6D3637825D71A0",
+    "run/output/narrow-jpg.jpg": "82F10C85E11A0E0DD5243FE9C56B7387938753AE61E22A737C7D9CB76457F0C7",
+    "run/output/narrow-pdf.pdf": "E7EC7549EB102F3AD6228AB977582E8ADCF0824E47D357FBF729FB1645FB406C",
+    "run/output/narrow-png.png": "CD86718D8DAAF8B56F311A97E502AAA006A197D483E93AC1C1034DBC1F691241",
+    "run/output/repaired-docx.docx": "6DCBEAB5EC29199F82F5564C8C746BD5837D2605C52205381DD36BA12BAFD68E",
+    "run/output/repaired-jpg.jpg": "F93981A1F8B9E9961CD21A0C339BDD5B9D91535C2A49D5A7D62B499C90ECC731",
+    "run/output/repaired-pdf.pdf": "128DDEDF754FCFF0897806141059A258BA4AC3946D5BB1E0E9A34B598D0D467E",
+    "run/output/repaired-png.png": "06979A803AB1C5C73846DE11BEE715390B0DA17C92E39C3673EEE3CE82A1B844",
+    "run/output/wide-docx.docx": "E3D65A80E063E04D7BDAB4C7E054BFFE3159FD22AC0EFF58A77990AE36AA5911",
+    "run/output/wide-jpg.jpg": "0DA2B34CA51FA5A33EE068B6EBDB4F8CE2C56CEBBE2A01FFEBD7BC03046C9DBE",
+    "run/output/wide-pdf.pdf": "4501E227DF9CB12E709F5F6D6D33122810057812AC496A96791706D3403AB54B",
+    "run/output/wide-png.png": "C0F57347A134B326A3C2528C77843904FC059F1CC441D6F3E2A1DAA1B1A10114",
+    "run/output/wideAlt-jpg.jpg": "CD82043A99AA184A510FE9BE876B0FB399D9D6B169EAEF73D0BA97B49603FC0B",
+    "run/output/wideAlt-png.png": "95E1D80E209C5A9909C0EB9F334BC4D1D48729CE0230F16BD7E7A6CEC1945C2E",
+    "run/output/wrapFallback.png": "FF07E64FD614B1671B4F98E089FC0602127CC790472768D0E6390692AD2E69AE",
+    "run/output/wrapNormal.png": "147403AF92A4EF45F2EE924268414544683165E9BE3E9A98062200AE61E59497",
+    "print/output/narrow.pdf": "C11603D168EF7D19AE108840D113F298EFCC2DBB9EA25F73304E085A0E6E0566",
+    "print/output/wide.pdf": "732739A6DDB933FA0B3C9138080FC24BEB84020B14B9780AE247A629DE7BF421",
+    "handoff/output/edit.docx": "DBF9B31CE6D52356023C4F56D545E73761F9927F0A55FEAC3E3AAE27FFADDEF1",
+    "handoff/output/edit.jpg": "19019FB474A2E681CAB7ECA09B69C4B9E857815D974766E5A0117E16DA8DDCAC",
+    "handoff/output/edit.pdf": "A1CE33CFFB9B24770399D2562953407B68858DD7FEE55B0C274744870DDC3FD8",
+    "handoff/output/edit.png": "CE16612887FB396122D87477B22513035A8FBD91E9882CCA061B619D39B4210D",
+    "handoff/output/preview.docx": "462D8600F422FC9A0E841F9ECE52B5C8910E75ACF0D47B5A528F76ACF2BD03A3",
+    "handoff/output/preview.jpg": "E09A5D1023AB4C5013E8D6B4812C18F692416F9A235DEAE6CCD765F750220040",
+    "handoff/output/preview.pdf": "CAFD474FFBE786129A681E098728762FBCF2992EED0013C07F2DC38B84B46AEC",
+    "handoff/output/preview.png": "72921E6441E8D2768843DEEAFCCBF9AAC8876C974F7181FFD8CE028DC4B4C8BE",
+    "word-pages/narrow-1.png": "7BA6E21A23F5C4BF3A71B499C175D249645E1A45F64301068854E7B168FB0E84",
+    "word-pages/repaired-1.png": "77962D47283A05A79D9C945B511AFBBB6C56DD6627BDC82518C33F5B23C262C0",
+    "word-pages/wide-1.png": "0C7FB68C278EF845446DB1151607216002D231C353DE2E3C936C5C6E6AA691E8",
+    "word-pages/wide-2.png": "9E93AE322D7C9165E0C272EB3251965D09625CF893719F2C874D527DA8757E6B",
+    "word-pages/wide-3.png": "33E3B5B28692BD7A83365303A6C330A2FC43B4AEEC5A0B85097057DB1D37E375",
+    "word-pages/wide-4.png": "085028920AB94510A5A3484272624B112BF2FEF0CBD4E8EB41C06A2A5616B878",
+    "word-pages/wide-5.png": "630DFED9BAF0701D7C9F7D51F5AFDD7DA2BA794AA9BFEB60176289DABF62EFEA",
+    "word-pages/wide-6.png": "13C81DD93E7B07E7806ABEFDFA33077876AB8C9F605176A8D92697F299315136",
+    "engine/alternate.pdf": "B237BA0A7A064D2E467CC07A9B0DA25B25F1C293AB22DE200F292B943A0381F3",
+    "engine/concurrent.pdf": "287F7E79DD243E9D94C7438D299CF5C30A6538F99F178C8AF9CE3481546842AF",
+    "engine/control-custom.pdf": "5ED7367B5FC0FCAFA9F4F6D7D2A5F48C4B0312F4731CA819E7FEC06EBBEEC4FD",
+    "engine/control.pdf": "2CD18E1593826DA9FE7D9A72C5BE3FCAF59349F45473A22F3C1DFF3EC4803586",
+    "engine/retry.pdf": "65E919B66E33AEF879D51AE80547A44A346F4E3CD2DD73A3FCDED68459C65740",
+    "native/output/Selected Folder/nativePDF.pdf": "FBF0E5C36BBFE31B6857A5E3D43D2343C308A6C9B5466CDE18CC7E7E2A2DC692",
+    "native/output/Selected Folder/nativeWord.docx": "674C297087391A9F4C2B3D60822273BEFD13DB5C19E171E3639DC766B7320871"
+  }
+}

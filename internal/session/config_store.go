@@ -619,6 +619,7 @@ type AppConfig struct {
 	Git                    GitConfig             `json:"git"`
 	Browser                BrowserConfig         `json:"browser"`
 	LastWorkspace          string                `json:"lastWorkspace"`
+	LastExportDir          string                `json:"lastExportDir,omitempty"`
 	RecentWorkspaces       []string              `json:"recentWorkspaces"`
 	RecentRemoteRepos      []RecentRemoteEntry   `json:"recentRemoteRepos"`
 	RecentLocalPreviews    []string              `json:"recentLocalPreviews,omitempty"`
@@ -978,6 +979,23 @@ func (s *ConfigStore) LoadModelCache() (ModelCache, error) {
 	return cache, nil
 }
 
+// SetLastExportDir atomically persists the most recently used export directory.
+func (s *ConfigStore) SetLastExportDir(dir string) error {
+	clean := filepath.Clean(strings.TrimSpace(dir))
+	if clean == "" || clean == "." || !filepath.IsAbs(clean) {
+		return errors.New("export directory must be an absolute path")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	cfg, err := s.loadConfigUnlocked()
+	if err != nil {
+		return err
+	}
+	cfg.LastExportDir = clean
+	return s.saveConfigUnlocked(cfg)
+}
+
 // SaveModelCache atomically persists cache to model_cache.json.
 func (s *ConfigStore) SaveModelCache(cache ModelCache) error {
 	s.mu.Lock()
@@ -1036,6 +1054,10 @@ func normalizeConfig(cfg *AppConfig) {
 	cfg.LastWorkspace = strings.TrimSpace(cfg.LastWorkspace)
 	if cfg.LastWorkspace != "" {
 		cfg.LastWorkspace = filepath.Clean(cfg.LastWorkspace)
+	}
+	cfg.LastExportDir = strings.TrimSpace(cfg.LastExportDir)
+	if cfg.LastExportDir != "" {
+		cfg.LastExportDir = filepath.Clean(cfg.LastExportDir)
 	}
 	cleanedRemote := make([]RecentRemoteEntry, 0, maxRecentWorkspaces)
 	seenRemote := make(map[string]bool, maxRecentWorkspaces)

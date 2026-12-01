@@ -1,7 +1,6 @@
 package providers
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -226,11 +225,14 @@ func buildGeminiPayload(req llm.ChatRequest) ([]byte, error) {
 	if len(req.Tools) > 0 {
 		decls := make([]map[string]any, 0, len(req.Tools))
 		for _, td := range req.Tools {
-			decls = append(decls, map[string]any{
+			decl := map[string]any{
 				"name":        td.Name,
 				"description": td.Description,
-				"parameters":  td.Parameters,
-			})
+			}
+			if params, ok := sanitizeGeminiToolParameters(td.Parameters); ok {
+				decl["parameters"] = params
+			}
+			decls = append(decls, decl)
 		}
 		body["tools"] = []map[string]any{
 			{"functionDeclarations": decls},
@@ -249,6 +251,200 @@ func buildGeminiPayload(req llm.ChatRequest) ([]byte, error) {
 	}
 
 	return json.Marshal(body)
+}
+
+// geminiAllowedSchemaKeys restricts FunctionDeclaration.parameters to the OpenAPI 3.0 subset
+// accepted by Google Gemini v1beta Schema protobufs (excluding additionalProperties, $schema, etc.).
+var geminiAllowedSchemaKeys = map[string]bool{
+	"type":             true,
+	"format":           true,
+	"title":            true,
+	"description":      true,
+	"nullable":         true,
+	"enum":             true,
+	"maxItems":         true,
+	"minItems":         true,
+	"properties":       true,
+	"required":         true,
+	"minProperties":    true,
+	"maxProperties":    true,
+	"minimum":          true,
+	"maximum":          true,
+	"minLength":        true,
+	"maxLength":        true,
+	"pattern":          true,
+	"example":          true,
+	"propertyOrdering": true,
+	"items":            true,
+	"anyOf":            true,
+}
+
+func sanitizeGeminiToolParameters(raw map[string]any) (map[string]any, bool) {
+	if len(raw) == 0 {
+		return nil, false
+	}
+	return sanitizeGeminiSchemaNode(raw, true)
+}
+
+func sanitizeGeminiSchemaNode(node map[string]any, isRoot bool) (map[string]any, bool) {
+	if len(node) == 0 {
+		if isRoot {
+			return nil, false
+		}
+		return map[string]any{
+			"type":        "string",
+			"description": "JSON value string",
+		}, true
+	}
+
+	out := make(map[string]any, len(node))
+	for k, v := range node {
+		if !geminiAllowedSchemaKeys[k] {
+			continue
+		}
+		switch k {
+		case "properties":
+			propsMap, ok := v.(map[string]any)
+			if !ok {
+				continue
+			}
+			sanitizedProps := make(map[string]any, len(propsMap))
+			for pk, pv := range propsMap {
+				childMap, ok := pv.(map[string]any)
+				if !ok {
+					continue
+				}
+				if cleanChild, keep := sanitizeGeminiSchemaNode(childMap, false); keep {
+					sanitizedProps[pk] = cleanChild
+				}
+			}
+			if len(sanitizedProps) > 0 {
+				out["properties"] = sanitizedProps
+			}
+
+		case "items":
+			itemMap, ok := v.(map[string]any)
+			if !ok {
+				continue
+			}
+			if cleanItem, keep := sanitizeGeminiSchemaNode(itemMap, false); keep {
+				out["items"] = cleanItem
+			}
+
+		case "anyOf":
+			switch sliceVal := v.(type) {
+			case []map[string]any:
+				cleaned := make([]map[string]any, 0, len(sliceVal))
+				for _, elem := range sliceVal {
+					if cleanElem, keep := sanitizeGeminiSchemaNode(elem, false); keep {
+						cleaned = append(cleaned, cleanElem)
+					}
+				}
+				if len(cleaned) > 0 {
+					out["anyOf"] = cleaned
+				}
+			case []any:
+				cleaned := make([]map[string]any, 0, len(sliceVal))
+				for _, rawElem := range sliceVal {
+					elem, ok := rawElem.(map[string]any)
+					if !ok {
+						continue
+					}
+					if cleanElem, keep := sanitizeGeminiSchemaNode(elem, false); keep {
+						cleaned = append(cleaned, cleanElem)
+					}
+				}
+				if len(cleaned) > 0 {
+					out["anyOf"] = cleaned
+				}
+			}
+
+		case "enum":
+			switch s := v.(type) {
+			case []string:
+				if len(s) > 0 {
+					out["enum"] = append([]string(nil), s...)
+				}
+			case []any:
+				if len(s) > 0 {
+					out["enum"] = append([]any(nil), s...)
+				}
+			}
+
+		case "propertyOrdering":
+			switch s := v.(type) {
+			case []string:
+				if len(s) > 0 {
+					out["propertyOrdering"] = append([]string(nil), s...)
+				}
+			case []any:
+				if len(s) > 0 {
+					out["propertyOrdering"] = append([]any(nil), s...)
+				}
+			}
+
+		case "required":
+			// Filtered against surviving properties after the loop.
+
+		default:
+			out[k] = v
+		}
+	}
+
+	if reqRaw, hasReq := node["required"]; hasReq {
+		props, _ := out["properties"].(map[string]any)
+		var filteredReq []string
+		switch r := reqRaw.(type) {
+		case []string:
+			for _, name := range r {
+				if _, exists := props[name]; exists {
+					filteredReq = append(filteredReq, name)
+				}
+			}
+		case []any:
+			for _, rawName := range r {
+				if name, ok := rawName.(string); ok {
+					if _, exists := props[name]; exists {
+						filteredReq = append(filteredReq, name)
+					}
+				}
+			}
+		}
+		if len(filteredReq) > 0 {
+			out["required"] = filteredReq
+		}
+	}
+
+	typeStr, _ := out["type"].(string)
+	if strings.EqualFold(strings.TrimSpace(typeStr), "object") {
+		props, _ := out["properties"].(map[string]any)
+		if len(props) == 0 {
+			if isRoot {
+				return nil, false
+			}
+			desc, _ := out["description"].(string)
+			desc = strings.TrimSpace(desc)
+			if !strings.Contains(strings.ToLower(desc), "json") {
+				if desc != "" {
+					desc += " (JSON object string)"
+				} else {
+					desc = "JSON object string"
+				}
+			}
+			downgraded := map[string]any{
+				"type": "string",
+			}
+			if title, ok := out["title"].(string); ok && title != "" {
+				downgraded["title"] = title
+			}
+			if desc != "" {
+				downgraded["description"] = desc
+			}
+			return downgraded, true
+		}
+	}
+
+	return out, true
 }
 
 func buildGeminiThinkingConfig(req llm.ChatRequest) map[string]any {
@@ -299,22 +495,15 @@ func buildGeminiThinkingConfig(req llm.ChatRequest) map[string]any {
 }
 
 func parseGeminiSSE(r io.Reader, cb llm.StreamCallbacks) (llm.ChatResponse, error) {
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 16*1024), 4*1024*1024)
-
 	var textBuf strings.Builder
 	var thoughtBuf strings.Builder
 	var out llm.ChatResponse
 	callIdx := 0
 
-	for scanner.Scan() {
-		line := strings.TrimRight(scanner.Text(), "\r")
-		if !strings.HasPrefix(line, "data:") {
-			continue
-		}
-		rawJSON := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+	err := readSSEEvents(r, func(_, payload string) error {
+		rawJSON := strings.TrimSpace(payload)
 		if rawJSON == "" || rawJSON == "[DONE]" {
-			continue
+			return nil
 		}
 
 		var chunk struct {
@@ -345,13 +534,11 @@ func parseGeminiSSE(r io.Reader, cb llm.StreamCallbacks) (llm.ChatResponse, erro
 				TotalTokenCount         int `json:"totalTokenCount"`
 			} `json:"usageMetadata"`
 		}
-		if err := json.Unmarshal([]byte(rawJSON), &chunk); err != nil {
-			continue
+		if uerr := json.Unmarshal([]byte(rawJSON), &chunk); uerr != nil {
+			return fmt.Errorf("gemini SSE malformed JSON: %w", uerr)
 		}
 		if chunk.Error != nil {
-			out.Text = textBuf.String()
-			out.ThoughtText = thoughtBuf.String()
-			return out, fmt.Errorf("gemini stream error (%d %s): %s", chunk.Error.Code, chunk.Error.Status, secret.Sanitize(chunk.Error.Message))
+			return fmt.Errorf("gemini stream error (%d %s): %s", chunk.Error.Code, chunk.Error.Status, secret.Sanitize(chunk.Error.Message))
 		}
 
 		if chunk.UsageMetadata != nil {
@@ -405,10 +592,11 @@ func parseGeminiSSE(r io.Reader, cb llm.StreamCallbacks) (llm.ChatResponse, erro
 				}
 			}
 		}
-	}
+		return nil
+	})
 	out.Text = textBuf.String()
 	out.ThoughtText = thoughtBuf.String()
-	if err := scanner.Err(); err != nil {
+	if err != nil {
 		return out, err
 	}
 	if out.FinishReason == "" && len(out.ToolCalls) == 0 {

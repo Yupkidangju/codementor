@@ -229,6 +229,14 @@
       // Ignore transient clipboard rejection
     }
   }
+
+  const finishReason = $derived((message as ChatMessage & { finishReason?: string }).finishReason ?? '');
+  const isIncomplete = $derived(
+    message.status === 'truncated' ||
+      message.status === 'blocked' ||
+      message.status === 'cancelled' ||
+      message.status === 'error'
+  );
 </script>
 
 <article class="msg-block" class:is-assistant={message.role === 'assistant'}>
@@ -251,6 +259,10 @@
           <span class="msg-status is-error" title={message.errorMessage || ''}>· 오류 중단</span>
         {:else if message.status === 'cancelled'}
           <span class="msg-status">· 중단됨</span>
+        {:else if message.status === 'truncated'}
+          <span class="msg-status" title={finishReason}>· 출력 한도{finishReason ? ` (${finishReason})` : ''}</span>
+        {:else if message.status === 'blocked'}
+          <span class="msg-status is-error" title={finishReason}>· 차단됨{finishReason ? ` (${finishReason})` : ''}</span>
         {/if}
       {/if}
     </span>
@@ -660,8 +672,20 @@
       {/if}
     </div>
 
-    {#if !isStreaming && message.status === 'error' && message.errorMessage}
-      <div class="msg-error-note mono">{message.errorMessage}</div>
+    {#if !isStreaming}
+      {#if message.status === 'error'}
+        <div class="msg-error-note mono">{message.errorMessage || '오류로 중단되었습니다.'}</div>
+      {:else if message.status === 'truncated'}
+        <div class="msg-status-note is-warn">
+          출력 한도에 도달해 응답이 잘렸습니다{#if finishReason} <span class="mono">({finishReason})</span>{/if}.
+        </div>
+      {:else if message.status === 'blocked'}
+        <div class="msg-status-note is-blocked">
+          안전/정책 제한으로 응답이 차단되었습니다{#if finishReason} <span class="mono">({finishReason})</span>{/if}.
+        </div>
+      {:else if message.status === 'cancelled' && !(message.content || '').includes('_[중단됨]_')}
+        <div class="msg-status-note">응답 생성이 중단되었습니다.</div>
+      {/if}
     {/if}
 
     {#if !isStreaming && message.content}
@@ -669,11 +693,14 @@
         <div class="action-btns">
           <button
             type="button"
-            class="act-btn accent"
+            class="act-btn {isIncomplete ? 'is-incomplete' : 'accent'}"
             disabled={!hasWorkspace}
+            title={isIncomplete
+              ? '미완료 응답입니다 — 초안 생성 시 상단에 경고 배너가 포함됩니다'
+              : '이 응답으로 Hand-off 초안 생성'}
             onclick={() => onDraftHandoff(message.messageId)}
           >
-            Hand-off 초안 ↗
+            {isIncomplete ? 'Hand-off 초안 (미완료) ↗' : 'Hand-off 초안 ↗'}
           </button>
           <button
             type="button"
@@ -848,6 +875,33 @@
     border: 1px solid var(--border-hairline);
     border-left: 2px solid var(--status-err-ink);
     word-break: break-word;
+  }
+
+  .msg-status-note {
+    margin-top: 8px;
+    padding: 5px 8px;
+    font-size: 11px;
+    color: var(--ink-secondary);
+    background: var(--bg-surface);
+    border: 1px solid var(--border-hairline);
+    border-left: 2px solid var(--ink-muted);
+    word-break: break-word;
+  }
+
+  .msg-status-note.is-warn {
+    color: var(--status-warn-ink);
+    border-left-color: var(--status-warn-ink);
+  }
+
+  .msg-status-note.is-blocked {
+    color: var(--status-err-ink);
+    background: var(--status-err-bg);
+    border-left-color: var(--status-err-ink);
+  }
+
+  .act-btn.is-incomplete {
+    color: var(--status-warn-ink);
+    border-color: var(--status-warn-ink);
   }
 
   .msg-time {

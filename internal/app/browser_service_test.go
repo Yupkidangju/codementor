@@ -1,6 +1,8 @@
 package app
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,7 +17,10 @@ import (
 
 	"codementor/internal/advisor"
 	"codementor/internal/browser"
+	"codementor/internal/llm"
+	"codementor/internal/llm/providers"
 	"codementor/internal/search"
+	"codementor/internal/secret"
 	"codementor/internal/session"
 )
 
@@ -620,5 +625,179 @@ func TestBrowserScreenshotURLSanitizedInEventsAndSessionJSON(t *testing.T) {
 	}
 	if stDisc.CaptureEpoch <= stMode.CaptureEpoch {
 		t.Fatalf("expected CaptureEpoch to increment on Disconnect (before=%d after=%d)", stMode.CaptureEpoch, stDisc.CaptureEpoch)
+	}
+}
+
+type geminiTestProtector struct{}
+
+func (geminiTestProtector) Protect(b []byte) ([]byte, error)   { return append([]byte(nil), b...), nil }
+func (geminiTestProtector) Unprotect(b []byte) ([]byte, error) { return append([]byte(nil), b...), nil }
+
+func TestAllAdvisorToolSchemasValidForGeminiPayload(t *testing.T) {
+	allTools := advisor.AdvisorToolDefsWithOptions(advisor.AdvisorToolOptions{
+		EnableHandoff: true,
+		SearchCaps: &search.SearchCapabilities{
+			EngineID:               search.EngineExa,
+			DisplayName:            "Exa",
+			SupportsTimeRange:      true,
+			SupportsDomainFilter:   true,
+			SupportsCategories:     true,
+			SupportedCategories:    []string{"code"},
+			SupportsSearchDepth:    true,
+			SupportsVerticals:      true,
+			SupportedVerticals:     []string{"docs"},
+			SupportsLocale:         true,
+			SupportsContentExtract: true,
+		},
+		EnableSkillRead:     true,
+		EnableSkillProposal: true,
+		BrowserMode:         browser.ModeLocalPreview,
+		BrowserVision:       true,
+	})
+	if len(allTools) == 0 {
+		t.Fatal("expected non-empty tool list")
+	}
+
+	var capturedBody []byte
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var err error
+		capturedBody, err = io.ReadAll(r.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[{\"text\":\"ok\"}]}}]}\n\n")
+	}))
+	defer srv.Close()
+
+	vault := secret.NewVault(filepath.Join(t.TempDir(), "vault.bin"), geminiTestProtector{})
+	if _, err := vault.SetKey(session.ProviderGemini, []byte("AIzaTestSchemaKey123456"), srv.URL); err != nil {
+		t.Fatal(err)
+	}
+
+	prov := &providers.GeminiProvider{
+		BaseURL:    srv.URL,
+		Vault:      vault,
+		HTTPClient: srv.Client(),
+	}
+	if _, err := prov.StreamChat(context.Background(), llm.ChatRequest{
+		ModelID:  "gemini-2.5-pro",
+		Messages: []llm.Message{{Role: "user", Parts: []llm.ContentPart{{Kind: llm.PartText, Text: "Summarize workspace"}}}},
+		Tools:    allTools,
+	}, llm.StreamCallbacks{}); err != nil {
+		t.Fatalf("Gemini StreamChat: %v", err)
+	}
+
+	var payload struct {
+		Tools []struct {
+			FunctionDeclarations []map[string]any `json:"functionDeclarations"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(capturedBody, &payload); err != nil {
+		t.Fatalf("decode Gemini wire payload: %v", err)
+	}
+	if len(payload.Tools) != 1 || len(payload.Tools[0].FunctionDeclarations) != len(allTools) {
+		t.Fatalf("unexpected functionDeclarations count: got %+v, want %d", payload.Tools, len(allTools))
+	}
+
+	disallowed := map[string]bool{
+		"additionalProperties": true,
+		"$schema":              true,
+		"$defs":                true,
+		"$ref":                 true,
+		"default":              true,
+		"const":                true,
+		"examples":             true,
+		"oneOf":                true,
+		"allOf":                true,
+		"not":                  true,
+		"patternProperties":    true,
+	}
+
+	var walkSchema func(path string, node map[string]any)
+	walkSchema = func(path string, node map[string]any) {
+		for k, v := range node {
+			if disallowed[k] {
+				t.Fatalf("disallowed Gemini schema key %q at %s", k, path)
+			}
+			switch k {
+			case "properties":
+				props, ok := v.(map[string]any)
+				if !ok {
+					t.Fatalf("non-map properties at %s: %T", path, v)
+				}
+				for pk, pv := range props {
+					child, ok := pv.(map[string]any)
+					if !ok {
+						t.Fatalf("non-map property %s.%s: %T", path, pk, pv)
+					}
+					walkSchema(path+".properties."+pk, child)
+				}
+			case "items":
+				child, ok := v.(map[string]any)
+				if !ok {
+					t.Fatalf("non-map items at %s: %T", path, v)
+				}
+				walkSchema(path+".items", child)
+			case "anyOf":
+				arr, ok := v.([]any)
+				if !ok {
+					t.Fatalf("non-array anyOf at %s: %T", path, v)
+				}
+				for idx, elem := range arr {
+					child, ok := elem.(map[string]any)
+					if !ok {
+						t.Fatalf("non-map anyOf[%d] at %s", idx, path)
+					}
+					walkSchema(fmt.Sprintf("%s.anyOf[%d]", path, idx), child)
+				}
+			}
+		}
+		if typ, _ := node["type"].(string); strings.EqualFold(typ, "object") {
+			props, _ := node["properties"].(map[string]any)
+			if len(props) == 0 {
+				t.Fatalf("Gemini forbids OBJECT schema with empty/missing properties at %s: %+v", path, node)
+			}
+		}
+	}
+
+	seen := map[string]map[string]any{}
+	for _, decl := range payload.Tools[0].FunctionDeclarations {
+		name, _ := decl["name"].(string)
+		seen[name] = decl
+		if paramsRaw, hasParams := decl["parameters"]; hasParams {
+			params, ok := paramsRaw.(map[string]any)
+			if !ok {
+				t.Fatalf("non-map parameters for %s: %T", name, paramsRaw)
+			}
+			walkSchema(name+".parameters", params)
+		}
+	}
+
+	for _, zeroArg := range []string{"browser_snapshot", "browser_console_network"} {
+		decl, ok := seen[zeroArg]
+		if !ok {
+			t.Fatalf("missing zero-arg tool declaration %q", zeroArg)
+		}
+		if _, hasParams := decl["parameters"]; hasParams {
+			t.Fatalf("zero-arg tool %q must omit parameters on Gemini, got %+v", zeroArg, decl)
+		}
+	}
+
+	draftDecl, ok := seen["propose_skill_draft"]
+	if !ok {
+		t.Fatal("missing propose_skill_draft declaration")
+	}
+	resProp := draftDecl["parameters"].(map[string]any)["properties"].(map[string]any)["resources"].(map[string]any)
+	if resProp["type"] != "array" {
+		t.Fatalf("expected propose_skill_draft.resources type 'array', got %+v", resProp)
+	}
+	resItems := resProp["items"].(map[string]any)
+	resItemProps := resItems["properties"].(map[string]any)
+	if _, hasPath := resItemProps["path"]; !hasPath {
+		t.Fatalf("expected resources.items.properties.path, got %+v", resItemProps)
+	}
+	if _, hasContent := resItemProps["content"]; !hasContent {
+		t.Fatalf("expected resources.items.properties.content, got %+v", resItemProps)
 	}
 }

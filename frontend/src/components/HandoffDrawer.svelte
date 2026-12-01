@@ -9,7 +9,13 @@
   } from '../lib/clipboard.js';
   import type { ExportFormat } from '../lib/exportCapture.js';
   import { renderMarkdown } from '../lib/markdown.js';
-  import { enhanceRichMarkdown, type BlockExportPayload, type VisualZoomPayload } from '../lib/richRender.js';
+  import {
+    destroyVisualsInContainer,
+    enhanceRichMarkdown,
+    renderVisualsInContainer,
+    type BlockExportPayload,
+    type VisualZoomPayload,
+  } from '../lib/richRender.js';
 
   interface Props {
     open: boolean;
@@ -22,7 +28,7 @@
     onClearDraft: () => void;
     onClearOpenDocId?: () => void;
     onZoomVisual?: (payload: VisualZoomPayload) => void;
-    onExportContent?: (format: ExportFormat, source: ParentNode, title: string) => void;
+    onExportContent?: (format: ExportFormat, source: ParentNode, title: string) => void | Promise<void>;
     onExportBlock?: (payload: BlockExportPayload) => void;
     onClose: () => void;
   }
@@ -57,6 +63,7 @@
   let copyMenuOpen = $state(false);
   let saveMenuOpen = $state(false);
   let copied = $state(false);
+  let exporting = $state(false);
   let copyTimer: ReturnType<typeof setTimeout> | null = null;
 
   $effect(() => {
@@ -79,11 +86,52 @@
     };
   });
 
-  function renderHandoffSourceContainer(): HTMLElement {
-    if (previewMode && previewEl) return previewEl;
-    const tmp = document.createElement('div');
-    tmp.innerHTML = renderMarkdown(content);
-    return tmp;
+  async function waitRenderSettle(): Promise<void> {
+    await Promise.resolve();
+    if (typeof requestAnimationFrame === 'function') {
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      return;
+    }
+    await new Promise<void>((resolve) => setTimeout(resolve, 16));
+  }
+
+  async function withRenderedHandoffSource<T>(fn: (source: HTMLElement) => Promise<T>): Promise<T> {
+    if (previewMode && previewEl) {
+      await Promise.resolve();
+      await renderVisualsInContainer(previewEl, { heightPx: 240 });
+      await waitRenderSettle();
+      return await fn(previewEl);
+    }
+    const host = document.createElement('div');
+    host.className = 'preview-pane md-body handoff-export-stage';
+    host.setAttribute('aria-hidden', 'true');
+    host.style.cssText =
+      'position:fixed;left:-100000px;top:0;width:760px;padding:0;margin:0;pointer-events:none;opacity:0;z-index:-1;background:#ffffff;';
+    host.innerHTML = renderMarkdown(content);
+    document.body.appendChild(host);
+    try {
+      await renderVisualsInContainer(host, { heightPx: 240 });
+      await waitRenderSettle();
+      return await fn(host);
+    } finally {
+      destroyVisualsInContainer(host);
+      host.remove();
+    }
+  }
+
+  async function exportHandoff(format: ExportFormat) {
+    saveMenuOpen = false;
+    if (!content || exporting || !onExportContent) return;
+    exporting = true;
+    try {
+      const titleHint = title || slug || 'handoff';
+      await withRenderedHandoffSource(async (src) => {
+        await onExportContent(format, src, titleHint);
+      });
+    } finally {
+      exporting = false;
+    }
   }
 
   async function copyHandoffMode(kind: 'rich' | 'plain' | 'raw') {
@@ -93,9 +141,9 @@
       if (kind === 'raw') {
         await copyMarkdownRaw(content);
       } else if (kind === 'plain') {
-        await copyPlainTextPreservingTables(renderHandoffSourceContainer(), content);
+        await withRenderedHandoffSource((src) => copyPlainTextPreservingTables(src, content));
       } else {
-        await copyRichHTML(renderHandoffSourceContainer(), content);
+        await withRenderedHandoffSource((src) => copyRichHTML(src, content));
       }
       copied = true;
       if (copyTimer) clearTimeout(copyTimer);
@@ -234,7 +282,12 @@
       statusMsg = `생성됨: ${created.relPath}`;
       onDocsChanged();
     } catch (err) {
-      errorMsg = extractErrorMessage(err);
+      const msg = extractErrorMessage(err);
+      if (msg.includes('ERR_HANDOFF_EXISTS') || msg.toLowerCase().includes('already exists')) {
+        errorMsg = `오늘 날짜로 동일한 slug("${slug}")의 Hand-off 문서가 이미 존재합니다. slug를 변경(예: ${slug}-2)해 새 문서를 만들거나, 왼쪽 목록에서 기존 문서를 선택해 수정하세요.`;
+      } else {
+        errorMsg = msg;
+      }
     } finally {
       saving = false;
     }
@@ -462,7 +515,7 @@
                 <button
                   type="button"
                   class="sm-btn"
-                  disabled={!content}
+                  disabled={!content || exporting}
                   aria-expanded={saveMenuOpen}
                   onclick={(e) => {
                     e.stopPropagation();
@@ -470,47 +523,39 @@
                     saveMenuOpen = !saveMenuOpen;
                   }}
                 >
-                  저장 ▾
+                  {exporting ? '저장 준비 중...' : '저장 ▾'}
                 </button>
                 {#if saveMenuOpen}
                   <div class="copy-menu" role="menu">
                     <button
                       type="button"
                       role="menuitem"
-                      onclick={() => {
-                        saveMenuOpen = false;
-                        onExportContent('docx', renderHandoffSourceContainer(), title || slug || 'handoff');
-                      }}
+                      disabled={exporting}
+                      onclick={() => void exportHandoff('docx')}
                     >
                       Word 문서 (.docx)
                     </button>
                     <button
                       type="button"
                       role="menuitem"
-                      onclick={() => {
-                        saveMenuOpen = false;
-                        onExportContent('pdf', renderHandoffSourceContainer(), title || slug || 'handoff');
-                      }}
+                      disabled={exporting}
+                      onclick={() => void exportHandoff('pdf')}
                     >
                       PDF 문서 (.pdf)
                     </button>
                     <button
                       type="button"
                       role="menuitem"
-                      onclick={() => {
-                        saveMenuOpen = false;
-                        onExportContent('png', renderHandoffSourceContainer(), title || slug || 'handoff');
-                      }}
+                      disabled={exporting}
+                      onclick={() => void exportHandoff('png')}
                     >
                       PNG 이미지 (.png)
                     </button>
                     <button
                       type="button"
                       role="menuitem"
-                      onclick={() => {
-                        saveMenuOpen = false;
-                        onExportContent('jpg', renderHandoffSourceContainer(), title || slug || 'handoff');
-                      }}
+                      disabled={exporting}
+                      onclick={() => void exportHandoff('jpg')}
                     >
                       JPG 이미지 (.jpg)
                     </button>

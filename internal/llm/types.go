@@ -18,7 +18,30 @@ var ErrUnsupportedReasoningParam = errors.New("provider rejected reasoning/think
 // ErrUnexpectedStreamEOF indicates the provider SSE stream ended abnormally before a terminal completion marker.
 var ErrUnexpectedStreamEOF = errors.New("provider stream ended unexpectedly before completion")
 
+// ErrThinkingExceedsOutputLimit indicates Anthropic Extended Thinking requires at least 1280 output tokens
+// (min thinking budget 1024 + visible reply reserve 256) and cannot fit inside the effective output token limit.
+var ErrThinkingExceedsOutputLimit = errors.New("thinking budget exceeds effective max_tokens")
+
 type ContentPartKind string
+
+type AssistantBlockKind string
+
+const (
+	AssistantBlockText             AssistantBlockKind = "text"
+	AssistantBlockThinking         AssistantBlockKind = "thinking"
+	AssistantBlockRedactedThinking AssistantBlockKind = "redacted_thinking"
+	AssistantBlockToolUse          AssistantBlockKind = "tool_use"
+)
+
+// AssistantBlock preserves exact ordered Anthropic assistant blocks (thinking + signature,
+// redacted_thinking + data, text, tool_use) across multi-turn tool-use round trips.
+type AssistantBlock struct {
+	Kind      AssistantBlockKind
+	Text      string
+	Signature string
+	Data      string
+	ToolCall  *ToolCall
+}
 
 const (
 	PartText         ContentPartKind = "text"
@@ -66,6 +89,7 @@ type Message struct {
 	Parts            []ContentPart
 	ThoughtText      string
 	ThoughtSignature string
+	AssistantBlocks  []AssistantBlock
 	ToolCalls        []ToolCall
 	ToolResult       *ToolResult
 }
@@ -94,6 +118,7 @@ type ChatResponse struct {
 	Text             string
 	ThoughtText      string
 	ThoughtSignature string
+	AssistantBlocks  []AssistantBlock
 	ToolCalls        []ToolCall
 	FinishReason     string
 	Usage            session.TokenUsage

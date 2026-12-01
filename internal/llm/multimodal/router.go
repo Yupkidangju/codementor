@@ -219,7 +219,11 @@ func buildTextInlinePart(ws *workspace.Workspace, relPath string) (string, error
 	}
 	note := ""
 	if txt.Truncated {
-		note = fmt.Sprintf("\n[Note: truncated at L%d of %d; use read_file for further lines]", txt.EndLine, txt.TotalLines)
+		totalDesc := fmt.Sprintf("%d", txt.TotalLines)
+		if !txt.TotalLinesKnown && txt.TotalLines > 0 {
+			totalDesc = fmt.Sprintf(">=%d", txt.TotalLines)
+		}
+		note = fmt.Sprintf("\n[Note: truncated at L%d of %s; use read_file for further lines]", txt.EndLine, totalDesc)
 	}
 	return fmt.Sprintf("[Attached File: %s (L%d-L%d)]\n```\n%s```%s", txt.RelPath, txt.StartLine, txt.EndLine, txt.Content, note), nil
 }

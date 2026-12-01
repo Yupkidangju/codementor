@@ -7,6 +7,7 @@ import (
 	"math"
 	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -117,15 +118,20 @@ type gitignoreRule struct {
 	hasSlash bool
 }
 
-// GitIgnoreMatcher evaluates workspace .gitignore patterns on slash-separated relative paths.
-type GitIgnoreMatcher struct {
-	rules []gitignoreRule
+type gitignoreScope struct {
+	dirPrefix string
+	rules     []gitignoreRule
 }
 
-// ParseGitIgnore builds a GitIgnoreMatcher from the contents of a root .gitignore file.
-func ParseGitIgnore(r io.Reader) *GitIgnoreMatcher {
+// GitIgnoreMatcher evaluates workspace .gitignore patterns (including scoped nested
+// subdirectory .gitignore files) on slash-separated relative paths.
+type GitIgnoreMatcher struct {
+	scopes []gitignoreScope
+}
+
+func parseGitIgnoreRules(r io.Reader) []gitignoreRule {
 	if r == nil {
-		return &GitIgnoreMatcher{}
+		return nil
 	}
 	scanner := bufio.NewScanner(r)
 	var rules []gitignoreRule
@@ -155,23 +161,87 @@ func ParseGitIgnore(r io.Reader) *GitIgnoreMatcher {
 		rule.pattern = trimmed
 		rules = append(rules, rule)
 	}
-	return &GitIgnoreMatcher{rules: rules}
+	return rules
 }
 
-// Match reports whether relPath (with isDir) is ignored by .gitignore.
+// ParseGitIgnore builds a GitIgnoreMatcher from the contents of a root .gitignore file.
+func ParseGitIgnore(r io.Reader) *GitIgnoreMatcher {
+	m := &GitIgnoreMatcher{}
+	if r != nil {
+		m.AddScope("", r)
+	}
+	return m
+}
+
+// AddScope attaches rules parsed from dirPrefix/.gitignore ("" for workspace root) (FIN-F016).
+func (m *GitIgnoreMatcher) AddScope(dirPrefix string, r io.Reader) {
+	if m == nil || r == nil {
+		return
+	}
+	cleanDir := strings.Trim(strings.ReplaceAll(dirPrefix, `\`, `/`), "/")
+	cleanDir = strings.TrimPrefix(cleanDir, "./")
+	if cleanDir == "." {
+		cleanDir = ""
+	}
+	rules := parseGitIgnoreRules(r)
+	if len(rules) == 0 {
+		return
+	}
+	m.scopes = append(m.scopes, gitignoreScope{
+		dirPrefix: cleanDir,
+		rules:     rules,
+	})
+	sort.SliceStable(m.scopes, func(i, j int) bool {
+		return len(m.scopes[i].dirPrefix) < len(m.scopes[j].dirPrefix)
+	})
+}
+
+// Match reports whether relPath (with isDir) is ignored by root or nested .gitignore rules.
+// If any ancestor directory is ignored at its scope level, descendants remain excluded even if a
+// deeper scope has a `!` negation rule, matching Git's directory traversal semantics.
 func (m *GitIgnoreMatcher) Match(relPath string, isDir bool) bool {
-	if m == nil || len(m.rules) == 0 {
+	if m == nil || len(m.scopes) == 0 {
 		return false
 	}
 	rel := strings.TrimPrefix(strings.ReplaceAll(relPath, `\`, `/`), "./")
+	rel = strings.TrimSuffix(rel, "/")
 	if rel == "" || rel == "." {
 		return false
 	}
 
+	segs := strings.Split(rel, "/")
+	for i := 0; i < len(segs)-1; i++ {
+		anc := strings.Join(segs[:i+1], "/")
+		if m.evalTarget(anc, true) {
+			return true
+		}
+	}
+	return m.evalTarget(rel, isDir)
+}
+
+func (m *GitIgnoreMatcher) evalTarget(target string, targetIsDir bool) bool {
 	ignored := false
-	for _, r := range m.rules {
-		if matchGitIgnoreRule(r, rel, isDir) {
-			ignored = !r.negated
+	for _, sc := range m.scopes {
+		if len(sc.rules) == 0 {
+			continue
+		}
+		var localRel string
+		if sc.dirPrefix == "" {
+			localRel = target
+		} else {
+			prefix := sc.dirPrefix + "/"
+			if !strings.HasPrefix(target, prefix) {
+				continue
+			}
+			localRel = strings.TrimPrefix(target, prefix)
+		}
+		if localRel == "" {
+			continue
+		}
+		for _, r := range sc.rules {
+			if matchGitIgnoreRule(r, localRel, targetIsDir) {
+				ignored = !r.negated
+			}
 		}
 	}
 	return ignored

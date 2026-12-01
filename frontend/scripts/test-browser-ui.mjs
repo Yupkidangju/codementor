@@ -8,6 +8,7 @@ const {
   shouldInvalidateCapturePreviews,
   expireImageZoomPayload,
   createCapturePreviewStore,
+  describeExternalWebNotice,
 } = await import('../src/lib/browserUi.ts');
 
 assert.equal(formatBrowserChipLabel(null), 'OFF');
@@ -156,6 +157,46 @@ assert.deepEqual(expireImageZoomPayload(chartZoom), chartZoom);
   assert.equal(store.getState().previews.cap_old?.dataUri, '');
   assert.equal(store.getState().previews.cap_new?.expired, false);
   assert.equal(store.getState().previews.cap_new?.dataUri, 'data:image/png;base64,LIVE_cap_new');
+}
+
+// Browser Mode A role clarification & SEARCH OFF notice across all 4 flag combinations
+{
+  const offStrict = describeExternalWebNotice({
+    activeSearchEngine: '',
+    allowArbitraryPublicHttps: false,
+  });
+  assert.equal(offStrict.showSearchNotice, true);
+  assert.equal(offStrict.showBrowserSettingsAction, true);
+  assert.equal(offStrict.noticeTitle, '브라우저는 웹페이지 열람 전용입니다 (키워드 검색 아님)');
+  assert.ok(offStrict.shortSubtitle.includes('웹페이지 열람 전용(검색 아님)'));
+  assert.ok(offStrict.shortSubtitle.includes('직접 입력 URL'));
+  assert.ok(offStrict.noticeBody.includes('현재 SEARCH가 OFF입니다'));
+
+  const offArbitrary = describeExternalWebNotice({
+    activeSearchEngine: '   ',
+    allowArbitraryPublicHttps: true,
+  });
+  assert.equal(offArbitrary.showSearchNotice, true);
+  assert.equal(offArbitrary.showBrowserSettingsAction, false);
+  assert.equal(offArbitrary.noticeTitle, '브라우저는 웹페이지 열람 전용입니다 (키워드 검색 아님)');
+  assert.ok(offArbitrary.shortSubtitle.includes('임의 공인 HTTPS 허용'));
+  assert.ok(offArbitrary.noticeBody.includes('상단 SEARCH 활성화가 필요합니다'));
+
+  const onStrict = describeExternalWebNotice({
+    activeSearchEngine: 'tavily',
+    allowArbitraryPublicHttps: false,
+  });
+  assert.equal(onStrict.showSearchNotice, false);
+  assert.equal(onStrict.showBrowserSettingsAction, true);
+  assert.ok(onStrict.shortSubtitle.includes('직접 입력 URL'));
+
+  const onArbitrary = describeExternalWebNotice({
+    activeSearchEngine: 'tavily',
+    allowArbitraryPublicHttps: true,
+  });
+  assert.equal(onArbitrary.showSearchNotice, false);
+  assert.equal(onArbitrary.showBrowserSettingsAction, false);
+  assert.ok(onArbitrary.shortSubtitle.includes('임의 공인 HTTPS 허용'));
 }
 
 console.log('browserUi assertions passed.');

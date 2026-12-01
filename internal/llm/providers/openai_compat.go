@@ -1,7 +1,6 @@
 package providers
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -13,11 +12,69 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"sync"
 
 	"codementor/internal/llm"
 	"codementor/internal/secret"
 	"codementor/internal/session"
 )
+
+var (
+	openAIOutputFieldMu    sync.RWMutex
+	openAIOutputFieldCache = map[string]string{}
+)
+
+func outputFieldCacheKey(normBase, modelID string) string {
+	return normBase + "\x00" + strings.ToLower(strings.TrimSpace(modelID))
+}
+
+func prefersMaxCompletionTokens(normBase, modelID string) bool {
+	key := outputFieldCacheKey(normBase, modelID)
+	openAIOutputFieldMu.RLock()
+	cached, ok := openAIOutputFieldCache[key]
+	openAIOutputFieldMu.RUnlock()
+	if ok {
+		return cached == "max_completion_tokens"
+	}
+	lower := strings.ToLower(strings.TrimSpace(modelID))
+	if idx := strings.LastIndexByte(lower, '/'); idx >= 0 {
+		lower = lower[idx+1:]
+	}
+	for _, prefix := range []string{"o1", "o3", "o4", "gpt-5"} {
+		if lower == prefix ||
+			strings.HasPrefix(lower, prefix+"-") ||
+			strings.HasPrefix(lower, prefix+".") ||
+			strings.HasPrefix(lower, prefix+"_") {
+			return true
+		}
+	}
+	return false
+}
+
+func setPreferredOutputField(normBase, modelID, field string) {
+	key := outputFieldCacheKey(normBase, modelID)
+	openAIOutputFieldMu.Lock()
+	openAIOutputFieldCache[key] = field
+	openAIOutputFieldMu.Unlock()
+}
+
+func isOutputFieldMismatch(lowerErr string, sentMaxCompletion bool) bool {
+	if sentMaxCompletion {
+		return strings.Contains(lowerErr, "max_completion_tokens") &&
+			(strings.Contains(lowerErr, "unsupported") ||
+				strings.Contains(lowerErr, "not supported") ||
+				strings.Contains(lowerErr, "unknown") ||
+				strings.Contains(lowerErr, "unrecognized") ||
+				strings.Contains(lowerErr, "extra inputs") ||
+				strings.Contains(lowerErr, "max_tokens"))
+	}
+	return strings.Contains(lowerErr, "max_tokens") &&
+		(strings.Contains(lowerErr, "max_completion_tokens") ||
+			strings.Contains(lowerErr, "unsupported") ||
+			strings.Contains(lowerErr, "not supported") ||
+			strings.Contains(lowerErr, "unknown") ||
+			strings.Contains(lowerErr, "unrecognized"))
+}
 
 // OpenAICompatProvider implements llm.Provider for OpenAI and OpenAI-compatible gateways/local servers.
 type OpenAICompatProvider struct {
@@ -36,11 +93,6 @@ func (p *OpenAICompatProvider) StreamChat(ctx context.Context, req llm.ChatReque
 		client = llm.NewStreamingHTTPClient()
 	}
 
-	payload, err := buildOpenAIPayload(req)
-	if err != nil {
-		return llm.ChatResponse{}, err
-	}
-
 	endpoint := normBase + "/v1/chat/completions"
 	if strings.HasSuffix(normBase, "/v1") {
 		endpoint = normBase + "/chat/completions"
@@ -48,33 +100,51 @@ func (p *OpenAICompatProvider) StreamChat(ctx context.Context, req llm.ChatReque
 
 	var out llm.ChatResponse
 	runWithKey := func(key []byte) error {
-		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
-		if err != nil {
-			return err
-		}
-		httpReq.Header.Set("Content-Type", "application/json")
-		if len(key) > 0 {
-			httpReq.Header.Set("Authorization", "Bearer "+string(key))
-		}
-
-		resp, err := client.Do(httpReq)
-		if err != nil {
-			return err
-		}
-		defer resp.Body.Close()
-
-		if resp.StatusCode != http.StatusOK {
-			errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
-			sanitized := secret.Sanitize(strings.TrimSpace(string(errBody)))
-			lower := strings.ToLower(sanitized)
-			if resp.StatusCode == http.StatusBadRequest && (strings.Contains(lower, "reasoning_effort") || strings.Contains(lower, "reasoning")) {
-				return fmt.Errorf("%w: HTTP 400: %s", llm.ErrUnsupportedReasoningParam, sanitized)
+		useMaxComp := prefersMaxCompletionTokens(normBase, req.ModelID)
+		for attempt := 0; attempt < 2; attempt++ {
+			payload, perr := buildOpenAIPayload(req, useMaxComp)
+			if perr != nil {
+				return perr
 			}
-			return fmt.Errorf("openai_compat HTTP %d: %s", resp.StatusCode, sanitized)
-		}
+			httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+			if err != nil {
+				return err
+			}
+			httpReq.Header.Set("Content-Type", "application/json")
+			if len(key) > 0 {
+				httpReq.Header.Set("Authorization", "Bearer "+string(key))
+			}
 
-		out, err = parseOpenAISSE(resp.Body, cb)
-		return err
+			resp, err := client.Do(httpReq)
+			if err != nil {
+				return err
+			}
+
+			if resp.StatusCode != http.StatusOK {
+				errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+				_ = resp.Body.Close()
+				sanitized := secret.Sanitize(strings.TrimSpace(string(errBody)))
+				lower := strings.ToLower(sanitized)
+				if resp.StatusCode == http.StatusBadRequest && attempt == 0 && req.MaxOutputTokens > 0 && isOutputFieldMismatch(lower, useMaxComp) {
+					useMaxComp = !useMaxComp
+					if useMaxComp {
+						setPreferredOutputField(normBase, req.ModelID, "max_completion_tokens")
+					} else {
+						setPreferredOutputField(normBase, req.ModelID, "max_tokens")
+					}
+					continue
+				}
+				if resp.StatusCode == http.StatusBadRequest && (strings.Contains(lower, "reasoning_effort") || strings.Contains(lower, "reasoning")) {
+					return fmt.Errorf("%w: HTTP 400: %s", llm.ErrUnsupportedReasoningParam, sanitized)
+				}
+				return fmt.Errorf("openai_compat HTTP %d: %s", resp.StatusCode, sanitized)
+			}
+
+			out, err = parseOpenAISSE(resp.Body, cb)
+			_ = resp.Body.Close()
+			return err
+		}
+		return nil
 	}
 
 	if p.Vault == nil {
@@ -95,7 +165,7 @@ func (p *OpenAICompatProvider) StreamChat(ctx context.Context, req llm.ChatReque
 	return out, nil
 }
 
-func buildOpenAIPayload(req llm.ChatRequest) ([]byte, error) {
+func buildOpenAIPayload(req llm.ChatRequest, useMaxCompletionTokens bool) ([]byte, error) {
 	msgs := make([]map[string]any, 0, len(req.Messages)+1)
 	if strings.TrimSpace(req.SystemPrompt) != "" {
 		msgs = append(msgs, map[string]any{
@@ -240,7 +310,11 @@ func buildOpenAIPayload(req llm.ChatRequest) ([]byte, error) {
 		"stream_options": map[string]bool{"include_usage": true},
 	}
 	if req.MaxOutputTokens > 0 {
-		body["max_tokens"] = req.MaxOutputTokens
+		if useMaxCompletionTokens {
+			body["max_completion_tokens"] = req.MaxOutputTokens
+		} else {
+			body["max_tokens"] = req.MaxOutputTokens
+		}
 	}
 	if req.ReasoningParamMode != "none" {
 		switch req.ReasoningLevel {
@@ -266,9 +340,6 @@ func buildOpenAIPayload(req llm.ChatRequest) ([]byte, error) {
 }
 
 func parseOpenAISSE(r io.Reader, cb llm.StreamCallbacks) (llm.ChatResponse, error) {
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 16*1024), 4*1024*1024)
-
 	type pendingCall struct {
 		id   string
 		name string
@@ -283,6 +354,7 @@ func parseOpenAISSE(r io.Reader, cb llm.StreamCallbacks) (llm.ChatResponse, erro
 	finalizeOut := func() {
 		out.Text = textBuf.String()
 		out.ThoughtText = thoughtBuf.String()
+		out.ToolCalls = out.ToolCalls[:0]
 		if len(callsByIdx) > 0 {
 			indices := make([]int, 0, len(callsByIdx))
 			for idx := range callsByIdx {
@@ -308,18 +380,14 @@ func parseOpenAISSE(r io.Reader, cb llm.StreamCallbacks) (llm.ChatResponse, erro
 		}
 	}
 
-	for scanner.Scan() {
-		line := strings.TrimRight(scanner.Text(), "\r")
-		if !strings.HasPrefix(line, "data:") {
-			continue
-		}
-		raw := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+	err := readSSEEvents(r, func(_, payload string) error {
+		raw := strings.TrimSpace(payload)
 		if raw == "" {
-			continue
+			return nil
 		}
 		if raw == "[DONE]" {
 			seenDone = true
-			continue
+			return nil
 		}
 
 		var chunk struct {
@@ -355,12 +423,11 @@ func parseOpenAISSE(r io.Reader, cb llm.StreamCallbacks) (llm.ChatResponse, erro
 				} `json:"completion_tokens_details"`
 			} `json:"usage"`
 		}
-		if err := json.Unmarshal([]byte(raw), &chunk); err != nil {
-			continue
+		if uerr := json.Unmarshal([]byte(raw), &chunk); uerr != nil {
+			return fmt.Errorf("openai_compat SSE malformed JSON: %w", uerr)
 		}
 		if chunk.Error != nil {
-			finalizeOut()
-			return out, fmt.Errorf("openai_compat stream error (%s): %s", chunk.Error.Type, secret.Sanitize(chunk.Error.Message))
+			return fmt.Errorf("openai_compat stream error (%s): %s", chunk.Error.Type, secret.Sanitize(chunk.Error.Message))
 		}
 
 		if chunk.Usage != nil {
@@ -419,9 +486,10 @@ func parseOpenAISSE(r io.Reader, cb llm.StreamCallbacks) (llm.ChatResponse, erro
 				}
 			}
 		}
-	}
+		return nil
+	})
 	finalizeOut()
-	if err := scanner.Err(); err != nil {
+	if err != nil {
 		return out, err
 	}
 	if !seenDone && out.FinishReason == "" && len(out.ToolCalls) == 0 {

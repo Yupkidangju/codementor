@@ -53,6 +53,7 @@ export interface ChatDoneEvent {
     "sessionId": string;
     "runId": string;
     "messageId": string;
+    "status"?: string;
     "finishReason": string;
     "usage": session$0.TokenUsage;
     "handoffEligible": boolean;
