@@ -1,0 +1,331 @@
+diff --git a/internal/llm/multimodal/audit11_adjacent_test.go b/internal/llm/multimodal/audit11_adjacent_test.go
+new file mode 100644
+--- /dev/null
++++ b/internal/llm/multimodal/audit11_adjacent_test.go
+@@ -0,0 +1,41 @@
++package multimodal
++
++import (
++	"strings"
++	"testing"
++)
++
++func TestAudit11AdjacentDocuments(t *testing.T) {
++	text, err := ExtractPptx(audit10Fixture(t, "ordered-notes.pptx"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	parts := strings.Split(text, "## Slide ")
++	if len(parts) != 4 {
++		t.Fatalf("got %d slide sections", len(parts)-1)
++	}
++	for i, name := range []string{"RELEASE", "PLAN", "BUILD"} {
++		body := parts[i+1]
++		for _, want := range []string{"TITLE_" + name, "TABLE_" + name} {
++			if !strings.Contains(body, want) {
++				t.Errorf("missing %s in slide %d", want, i+1)
++			}
++		}
++		for _, note := range []string{"RELEASE", "PLAN", "BUILD"} {
++			got := strings.Contains(body, "NOTES_"+note)
++			if got != (note == name && name != "BUILD") {
++				t.Errorf("slide %d notes %s=%v", i+1, note, got)
++			}
++		}
++		t.Logf("slide %d: %s table=%t notes=%t", i+1, name, strings.Contains(body, "TABLE_"+name), strings.Contains(body, "NOTES_"+name))
++	}
++	txt, err := ExtractPDFText(audit10Fixture(t, "nested.pdf"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	n := strings.Count(txt, "LEAF_MARK")
++	t.Logf("nested PDF occurrences=%d", n)
++	if n != 8 {
++		t.Errorf("wanted 8 visible instances, got %d", n)
++	}
++}
+diff --git a/audit11-fixture/make-inputs.py b/audit11-fixture/make-inputs.py
+new file mode 100644
+--- /dev/null
++++ b/audit11-fixture/make-inputs.py
+@@ -0,0 +1,56 @@
++from pathlib import Path
++import hashlib, json, sys, zipfile
++from pptx import Presentation
++from pptx.util import Inches
++from reportlab.pdfgen.canvas import Canvas
++from pypdf import PdfReader
++
++root = Path(sys.argv[1])
++inputs = root / 'input'
++inputs.mkdir(exist_ok=True, parents=True)
++records = json.loads(Path('docs/audit/evidence/audit_10_results.json').read_text(encoding='utf-8'))
++with zipfile.ZipFile('docs/audit/evidence/audit_10_samples.zip') as archive:
++    for name, expected in records['documentInput']['fixtureSHA256'].items():
++        data = archive.read('input/' + name)
++        assert hashlib.sha256(data).hexdigest().upper() == expected
++        (inputs / name).write_bytes(data)
++
++slides = Presentation()
++for title in ('PLAN', 'BUILD', 'RELEASE'):
++    slide = slides.slides.add_slide(slides.slide_layouts[6])
++    slide.shapes.add_textbox(Inches(1), Inches(1), Inches(4), Inches(1)).text = 'TITLE_' + title
++    slide.shapes.add_table(1, 1, Inches(1), Inches(3), Inches(4), Inches(1)).table.cell(0, 0).text = 'TABLE_' + title
++    if title != 'BUILD':
++        slide.notes_slide.notes_text_frame.text = 'NOTES_' + title
++ids = slides.slides._sldIdLst
++ids.insert(0, ids[-1])
++ppt = inputs / 'ordered-notes.pptx'
++slides.save(ppt)
++order = []
++for slide in Presentation(ppt).slides:
++    order.append([slide.shapes[0].text, slide.shapes[1].table.cell(0, 0).text,
++                  slide.notes_slide.notes_text_frame.text if slide.has_notes_slide else ''])
++assert order == [['TITLE_RELEASE','TABLE_RELEASE','NOTES_RELEASE'],['TITLE_PLAN','TABLE_PLAN','NOTES_PLAN'],['TITLE_BUILD','TABLE_BUILD','']]
++
++pdf = inputs / 'nested.pdf'
++doc = Canvas(str(pdf), pagesize=(450,420), invariant=True)
++doc.beginForm('Leaf', 0, 0, 220, 18)
++doc.drawString(0, 3, 'LEAF_MARK')
++doc.endForm()
++doc.beginForm('Pair', 0, 0, 220, 52)
++doc.doForm('Leaf')
++doc.translate(0, 26)
++doc.doForm('Leaf')
++doc.endForm()
++for page in range(2):
++    doc.drawString(10, 390, 'A readable header for the nested document capture on each page.')
++    for y in (100, 230):
++        doc.saveState()
++        doc.translate(20, y)
++        doc.doForm('Pair')
++        doc.restoreState()
++    doc.showPage()
++doc.save()
++counts = [p.extract_text().count('LEAF_MARK') for p in PdfReader(pdf).pages]
++assert counts == [4,4]
++(root / 'input-reference.json').write_text(json.dumps({'originalInputHashes':records['documentInput']['fixtureSHA256'],'slideOrder':order,'nestedPDFByPage':counts}, indent=2), encoding='utf-8')
+diff --git a/audit11-fixture/prep-adjacent.py b/audit11-fixture/prep-adjacent.py
+new file mode 100644
+--- /dev/null
++++ b/audit11-fixture/prep-adjacent.py
+@@ -0,0 +1,25 @@
++from pathlib import Path
++import json,sys
++base=Path(sys.argv[1])
++fixture=Path.cwd()/'audit10-fixture'
++from shutil import copyfile
++source=Path(__file__).with_name('adjacent.cjs').resolve()
++target=(base/'adjacent.cjs').resolve()
++if source != target:
++    copyfile(source,target)
++adj=base/'adj'
++s=next((adj/'local/CodeMentor/sessions').rglob('sess_audit10.json'))
++session=json.loads(s.read_text(encoding='utf-8'))
++ms=session['messages']
++body=ms[0]['content']
++body=body.replace('```chart','RANGE_START\n\n```chart').replace('\n\nNormal **','\n\nRANGE_END\n\nNormal **')
++ms[0]['content']=body+'\n\n- PARENT_A\n  - **CHILD_ONE**\n  - *CHILD_TWO*\n- PARENT_B\n'
++ms[3]['content']='```mermaid\nflowchart LR\nA[Prepare] --> B[Review]\n```'
++ms[4]['content']='```go\nconst ADJ_CODE_OK = 57\n```'
++s.write_text(json.dumps(session,ensure_ascii=False),encoding='utf-8')
++cap=(fixture/'capture.cjs').read_text(encoding='utf-8')
++start=cap.index("    await save(0, 'docx', 'wholeDoc');")
++end=cap.index('  } finally {',start)
++cap=cap[:start]+"""    await require('./adjacent.cjs')({page, articles, data, save, output, delay});
++"""+cap[end:]
++(base/'run-adjacent.cjs').write_text(cap,encoding='utf-8')
+diff --git a/audit11-fixture/adjacent.cjs b/audit11-fixture/adjacent.cjs
+new file mode 100644
+--- /dev/null
++++ b/audit11-fixture/adjacent.cjs
+@@ -0,0 +1,116 @@
++const fs = require('node:fs');
++const path = require('node:path');
++
++module.exports = async function inspect({ page, articles, data, save, output, delay }) {
++  const toolbar = page.getByRole('toolbar', {name: '선택 영역 복사 도구'});
++  const body = articles.first().locator('.md-body');
++  const mark = body.locator('strong').filter({hasText: 'BOLDMARK'});
++  const start = body.locator('p').filter({hasText: /^RANGE_START$/});
++  const docLabel = name => data.saves[name];
++  async function select(kind) {
++    const anchor = kind === 'chart' ? start : mark;
++    await anchor.scrollIntoViewIfNeeded();
++    const selected = await anchor.evaluate((el, mode) => {
++      const range = document.createRange();
++      if (mode === 'chart') {
++        const end = Array.from(el.closest('.md-body').querySelectorAll('p')).find(p => p.textContent === 'RANGE_END');
++        range.setStart(el.firstChild, 0);
++        range.setEnd(end.firstChild, end.firstChild.length);
++      } else if (mode === 'word') {
++        range.setStart(el.firstChild, 0);
++        range.setEnd(el.firstChild, el.firstChild.length);
++      } else {
++        range.selectNodeContents(el.parentElement);
++      }
++      const selection = window.getSelection();
++      selection.removeAllRanges();
++      selection.addRange(range);
++      return {text: selection.toString(), canvas: !!range.cloneContents().querySelector('canvas')};
++    }, kind);
++    await toolbar.waitFor({state: 'visible'});
++    return selected;
++  }
++  async function collect(format, name) {
++    const src = path.join(output, 'capture.' + format);
++    for (let i = 0; i < 160 && !fs.existsSync(src); i++) await delay(120);
++    const dest = path.join(output, name + '.' + format);
++    fs.renameSync(src, dest);
++    data.saves[name] = { format, bytes: fs.statSync(dest).size };
++  }
++  async function selectionSave(kind, fmt, name) {
++    const selected = await select(kind);
++    await toolbar.getByRole('button', {name: '저장 ▾'}).click();
++    await toolbar.getByRole('button', {name: new RegExp('^' + fmt, 'i')}).click();
++    await collect(fmt, name);
++    docLabel(name).selection = selected;
++  }
++  await save(0, 'docx', 'whole');
++  await save(0, 'docx', 'direct', true);
++  for (const fmt of ['docx','pdf','png','jpg']) await selectionSave('chart',fmt,'range-' + fmt);
++  await selectionSave('word','docx','word');
++  await selectionSave('paragraph','docx','paragraph');
++  await select('chart');
++  await toolbar.getByRole('button', {name:'서식 복사'}).click();
++  await page.waitForFunction(() => Boolean(window.auditClipboard['text/html']));
++  data.clipboard = await page.evaluate(async () => {
++    const html = new DOMParser().parseFromString(window.auditClipboard['text/html'], 'text/html');
++    const img = html.querySelector('img');
++    if (!img) return {hasImage:false};
++    const bitmap = await createImageBitmap(await (await fetch(img.src)).blob());
++    const canvas = document.createElement('canvas');
++    canvas.width = bitmap.width;
++    canvas.height = bitmap.height;
++    const g = canvas.getContext('2d');
++    g.drawImage(bitmap,0,0);
++    const bytes = g.getImageData(0,0,canvas.width,canvas.height).data;
++    let red = 0;
++    for (let i=0; i<bytes.length; i+=4) if (bytes[i]>180 && bytes[i+1]<100 && bytes[i+2]<100) red++;
++    return {hasImage:true, red, text:window.auditClipboard['text/plain']};
++  });
++  for (const [index,kind,label] of [[3,'visual','mermaid'],[4,'code','code']]) {
++    const area = articles.nth(index);
++    const button = area.locator('button[data-export-block="' + kind + '"]');
++    if (kind === 'visual') await area.locator('.md-visual-stage svg').waitFor({state:'attached'});
++    await button.click();
++    await page.getByRole('menuitem',{name:/Word 문서/}).click();
++    await collect('docx',label);
++  }
++  await page.setViewportSize({width: 600, height: 1500});
++  await page.reload();
++  await start.waitFor();
++  await start.evaluate(el => el.scrollIntoView({block: 'center', behavior: 'instant'}));
++  await delay(700);
++  const endpoints = await start.evaluate(el => {
++    const finish = Array.from(el.closest('.md-body').querySelectorAll('p')).find(p => p.textContent === 'RANGE_END');
++    function point(elem, end) {
++      const text = elem.firstChild;
++      const r = document.createRange();
++      r.selectNodeContents(text);
++      const box = r.getBoundingClientRect();
++      return {x: end ? box.right - 1 : box.left + 1, y: box.top + box.height / 2};
++    }
++    return [point(el, false), point(finish, true)];
++  });
++  await page.mouse.move(endpoints[0].x, endpoints[0].y);
++  await page.mouse.down();
++  await page.mouse.move(endpoints[1].x, endpoints[1].y, {steps: 30});
++  await page.mouse.up();
++  data.dragSelection = await page.evaluate(() => {
++    const s = window.getSelection();
++    const r = s.getRangeAt(0);
++    function host(node) {
++      const el = node.nodeType === 1 ? node : node.parentElement;
++      return el.closest('[data-selectable-content]')?.className;
++    }
++    return {text: s.toString(), canvas: !!r.cloneContents().querySelector('canvas'),
++      startHost:host(r.startContainer), endHost:host(r.endContainer)};
++  });
++  await delay(250);
++  data.dragSelection.toolbarVisible = await toolbar.isVisible();
++  if (!data.dragSelection.canvas || !data.dragSelection.text.includes('RANGE_END')) throw new Error('Mouse drag did not select the chart and adjacent text');
++  await toolbar.getByRole('button', {name:'저장 ▾'}).click();
++  await toolbar.getByRole('button', {name:/^docx/i}).click();
++  await collect('docx','drag');
++
++  data.nestedList = await body.locator('li').allInnerTexts();
++};
+diff --git a/audit11-fixture/decode-adjacent.py b/audit11-fixture/decode-adjacent.py
+new file mode 100644
+--- /dev/null
++++ b/audit11-fixture/decode-adjacent.py
+@@ -0,0 +1,68 @@
++from pathlib import Path
++from io import BytesIO
++import json, sys, os, subprocess, zipfile, xml.etree.ElementTree as ET
++from PIL import Image, ImageChops
++from pypdf import PdfReader
++
++base = Path(sys.argv[1])
++out = base/'adj/output'
++w = '{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
++data = {}
++def red(im):
++    r,g,b=im.convert('RGB').split()
++    mr=r.point(lambda v: 255 if v>180 else 0)
++    mg=g.point(lambda v: 255 if v<100 else 0)
++    mb=b.point(lambda v: 255 if v<100 else 0)
++    return ImageChops.multiply(ImageChops.multiply(mr,mg),mb).histogram()[255]
++for name in ['whole','direct','range-docx','word','paragraph','mermaid','code','drag']:
++    with zipfile.ZipFile(out/(name+'.docx')) as z:
++        doc=ET.fromstring(z.read('word/document.xml'))
++        paras=[]
++        for p in doc.iter(w+'p'):
++            runs=[]
++            for r in p.findall(w+'r'):
++                txt=''.join(t.text or '' for t in r.iter(w+'t'))
++                if txt:
++                    runs.append({'text':txt,'bold':r.find(w+'rPr/'+w+'b') is not None,'italic':r.find(w+'rPr/'+w+'i') is not None})
++            text=''.join(r['text'] for r in runs)
++            paras.append({'text':text,'runs':runs})
++        media=[n for n in z.namelist() if n.startswith('word/media/')]
++        pictures=[]
++        for n in media:
++            im=Image.open(BytesIO(z.read(n))).convert('RGB')
++            pictures.append({'part':n,'size':list(im.size),'red':red(im),'extrema':list(im.getextrema())})
++        data[name]={'paragraphs':paras,'images':pictures}
++for ext in ('png','jpg'):
++    im=Image.open(out/('range-'+ext+'.'+ext))
++    data['range-'+ext]={'size':list(im.size),'red':red(im)}
++pdf=out/'range-pdf.pdf'
++pdfdoc=PdfReader(pdf)
++subprocess.run([os.environ.get('CM_AUDIT_PDFTOPPM','pdftoppm'),'-f','1','-l','1','-singlefile','-r','75','-png',str(pdf),str(out/'range-page')],check=True)
++data['range-pdf']={'text':'\n'.join(p.extract_text() for p in pdfdoc.pages),'images':len(pdfdoc.pages[0].images),'red':red(Image.open(out/'range-page.png'))}
++ui=json.loads((base/'adj/ui.json').read_text(encoding='utf-8'))
++def has_word(name):
++    return any(r['text']=='BOLDMARK' and r['bold'] for p in data[name]['paragraphs'] for r in p['runs'])
++checks = {
++    'mouseDragIncludesChart': ui['dragSelection']['canvas'] and 'RANGE_END' in ui['dragSelection']['text'],
++    'mouseDragChartDOCX': any(i['red']>0 for i in data['drag']['images']),
++    'nestedListItemsSeparate': all(any(marker in p['text'] and sum(m in p['text'] for m in ['PARENT_A','CHILD_ONE','CHILD_TWO','PARENT_B']) == 1 for p in data['whole']['paragraphs']) for marker in ['PARENT_A','CHILD_ONE','CHILD_TWO','PARENT_B']),
++    'controls': ui['chartPixels']>0 and data['whole']['images'][0]['red']>0 and data['direct']['images'][0]['red']>0,
++    'selectedChartActuallyInsideRange': all(ui['saves']['range-'+fmt]['selection']['canvas'] for fmt in ['docx','png','jpg','pdf']),
++    'selectedTextBounds': all(label in data['range-pdf']['text'] for label in ['RANGE_START','RANGE_END']) and 'FINALMARK' not in data['range-pdf']['text'],
++    'selectedChartDOCX': any(i['red']>0 for i in data['range-docx']['images']),
++    'selectedChartPDF': data['range-pdf']['red']>0,
++    'selectedChartPNG': data['range-png']['red']>0,
++    'selectedChartJPG': data['range-jpg']['red']>0,
++    'selectedRichClipboardChart': ui['clipboard'].get('red',0)>0,
++    'wholeWord': has_word('whole'),
++    'paragraphSelectionWord': has_word('paragraph'),
++    'singleWordSelectionWord': has_word('word'),
++    'mermaidDirect': bool(data['mermaid']['images']) and any(low < high for low,high in data['mermaid']['images'][0]['extrema']),
++    'codeDirect': any('ADJ_CODE_OK' in p['text'] for p in data['code']['paragraphs']),
++}
++data['checks']=checks
++(base/'adj-decoded.json').write_text(json.dumps(data,ensure_ascii=False,indent=2),encoding='utf-8')
++for k,ok in checks.items(): print(('PASS' if ok else 'FAIL')+' '+k)
++for n in ('word','paragraph'): print(n, data[n]['paragraphs'])
++print('list paragraphs',ascii([p['text'] for p in data['whole']['paragraphs'] if 'PARENT' in p['text'] or 'CHILD' in p['text']]))
++sys.exit(0 if all(checks.values()) else 1)

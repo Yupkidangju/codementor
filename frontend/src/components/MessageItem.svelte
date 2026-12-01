@@ -7,8 +7,14 @@
   import type { SlotStatus } from '../../bindings/codementor/internal/secret/models.js';
   import type { SkillDraft } from '../../bindings/codementor/internal/skills/models.js';
   import { extractErrorMessage } from '../lib/bridge.js';
+  import {
+    copyMarkdownRaw,
+    copyPlainTextPreservingTables,
+    copyRichHTML,
+  } from '../lib/clipboard.js';
+  import type { ExportFormat } from '../lib/exportCapture.js';
   import { renderMarkdown } from '../lib/markdown.js';
-  import { enhanceRichMarkdown, type VisualZoomPayload } from '../lib/richRender.js';
+  import { enhanceRichMarkdown, type BlockExportPayload, type VisualZoomPayload } from '../lib/richRender.js';
   import {
     calcCacheHitRatePct,
     formatBytes,
@@ -32,6 +38,8 @@
     onApproveSkillDraft?: (draft: SkillDraft) => Promise<void>;
     onOpenHandoffDoc: (docId: string) => void;
     onZoomVisual?: (payload: VisualZoomPayload) => void;
+    onExportContent?: (format: ExportFormat, source: ParentNode, title: string) => void;
+    onExportBlock?: (payload: BlockExportPayload) => void;
   }
 
   let {
@@ -50,6 +58,8 @@
     onApproveSkillDraft,
     onOpenHandoffDoc,
     onZoomVisual,
+    onExportContent,
+    onExportBlock,
   }: Props = $props();
 
   let readsExpanded = $state(false);
@@ -60,8 +70,31 @@
   let savingDraftIdx = $state<number | null>(null);
   let savedDraftIdx = $state<Record<number, boolean>>({});
   let draftErrByIdx = $state<Record<number, string>>({});
+  let mdBodyEl: HTMLDivElement | null = $state(null);
+  let copyMenuOpen = $state(false);
+  let saveMenuOpen = $state(false);
   let copied = $state(false);
   let copyTimer: ReturnType<typeof setTimeout> | null = null;
+
+  $effect(() => {
+    if (!copyMenuOpen && !saveMenuOpen) return;
+    const onDocClick = () => {
+      copyMenuOpen = false;
+      saveMenuOpen = false;
+    };
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        copyMenuOpen = false;
+        saveMenuOpen = false;
+      }
+    };
+    document.addEventListener('click', onDocClick);
+    window.addEventListener('keydown', onEsc);
+    return () => {
+      document.removeEventListener('click', onDocClick);
+      window.removeEventListener('keydown', onEsc);
+    };
+  });
 
   async function approveDraft(idx: number, draft: SkillDraft) {
     if (!onApproveSkillDraft || savingDraftIdx !== null) return;
@@ -116,14 +149,25 @@
     return searchCaps.filter((c) => configuredIds.has(c.engineId) && !failed.has(c.engineId));
   });
 
-  function copyText() {
+  async function copyMode(mode: 'rich' | 'plain' | 'raw') {
+    copyMenuOpen = false;
     if (!message.content) return;
-    navigator.clipboard?.writeText(message.content).catch(() => {});
-    copied = true;
-    if (copyTimer) clearTimeout(copyTimer);
-    copyTimer = setTimeout(() => {
-      copied = false;
-    }, 800);
+    try {
+      if (mode === 'rich') {
+        await copyRichHTML(mdBodyEl, message.content);
+      } else if (mode === 'plain') {
+        await copyPlainTextPreservingTables(mdBodyEl, message.content);
+      } else {
+        await copyMarkdownRaw(message.content);
+      }
+      copied = true;
+      if (copyTimer) clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => {
+        copied = false;
+      }, 800);
+    } catch {
+      // Ignore transient clipboard rejection
+    }
   }
 </script>
 
@@ -417,8 +461,10 @@
     {/if}
 
     <div
+      bind:this={mdBodyEl}
       class="md-body"
-      use:enhanceRichMarkdown={{ contentKey: message.content, isStreaming, onZoom: onZoomVisual }}
+      data-selectable-content="true"
+      use:enhanceRichMarkdown={{ contentKey: message.content, isStreaming, onZoom: onZoomVisual, onExportBlock }}
     >
       <!-- eslint-disable-next-line svelte/no-at-html-tags -->
       {@html renderMarkdown(message.content, { streaming: isStreaming })}
@@ -451,9 +497,93 @@
           >
             스킬 초안 ↗
           </button>
-          <button type="button" class="act-btn" onclick={copyText}>
-            {copied ? '복사됨' : '복사'}
-          </button>
+          <div class="copy-menu-wrap">
+            <button
+              type="button"
+              class="act-btn"
+              aria-expanded={copyMenuOpen}
+              onclick={(e) => {
+                e.stopPropagation();
+                saveMenuOpen = false;
+                copyMenuOpen = !copyMenuOpen;
+              }}
+            >
+              {copied ? '복사됨' : '복사 ▾'}
+            </button>
+            {#if copyMenuOpen}
+              <div class="copy-menu" role="menu">
+                <button type="button" role="menuitem" onclick={() => void copyMode('rich')}>
+                  서식 복사 (Word·Notion)
+                </button>
+                <button type="button" role="menuitem" onclick={() => void copyMode('plain')}>
+                  텍스트 복사 (표 정렬)
+                </button>
+                <button type="button" role="menuitem" onclick={() => void copyMode('raw')}>
+                  Markdown 원문
+                </button>
+              </div>
+            {/if}
+          </div>
+          {#if onExportContent}
+            <div class="copy-menu-wrap">
+              <button
+                type="button"
+                class="act-btn"
+                aria-expanded={saveMenuOpen}
+                onclick={(e) => {
+                  e.stopPropagation();
+                  copyMenuOpen = false;
+                  saveMenuOpen = !saveMenuOpen;
+                }}
+              >
+                저장 ▾
+              </button>
+              {#if saveMenuOpen}
+                <div class="copy-menu" role="menu">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onclick={() => {
+                      saveMenuOpen = false;
+                      if (mdBodyEl) onExportContent('docx', mdBodyEl, message.content);
+                    }}
+                  >
+                    Word 문서 (.docx)
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onclick={() => {
+                      saveMenuOpen = false;
+                      if (mdBodyEl) onExportContent('pdf', mdBodyEl, message.content);
+                    }}
+                  >
+                    PDF 문서 (.pdf)
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onclick={() => {
+                      saveMenuOpen = false;
+                      if (mdBodyEl) onExportContent('png', mdBodyEl, message.content);
+                    }}
+                  >
+                    PNG 이미지 (.png)
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onclick={() => {
+                      saveMenuOpen = false;
+                      if (mdBodyEl) onExportContent('jpg', mdBodyEl, message.content);
+                    }}
+                  >
+                    JPG 이미지 (.jpg)
+                  </button>
+                </div>
+              {/if}
+            </div>
+          {/if}
         </div>
         {#if message.usage && (message.usage.inputTokens > 0 || message.usage.outputTokens > 0 || message.usage.totalTokens > 0)}
           {@const u = message.usage}
@@ -558,7 +688,7 @@
     white-space: pre-wrap;
     word-break: break-word;
     color: var(--ink-primary);
-    font-size: var(--text-base);
+    font-size: calc(var(--text-base) * var(--content-scale, 1));
     line-height: var(--lh-body);
   }
 
@@ -586,7 +716,7 @@
   .thought-body {
     padding: 6px 8px;
     border-top: 1px solid var(--border-hairline);
-    font-size: 12px;
+    font-size: calc(12px * var(--content-scale, 1));
     line-height: 1.5;
     color: var(--ink-secondary);
     white-space: pre-wrap;
@@ -762,6 +892,43 @@
   .act-btn.accent:hover:not(:disabled) {
     background: var(--accent-primary);
     color: var(--ink-on-accent);
+  }
+
+  .copy-menu-wrap {
+    position: relative;
+  }
+
+  .copy-menu {
+    position: absolute;
+    bottom: calc(100% + 4px);
+    left: 0;
+    z-index: 20;
+    min-width: 158px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-strong);
+    box-shadow: var(--shadow-elevated);
+    display: flex;
+    flex-direction: column;
+  }
+
+  .copy-menu button {
+    border: 0;
+    border-bottom: 1px solid var(--border-hairline);
+    background: transparent;
+    padding: 5px 8px;
+    text-align: left;
+    font-size: 11px;
+    color: var(--ink-primary);
+    white-space: nowrap;
+  }
+
+  .copy-menu button:last-child {
+    border-bottom: 0;
+  }
+
+  .copy-menu button:hover {
+    background: var(--accent-tint);
+    color: var(--accent-primary);
   }
 
   .usage-text {

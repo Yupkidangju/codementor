@@ -118,7 +118,12 @@
 
   function transportLabel(t: IngestTransport, k: AttachmentKind): string {
     if (t === IngestTransport.TransportGeminiFilesAPI) return 'FILES API';
-    if (t === IngestTransport.TransportOfficeExtractedText) return 'OFFICE';
+    if (t === IngestTransport.TransportOfficeExtractedText) {
+      if (k === AttachmentKind.KindOfficePptx) return 'PPTX';
+      if (k === AttachmentKind.KindOfficeHwpx) return 'HWPX';
+      if (k === AttachmentKind.KindNotebookIpynb) return 'IPYNB';
+      return 'OFFICE';
+    }
     if (k === AttachmentKind.KindImage) return 'IMG';
     if (k === AttachmentKind.KindPDF) return 'PDF';
     return 'TEXT';
@@ -477,7 +482,7 @@
         ? hasActiveModel
           ? '질문을 입력하세요 (@파일명, Enter 전송)'
           : '상단 ⚙ 설정에서 API 키와 모델을 저장하세요'
-        : '먼저 Read-Only 대상 폴더를 선택하세요'}
+        : '먼저 분석할 대상 폴더를 선택하세요'}
       oninput={handleInput}
       onkeydown={handleKeyDown}
     ></textarea>
@@ -689,6 +694,7 @@
     border: 1px solid var(--border-hairline);
     border-radius: var(--radius-xs);
     background: var(--bg-canvas);
+    font-size: calc(var(--text-base) * var(--content-scale, 1));
     line-height: 1.45;
     outline: none;
   }

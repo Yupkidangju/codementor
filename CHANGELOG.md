@@ -3,6 +3,65 @@
 All notable changes to **CodeMentor** will be documented in this file.  
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2026-11-30 (v0.7.0 Phase 3 Release)
+
+### Added
+- **UI 전용 결과물 파일 내보내기 (`ExportService`, `internal/export/`, `frontend/src/lib/exportCapture.ts`)**:
+  - `GetExportCapabilities`, `ExportDOCX`, `ExportImage`, `ExportPDF` 추가(Wails `SaveFileDialog` + `AtomicWriteFile` 전용, **LLM 도구 스키마 미등록**)
+  - **Pure-Go `.docx` 생성 (`docx_writer.go`, 외부 의존성 0)**: 제목/문단/인라인 서식(`Runs`/`ItemRuns` 기반 `w:b`·`w:i`·`w:strike`·인라인 코드)/목록/표(`#D8DDE3` 테두리·`#F1F3F5` 헤더)/코드 블록(`#F6F7F8`, `Consolas`)/인용/한글(`Malgun Gothic`)/검증된 PNG 이미지(`image/png.DecodeConfig`, ≤5 MiB/개·≤20개) 임베드 및 XML 1.0 금지 제어문자 정화
+  - **2x 고해상도 이미지 내보내기 (`image_export.go`)**: 프론트엔드 2x 캡처(`16,384 px` 높이 가드, SVG/Canvas/CSS 인라인화) 후 백엔드 base64 ≤ 25 MiB 및 `PNG`/`JPEG` 매직 바이트 재검증 저장
+  - **격리 헤드리스 PDF & 인쇄 폴백 (`pdf_export.go`, `browser_locator.go`)**: UNC/리파스 포인트를 차단한 표준 Edge/Chrome 탐색 + Go 측 `<script>`/`on*`/`javascript:` 재차단·강제 CSP 메타(`default-src 'none'`) + `--headless=new --disable-javascript --print-to-pdf`(`15s`, `HideWindow: true`, `tmp_export/` 즉시 정리); 미탐지 환경에서는 `FallbackPrintRequired: true` → `#codementor-print-stage` `window.print()` 자동 폴백
+  - **UI 저장 진입점 확장**: 메시지 하단 `[저장 ▾]`, 개별 코드·다이어그램/차트 블록 `저장`, `SelectionToolbar` 선택 영역 `[저장 ▾]`, `HandoffDrawer` `[저장 ▾]` 제공
+- **Pure-Go 한국어 PDF 텍스트 레이어 추출 (`internal/llm/multimodal/pdf_extract.go`)**:
+  - 2026-11-30 스파이크 검증 통과(실제 Chrome headless 한국어 PDF 204/204 `100.0%`, Word 스타일 `beginbfchar` 36/36 `100.0%`, 한컴 스타일 `beginbfrange` 40/40 `100.0%`, 스캔 PDF 탐지, Zlib 폭탄 차단, 외부 Go 의존성 0개)
+  - 비-PDF 지원 모델 및 비-Gemini 대용량 PDF에 대해 `TransportOfficeExtractedText` 자동 폴백(`MaxPDFArchiveBytes = 25 MiB`, `MaxPDFPages = 100`, `CapExtractedDocument` 예산 연동), 텍스트 비공백 `< 40`자 시 `ERR_PDF_SCANNED_NO_TEXT` 반환
+
+### Changed / Fixed (Audit #10 시정)
+- **PPTX 발표 순서 추출 계약 갱신 (`office_extract.go`, `spec.md`, `DESIGN_DECISIONS.md`)**: 단순 `slideN.xml` 파일명 숫자순 대신 `_rels/.rels` → `ppt/presentation.xml` (`p:sldIdLst`) + `presentation.xml.rels` 기준 발표 순서로 슬라이드와 발표자 노트를 추출하고 표시 순번(`## Slide 1`, `## Slide 2`)을 부여하도록 변경(`sldIdLst` 부재 시 숫자순 폴백 유지)
+- **DOCX 인라인 서식 구간 보존 (`exportCapture.ts`, `docx_writer.go`)**: `TextRun`(`bold`/`italic`/`code`/`strike`) 직렬화·OOXML `<w:rPr>` 생성을 추가해 문단·인용·목록 내 굵게/기울임/코드/취소선 혼합 서식을 Word에서 그대로 유지
+- **단독 차트·시각/코드 블록 4형식 내보내기 수정 (`clipboard.ts`, `exportCapture.ts`)**: `.md-visual-block`/`.md-code-block` 루트 요소 직접 전달 시 `cloneSourceIntoSandbox`·`cloneCleanSandbox`·`inlineVisualsAsPNG`가 루트 자체를 보존·래스터화하도록 수정해 DOCX·PDF·PNG·JPG 블록 단독 저장에서 차트 누락 해소
+- **PDF 반복 Form XObject 추출 수정 (`pdf_extract.go`)**: 페이지 단위 공유 `visitedForms` 대신 재귀 활성 스택(`delete` unwind)으로 전환하고 호출(`256`)·깊이(`8`)·페이지 출력(`128 KiB`) 가드를 유지해 동일 양식 반복 문구(`Do`)가 매번 정상 추출되도록 수정
+
+### Changed / Fixed (Audit #11 시정)
+- **선택 영역 라이브 차트/시각 요소 실체화 (`clipboard.ts`, `SelectionToolbar.svelte`)**: `Range.cloneContents()` 전 선택 범위에 교차하는 라이브 `<canvas>`/`<svg>`/`.md-visual-block`을 임시 식별(`data-cm-live-*`, `finally` 즉시 정리)하는 `materializeRangeFragment`를 도입해 `SelectionToolbar`의 `서식 복사`·`DOCX`/`PDF`/`PNG`/`JPG` 저장 시 선택된 차트 실제 픽셀을 유지하고 미선택 차트는 제외하도록 수정
+- **선택 영역 내 단일 단어/부분 인라인 조상 서식 보존 (`clipboard.ts`)**: `Range` 경계가 단일 텍스트 노드 내부에 머무를 때도 `[data-selectable-content="true"]` 경계까지 감싸는 `<strong>`/`<em>`/`<code>`/`<del>` 조상 스타일을 선택 조각에 복원해 Word `<w:b>`/`<w:i>`/`<w:strike>`/인라인 코드 서식을 선택 밖 텍스트 누출 없이 보존
+- **Word 다단계 중첩 목록 계층·들여쓰기 보존 (`exportCapture.ts`, `internal/export/`)**: `ExportBlock.ListItems`(`ListItem`: `Text`/`Runs`/`Depth`/`Ordered`/`Index`) 및 `docx_writer.go` 깊이별 들여쓰기(`w:left = 360 * (depth + 1)`)·불릿(`•`/`◦`/`▪`) 출력을 추가해 중첩 하위 항목 병합 없이 계층과 인라인 서식을 함께 유지
+
+## [0.6.2] - 2026-11-30 (v0.7.0 Phase 2)
+
+### Added
+- **콘텐츠 전용 텍스트 배율 (`50% ~ 200%`)**:
+  - `WindowPreferences.ContentScalePct` (기본 `100`, `50..200`, 10단위 정규화) 및 `WindowService.SetContentScale` Wails 메서드(`config.json` 즉시 영속화) 추가
+  - `ChatControlTelemetryBar` 2행 우측 `[100%]` 배율 칩 & 팝오버(`[-]`, 슬라이더, `[+]`, `[100%]` 초기화), `Settings > 일반` 배율 슬라이더 및 전역 단축키(`Ctrl + =`/`+`/`-`/`0`) 추가
+  - `--content-scale` CSS 변수를 `.md-body`·사용자 메시지·`THINKING`·`HandoffDrawer`·`Composer` 텍스트에만 적용하고 상단 크롬/드로어 헤더를 고정해 `200%`에서도 `360×540`/`420×680` 창 붕괴 방지
+- **클립보드 2-모드 + 원문 복사 및 표 TSV (`frontend/src/lib/clipboard.ts`)**:
+  - `copyRichHTML` (DOMPurify 정화 + 인라인 CSS + Mermaid SVG/Chart Canvas 2x PNG 인라인·코드 폴백 + `ClipboardItem`), `copyPlainTextPreservingTables` (Markdown 기호 제거 + `eastAsianWidth` 동아시아 문자폭 표 정렬), `copyMarkdownRaw` 및 표 상단 1클릭 `TSV` 복사 버튼 추가
+  - `MessageItem`·`HandoffDrawer` 복사 버튼을 `[복사 ▾]` (`서식 복사` / `텍스트 복사` / `Markdown 원문`) 메뉴로 통합
+- **드래그 선택 플로팅 툴바 (`SelectionToolbar.svelte`)**:
+  - `.md-body` 및 `HandoffDrawer` 미리보기에서 텍스트 드래그 선택 시 선택 영역 상/하단에 `z-index: 30` 플로팅 바(`서식 복사` / `텍스트 복사`) 표시
+
+## [0.6.1] - 2026-11-30 (v0.7.0 Phase 1)
+
+### Changed
+- **앱 정체성 용어 정비 ("원본 코드·로컬 데이터 비수정")**:
+  - `README.md`, `spec.md`, `designs.md`, Layer 1 시스템 프롬프트(`modes.go`), `WorkspaceService.SelectWorkspace` 및 프론트엔드 배지(`WorkspaceStrip` `[비수정]`, `FilesDrawer` `[비수정 · RO]`, `HeaderBar`, `MessageFeed`, `Composer`) 전반을 `"원본 코드·로컬 데이터 비수정 (Zero-Edit)"` 기준으로 통일하고 `"Read-Only"`를 파일 탐색 도구 경계(`list_dir`, `read_file`, `search_text`)로 명확화
+
+### Added
+- **Pure-Go 문서·노트북 추출기 3종 확장 (외부 Go 의존성 0개)**:
+  - `.pptx` (`office_pptx`): `openBoundedZip` 재사용, 슬라이드 파일 숫자 오름차순(`slide2` < `slide10`, 최대 `100`장) 정렬·문단/표·대응 `notesSlide` 발표자 노트 추출
+  - `.hwpx` (`office_hwpx`): `openBoundedZip` 재사용, `mimetype`(`application/hwp+zip`)/`Contents/section0.xml` 검증·섹션 숫자 오름차순(최대 `50`개)·중첩 표 평탄화 지원
+  - `.ipynb` (`notebook_ipynb`): UTF-8 JSON + `cells` 검증(`<= 10 MiB`, 최대 `300`셀), 커널 언어 감지, 마크다운·코드·짧은 `stream`/`error` 텍스트(`<= 1 KiB`/셀) 추출 및 `image/*`·`text/html`·대용량 base64 출력 완전 제거
+- **공통 추출 텍스트 상한 & 구조 목차 (`CapExtractedDocument`)**:
+  - `.docx`/`.xlsx`/`.pptx`/`.hwpx`/`.ipynb` 전체에 `64 KiB` 기본 상한(저사양 모델 가용 예산 `40%` 연동 축소, 하한 `8 KiB`) + UTF-8 룬 경계 절단(`TrimTrailingPartialUTF8`) + 상단 `[Document Outline]` 적용
+- **대용량 `CSV`/`TSV`/`JSON`/`LOG` 스마트 프리뷰 (`internal/workspace/structured_preview.go`)**:
+  - `16 KiB` 또는 `150`줄 초과 시 최대 `2 MiB` 스캔으로 스키마/타입 추론/샘플/tail 및 에러 라인 요약(`<= 24 KiB`)을 생성하며 `EstimateSingleAttachment`와 `PrepareAttachments`가 동일 `buildTextInlinePart` 경로 공유
+- **`search_text` Grep형 보강 (`reader.go`, `advisor`)**:
+  - 기존 `query`·`glob_filter`와 100% 하위 호환을 유지하며 선택 파라미터 `regex`(Go RE2 `(?i)`, 패턴 `<= 200`자), `path_prefix`(경로 탈출 차단), `context_lines`(`0..2`) 추가
+
+### Fixed
+- **`read_file` 단일 장문 줄 `0`바이트 절단 버그 수정 (`internal/workspace/reader.go`)**:
+  - 첫 줄(또는 단일 줄) 자체가 `64 KiB`를 초과하는 100 KiB minified JSON/텍스트 읽기 시 빈 출력을 반환하지 않고 UTF-8 룬 경계 이내 Prefix + `[single line truncated at 64 KiB]`를 안전 반환
+
 ## [0.6.0] - 2026-11-29 (Phase 3)
 
 ### Added

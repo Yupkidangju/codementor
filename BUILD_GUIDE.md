@@ -1,6 +1,6 @@
 # CodeMentor Build & Scaffolding Guide (`BUILD_GUIDE.md`)
 
-**문서 버전:** `0.6.0`  
+**문서 버전:** `0.7.0`  
 **타깃 플랫폼:** Windows 10 / 11 (`windows/amd64`, `windows/arm64`)
 
 ---
@@ -17,6 +17,7 @@
 | **Wails v3 CLI (`wails3`)** | `v3.0.0+` | `v3.1.0` 설치됨 | `go install github.com/wailsapp/wails/v3/cmd/wails3@latest` |
 | **Git for Windows (`git.exe` / `ssh-keyscan.exe`)** | `2.40+` (원격 레포 사용 시) | 시스템 PATH 또는 `C:\Program Files\Git\` | `git --version` (미설치 시에도 로컬 폴더 분석·검색·스킬은 정상 동작) |
 | **GitHub/GitLab CLI (`gh`/`glab`, 선택)** | 최신 권장 | 선택 사항 | `gh auth status` / `glab auth status` (미설치 시 Vault PAT·SSH 키 분기) |
+| **Edge / Chrome (PDF 직접 저장, 선택)** | Chromium 112+ | 시스템 설치 자동 탐지 | 무설치 시에도 Pure-Go `.docx`/`.png`/`.jpg` 및 `#codementor-print-stage` 인쇄 PDF 폴백 동작 |
 | **MinGW-w64 `gcc` (`-Race`용 선택)** | GCC UCRT x86_64 | WinLibs `15.3.0` (`C:\LocalDev\tools\mingw64\bin`) | 일반 빌드(`CGO_ENABLED=0`)에는 불필요; `-Race` 사용 시 필요 |
 
 ### `wails3` 설치 및 PATH 검증 (PowerShell)
@@ -73,7 +74,7 @@ if ($tempRoot -eq "D:\go\_codementor_scaffold_tmp") {
 | 개발용/빌드 바이너리 | `D:\go\CodeMentor\bin\CodeMentor.exe` | 프론트엔드가 `go:embed`된 단일 실행 파일 |
 | 자동 생성 TS 바인딩 | `D:\go\CodeMentor\frontend\bindings\` | `wails3 generate bindings` 산출물 |
 | 프론트엔드 정적 번들 | `D:\go\CodeMentor\frontend\dist\` | `vite build` 산출물 (`main.go`에서 임베드) |
-| 앱 로컬 영속 데이터 | `%LOCALAPPDATA%\CodeMentor\` | `vault.bin` (v2), `config.json`, `model_cache.json`, `prompt_profiles.json`, `handoff_registry.json`, `known_hosts`, `sessions/`, `logs/`, `skills/`, `repos/`, `remote_handoffs/` |
+| 앱 로컬 영속 데이터 | `%LOCALAPPDATA%\CodeMentor\` | `vault.bin` (v2), `config.json`, `model_cache.json`, `prompt_profiles.json`, `handoff_registry.json`, `known_hosts`, `sessions/`, `logs/`, `skills/`, `repos/`, `remote_handoffs/`, `tmp_export/`(PDF 일시 변환 후 즉시 삭제) |
 | Hand-off 출력 경로 (로컬) | `<선택폴더>\_codementor_handoff\YYYY-MM-DD_<slug>.md` | 첫 문서 생성 시 지연 생성 |
 | Hand-off 출력 경로 (원격) | `%LOCALAPPDATA%\CodeMentor\remote_handoffs\<wsHash>\` | 원격 레포 클론 캐시와 분리 보관 |
 
@@ -110,7 +111,7 @@ func main() {
 
 	wailsApp := application.New(application.Options{
 		Name:        "CodeMentor",
-		Description: "Read-Only Local & Remote Workspace AI Advisor",
+		Description: "Zero-Edit Workspace AI Advisor",
 		Services: []application.Service{
 			application.NewService(runtimeDeps.WorkspaceService),
 			application.NewService(runtimeDeps.ConfigSecretService),
@@ -120,6 +121,7 @@ func main() {
 			application.NewService(runtimeDeps.ChatService),
 			application.NewService(runtimeDeps.HandoffService),
 			application.NewService(runtimeDeps.WindowService),
+			application.NewService(runtimeDeps.ExportService),
 		},
 		Assets: application.AssetOptions{
 			Handler: application.AssetFileServerFS(assets),
@@ -156,10 +158,10 @@ info:
   companyName: "CodeMentor"
   productName: "CodeMentor"
   productIdentifier: "dev.codementor.app"
-  description: "Read-Only Local Workspace AI Advisor"
+  description: "Zero-Edit Workspace AI Advisor"
   copyright: "(c) 2026, CodeMentor"
-  comments: "Read-Only Local & Remote Workspace AI Advisor"
-  version: "0.6.0"
+  comments: "Zero-Edit Workspace AI Advisor"
+  version: "0.7.0"
 ```
 
 ```yaml
@@ -184,7 +186,7 @@ tasks:
 {
   "name": "frontend",
   "private": true,
-  "version": "0.6.0",
+  "version": "0.7.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -192,7 +194,7 @@ tasks:
     "build": "vite build --mode production",
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.json",
-    "test": "node --experimental-strip-types ./scripts/test-markdown.mjs"
+    "test": "node --experimental-strip-types ./scripts/test-markdown.mjs && node --experimental-strip-types ./scripts/test-skill-markdown.mjs && node --experimental-strip-types ./scripts/test-clipboard.mjs && node --experimental-strip-types ./scripts/test-export.mjs"
   }
 }
 ```
@@ -208,6 +210,7 @@ import * as GitService from "../../bindings/codementor/internal/app/gitservice";
 import * as ChatService from "../../bindings/codementor/internal/app/chatservice";
 import * as HandoffService from "../../bindings/codementor/internal/app/handoffservice";
 import * as WindowService from "../../bindings/codementor/internal/app/windowservice";
+import * as ExportService from "../../bindings/codementor/internal/app/exportservice";
 
 export const bridge = {
   workspace: WorkspaceService,
@@ -218,6 +221,7 @@ export const bridge = {
   chat: ChatService,
   handoff: HandoffService,
   window: WindowService,
+  export: ExportService,
 };
 
 // Go 백엔드가 발행하는 스트리밍·상태 이벤트 구독 (총 15개 이벤트 채널)

@@ -1,0 +1,341 @@
+{
+  "scope": "CodeMentor 0.7.0 Windows amd64; current working tree",
+  "recordedAt": "2026-12-01T00:45:42+09:00",
+  "head": "0fb07c1ac89c75a0a780604696c325f8eb6387d1",
+  "build": {
+    "liveSHA256": "ACDAB0E9A83F9F0F9B2AA71FECEC4F1C6A64E782354A635502FD8C9FAF7765D8",
+    "copySHA256": "ACDAB0E9A83F9F0F9B2AA71FECEC4F1C6A64E782354A635502FD8C9FAF7765D8",
+    "bytes": 23536640,
+    "goRacePackages": [
+      "codementor/internal/advisor",
+      "codementor/internal/app",
+      "codementor/internal/export",
+      "codementor/internal/gitremote",
+      "codementor/internal/handoff",
+      "codementor/internal/llm",
+      "codementor/internal/llm/catalog",
+      "codementor/internal/llm/multimodal",
+      "codementor/internal/llm/providers",
+      "codementor/internal/search",
+      "codementor/internal/secret",
+      "codementor/internal/session",
+      "codementor/internal/skills",
+      "codementor/internal/workspace"
+    ],
+    "frontend": [
+      "svelte-check found 0 errors and 0 warnings",
+      "markdown.ts + DOMPurify(jsdom) verification PASS (26.49ms for tricky fences)",
+      "skillMarkdown.ts YAML 1.2 round-trip verification PASS",
+      "test-clipboard.mjs: all assertions passed",
+      "test-export.mjs: all assertions passed"
+    ]
+  },
+  "archivedRegression": {
+    "passFunctions": [
+      "TestAudit7StyleMetaLockRollbackAndPortIsolation",
+      "TestAudit8StyleSyncHeadReadbackAndLegacyMigration",
+      "TestAudit9StyleRollbackFailureReopenAndPartialLegacyMigration",
+      "TestAudit2DeleteWhenPreferencesUnreadable",
+      "TestAudit2PartialStreamAndSaveFailure",
+      "TestAudit3AttachmentBudget",
+      "TestAudit3ReferencesDuringPreparation",
+      "TestAudit4BudgetForRevisedPDF",
+      "TestAudit7SeparateServicePorts",
+      "TestAudit7FailedRemountKeepsVersion",
+      "TestAudit8SyncRevisionReadback",
+      "TestAudit8ExistingRemoteHistory",
+      "TestAudit9ReopenAfterFailedRollback",
+      "TestAudit9MigrationRegistryFailure",
+      "TestAuditRefreshAfterNewFile",
+      "TestAuditServiceStreamOutcomes",
+      "TestAudit7HTTPSPackagedPAT",
+      "TestAudit7EncryptedKeyConnection",
+      "TestAudit2CancelWhileProcessing",
+      "TestAudit2NeutralIntent",
+      "TestAudit2EmptyRulesPin",
+      "TestAudit2RulesUTF8",
+      "TestAudit3HandoffIntent",
+      "TestAudit4HandoffHistoryQuestion",
+      "TestAuditInterruptedAfterFirstDelta",
+      "TestAuditProjectMapCount",
+      "TestAuditRemoteRefOnTurnError",
+      "TestAudit4ReattachEditedMedia"
+    ],
+    "observations": [
+      "audit9_recovery_test.go:117: disconnectedAfterSync=false reopened=true displayed=1111111 mounted=1111111",
+      "audit9_recovery_test.go:117: disconnectedAfterSync=true reopened=true displayed=1111111 mounted=1111111",
+      "audit9_recovery_test.go:174: openSuccess=true mounted=true currentSession/Doc=1/1 oldSession/Doc=0/0",
+      "audit9_recovery_test.go:187: retry currentSession/Doc=1/1 oldSession/Doc=0/0",
+      "audit9_recovery_test.go:174: openSuccess=false mounted=true currentSession/Doc=1/0 oldSession/Doc=0/1",
+      "audit9_recovery_test.go:187: retry currentSession/Doc=1/1 oldSession/Doc=0/0"
+    ]
+  },
+  "positiveRegression": [
+    "--- PASS: TestStructuredPreviewThresholdsAndFormats (0.21s)",
+    "--- PASS: TestSearchTextRegexPathPrefixContextAndValidation (0.01s)",
+    "--- PASS: TestExtractHwpxSectionsNestedTableAndSpoofDefense (1.51s)",
+    "--- PASS: TestExtractIpynbCellsStripBinaryAndSizeCap (0.00s)",
+    "--- PASS: TestCapExtractedDocumentAndSmartPreviewParity (0.05s)",
+    "--- PASS: TestAdvisorSearchTextRegexContextAndListDirNewDocs (0.04s)",
+    "--- PASS: TestExportServiceUIOnlyAndSafety (0.03s)"
+  ],
+  "documentInput": {
+    "externalReference": {
+      "normal": [
+        "First topic: BUILD",
+        "Second topic: RELEASE"
+      ],
+      "reordered": [
+        "Second topic: RELEASE",
+        "First topic: BUILD"
+      ],
+      "plain.pdf": 3,
+      "forms.pdf": 3
+    },
+    "productObservations": [
+      "audit10_input_test.go:34: BUILD first=true",
+      "audit10_input_test.go:34: BUILD first=true",
+      "audit10_input_test.go:36: extracted order differs from presentation slide order",
+      "--- PASS: TestAudit10PresentationOrder/normal.pptx (0.00s)",
+      "--- FAIL: TestAudit10PresentationOrder/reordered.pptx (0.00s)",
+      "audit10_input_test.go:49: expected=3 extracted=3",
+      "audit10_input_test.go:49: expected=3 extracted=1",
+      "audit10_input_test.go:51: visible text occurrences missing",
+      "--- PASS: TestAudit10ReusablePDFText/plain.pdf (0.00s)",
+      "--- FAIL: TestAudit10ReusablePDFText/forms.pdf (0.00s)"
+    ],
+    "fixtureSHA256": {
+      "forms.pdf": "E61512D7BF21591A55CBFAE014B1230BFFDE2BBAB7030F2DFE5C3B6008D39563",
+      "normal.pptx": "1EE274E086390912AE9849F96059AE8226527D41685BE377AD414352EA6D3878",
+      "plain.pdf": "57D5D704BE3FA68CCD7EA3B50F7B2296CAFD419735041ADCB0BAED88010515F2",
+      "reordered.pptx": "D1BD9A7E751C50777C0DB96A5616DDA043829FAE804D362B6672EB5520442777"
+    }
+  },
+  "browser": {
+    "saves": {
+      "wholeDoc": {
+        "format": "docx",
+        "bytes": 10505,
+        "sha256": "9b36057890e0515f1cb9a854778f1ed1fba7a4bfdccb8590cdb7fb2c0f6ad1da"
+      },
+      "wholePDF": {
+        "format": "pdf",
+        "bytes": 44334,
+        "sha256": "07c7f7bd2e6d0a1664fc552f6a0c4f6eaf93884ebd9f86f4f3fa2bf494e0f532"
+      },
+      "wholePNG": {
+        "format": "png",
+        "bytes": 98630,
+        "sha256": "8d64b015f239940bbe4d50d69b1ddd75e73fd0a585e828d62a65cedaf9634f28"
+      },
+      "wholeImage": {
+        "format": "jpg",
+        "bytes": 76173,
+        "sha256": "71f2bf934a1f3685ed2ee2acf9c96ce66c3879ffabc25e489cde1a0f02eb93a7"
+      },
+      "longA": {
+        "format": "png",
+        "bytes": 45900,
+        "sha256": "94e10069d49923a36de1b9367dd5b3caf013237de0d14ad327257caf29f9667a"
+      },
+      "longB": {
+        "format": "png",
+        "bytes": 44578,
+        "sha256": "1f337e0c3d2fb40438a3a76e775a4a7a05d05875fb34673802931036e697694c"
+      },
+      "shortA": {
+        "format": "png",
+        "bytes": 10382,
+        "sha256": "88892bc33dcd080d917bf28a0f0e3fc70f7b78f2bac6d01159e36343177928c5"
+      },
+      "shortB": {
+        "format": "png",
+        "bytes": 8851,
+        "sha256": "1ea3322160fd5288f28659af87468a253bdbc3cf99e1825a5174f8809903380c"
+      },
+      "chartDoc": {
+        "format": "docx",
+        "bytes": 2071,
+        "sha256": "53acf75671ba4b7e7fde262ed9ae4a1d0afff5a7067ea9768ba4ed5932e3497f"
+      },
+      "chartImage": {
+        "format": "png",
+        "bytes": 18982,
+        "sha256": "fe5c450ab18d3979ae147df93a1afbfdf1da2e63f8d44814223418d10b053e52"
+      },
+      "chartPDF": {
+        "format": "pdf",
+        "bytes": 9184,
+        "sha256": "83feb7f3d4f0bb3f38f425a0698cf100815bb13f373c02ac5c858e88ba2a8b01"
+      },
+      "chartJPG": {
+        "format": "jpg",
+        "bytes": 5730,
+        "sha256": "fb5242aa8958696faa3f95fcead6d393da5becfab9192f75912cf370596b5226"
+      }
+    },
+    "chartPixels": 31836,
+    "articleCount": 5,
+    "inlineBold": [
+      "BOLDMARK"
+    ],
+    "inlineItalic": [
+      "ITALICMARK"
+    ],
+    "richCopy": {
+      "hasTable": true,
+      "hasImage": true,
+      "plainHasEnd": true
+    },
+    "selectedPlainText": "BOLDMARK",
+    "scale": "1.1"
+  },
+  "outputContents": {
+    "wholeDoc": {
+      "text": [
+        "Export review",
+        "Export review",
+        "한글 점검 문서. This document contains more than forty readable characters for a PDF round trip.",
+        "항목",
+        "상태",
+        "검증",
+        "완료",
+        "Normal BOLDMARK and ITALICMARK normal.",
+        "끝 표시 FINALMARK."
+      ],
+      "markerRuns": [
+        {
+          "text": "Normal BOLDMARK and ITALICMARK normal.",
+          "bold": false,
+          "italic": false
+        }
+      ],
+      "drawings": 1,
+      "media": [
+        "word/media/image1.png"
+      ],
+      "embeddedRed": [
+        32015
+      ]
+    },
+    "chartDoc": {
+      "text": [
+        "codementor chart"
+      ],
+      "markerRuns": [],
+      "drawings": 0,
+      "media": [],
+      "embeddedRed": []
+    },
+    "longA": {
+      "size": [
+        1360,
+        244
+      ],
+      "redPixels": 0,
+      "pixelHash": "770507ef1d0a1f3eae0fe31b8b28805890d2b86174cddcea42222fd7746aa83d"
+    },
+    "longB": {
+      "size": [
+        1360,
+        244
+      ],
+      "redPixels": 0,
+      "pixelHash": "96a2f5dd1fd758061ecb0f35d3c7419594fdc59f061305696d937fb025e4c9fd"
+    },
+    "shortA": {
+      "size": [
+        1360,
+        162
+      ],
+      "redPixels": 0,
+      "pixelHash": "772cd9af8616ac9a8783e7235f2c0b00855d4d416b19286f7722033ff526839b"
+    },
+    "shortB": {
+      "size": [
+        1360,
+        162
+      ],
+      "redPixels": 0,
+      "pixelHash": "abb69435451135ea926df06c3fa5f4cab162bf1c420768aae614c490347dc547"
+    },
+    "chartImage": {
+      "size": [
+        1360,
+        624
+      ],
+      "redPixels": 0,
+      "pixelHash": "4ee4e79915d898181aeab791aa8a1009d8cc2469a0b336db3c56840a603ae800"
+    },
+    "chartJPG": {
+      "size": [
+        1360,
+        624
+      ],
+      "redPixels": 0,
+      "pixelHash": "4ee4e79915d898181aeab791aa8a1009d8cc2469a0b336db3c56840a603ae800"
+    },
+    "wholeImage": {
+      "size": [
+        1360,
+        1090
+      ],
+      "redPixels": 127696,
+      "pixelHash": "70cacfe274f2bf7494316df3b54ade1bf2bc2a6f8e49a40ecaaa3adc7ae628a0"
+    },
+    "wholePNG": {
+      "size": [
+        1360,
+        1090
+      ],
+      "redPixels": 127697,
+      "pixelHash": "d332e6dd060f9587c2661fbd3527e88a731e05d0a7df9658250524d4a5f7e36f"
+    },
+    "wholePDF": {
+      "pages": 1,
+      "text": "Export review\nExport review\n한글 점검 문서. This document contains more than forty readable characters for a PDF round trip.\n항목 상태\n검증 완료\nNormal BOLDMARK and ITALICMARK normal.\n끝 표시 FINALMARK.",
+      "images": 1,
+      "render": {
+        "size": [
+          620,
+          877
+        ],
+        "redPixels": 19630,
+        "pixelHash": "4ada0d9f0b0f770ba1e363d01e7b984a4a285bdd380477b3d9fc78c5a97f5917"
+      }
+    },
+    "chartPDF": {
+      "pages": 1,
+      "text": "codementor chart",
+      "images": 0,
+      "render": {
+        "size": [
+          620,
+          877
+        ],
+        "redPixels": 0,
+        "pixelHash": "3e44c33db37719f2bb7ed2221da32332d8cda9d7282d81d799d24d28bba5213a"
+      }
+    },
+    "checks": {
+      "sourceChart": true,
+      "sourceInline": true,
+      "scale": true,
+      "richCopy": true,
+      "selectionPlain": true,
+      "wholePNGChart": true,
+      "wholeDocChart": true,
+      "wholePDFChart": true,
+      "wholePDFEnd": true,
+      "wholeJPGChart": true,
+      "longTextPNG": true,
+      "shortTextPNG": true,
+      "blockDocChart": false,
+      "blockPNGChart": false,
+      "blockPDFChart": false,
+      "blockJPGChart": false,
+      "inlineWord": false
+    }
+  },
+  "evidenceScope": "Windows headless Microsoft Edge, Wails production server mode, injected file picker result, synthetic workspace, clipboard write sink in page memory."
+}

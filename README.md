@@ -4,17 +4,17 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 ![Platform: Windows 10/11](https://img.shields.io/badge/Platform-Windows%2010%2F11-0F4C81)
 
-작업창(IDE·문서 편집기) 옆에 작은 세로 창(`420 × 680 px`, 항상 위 고정 지원)으로 띄워두고, 로컬 프로젝트 폴더를 **Read-Only**로 읽어 코드 리뷰·설계 검토·산출물 평가·Hand-off 문서 정리를 받는 **Windows용 Go + Wails v3 단일 실행 파일 AI 조언자 앱**입니다.
+작업창(IDE·문서 편집기) 옆에 작은 세로 창(`420 × 680 px`, 항상 위 고정 지원)으로 띄워두고, 로컬 프로젝트 폴더와 원격 저장소의 **원본 코드·로컬 데이터를 절대 수정하지 않는(Zero-Edit / Non-Destructive)** 상태에서 Read-Only 도메인 도구로 코드 리뷰·설계 검토·산출물 평가·Hand-off 문서 정리를 받는 **Windows용 Go + Wails v3 단일 실행 파일 AI 조언자 앱**입니다.
 
-> 현재 버전: **v0.6.0** (Windows 10 / 11 `amd64` · `arm64` 타깃)
+> 현재 버전: **v0.7.0** (Windows 10 / 11 `amd64` · `arm64` 타깃)
 
 ---
 
 ## 주요 기능
 
-1. **엄격한 Read-Only 로컬 폴더 격리**
+1. **원본 코드·로컬 데이터 비수정 (Zero-Edit) 및 Read-Only 격리**
    - Go `os.OpenRoot`, Windows 리파스 포인트/NTFS 정션 차단, `.gitignore` + Hard Denylist(`.env*`, `*.pem`, `*.key`, `.git/`, `node_modules/` 등)로 비밀 파일과 폴더 밖 접근을 막습니다.
-   - 폴더를 열어도 작업 디렉터리에 설정 파일이나 임시 파일을 만들지 않으며, 기존 소스 파일을 수정·삭제하는 기능 자체를 두지 않습니다.
+   - 폴더를 열어도 기존 프로젝트 파일이나 로컬 데이터를 절대 수정·삭제하지 않으며, AI 탐색 도구(`list_dir`, `read_file`, `search_text`)는 엄격한 Read-Only 경계 안에서만 동작합니다(승인된 Hand-off 등 산출물만 격리 경로에 생성).
 2. **안전 격리된 Hand-off 문서 생성·관리 (`_codementor_handoff/`)**
    - 대화 중 사용자가 Hand-off 문서 작성을 요청하거나 메시지에서 `Hand-off 초안 ↗` 버튼을 누르면 `<선택폴더>/_codementor_handoff/YYYY-MM-DD_<slug>.md`에 `O_CREATE | O_EXCL`로 새 문서를 생성합니다.
    - `handoff_registry.json` 소유권과 SHA-256 충돌 검사를 통과한 자체 생성 문서만 `HandoffDrawer`에서 편집·삭제할 수 있습니다.
@@ -24,11 +24,13 @@
 4. **Zero-Hardcoding 동적 모델 조회 & 턴별 추론 전환**
    - 모델 목록이나 스펙을 코드에 고정하지 않습니다. Gemini(`/v1beta/models`), Anthropic(`/v1/models`), OpenAI 호환 엔드포인트(로컬 Ollama/vLLM 포함 `/v1/models`)에서 실시간으로 모델과 사양을 불러와 저장합니다.
    - 상단 바에서 대화 도중에도 모델과 추론 수준(`default`, `off`, `minimal`, `low`, `medium`, `high`, `xhigh`)을 즉시 바꿀 수 있으며, 접힘식 `▸ THINKING` 및 `▸ READ` 기록, 입력·출력·컨텍스트 점유율·캐시 히트율(`%`)을 실시간 표시합니다.
-5. **4-Tier 멀티모달 첨부 & 대화 세션 관리**
-   - 코드/텍스트, 이미지(`<= 15 MiB`), PDF(인라인 및 대용량 Gemini Files API), `.docx`/`.xlsx`(Pure-Go XML 추출 및 zip-bomb 방어), 오디오/비디오(Gemini Files API Resumable Upload + TTL 정리)를 `@파일` 검색이나 `Files` 드로어로 첨부할 수 있습니다.
+5. **4-Tier 멀티모달·로컬 문서 첨부 & 대화 세션 관리 (`v0.6.1`·`v0.7.0` 확장)**
+   - 코드/텍스트, 대용량 `CSV`/`TSV`/`JSON`/`LOG` 스마트 프리뷰(`> 16 KiB` 또는 `> 150줄` 자동 요약), 이미지(`<= 15 MiB`), PDF(네이티브 인라인·Gemini Files API 및 비-PDF 지원/로컬 모델용 Pure-Go 한국어 `ToUnicode`/CIDFont 텍스트 레이어 추출 폴백·스캔 PDF 안내), Office(`.docx`/`.xlsx`/`.pptx`/`.hwpx` Pure-Go 추출 및 zip-bomb 방어), Jupyter 노트북(`.ipynb`, base64/HTML 출력 제거), 오디오/비디오(Gemini Files API Resumable Upload + TTL 정리)를 `@파일` 검색이나 `Files` 드로어로 첨부할 수 있습니다.
    - `Sessions` 드로어에서 대화 목록 검색, 제목 변경, 삭제(원격 Gemini 파일 자동 정리 옵션 선택 가능), 전체 대화 Markdown 복사를 지원합니다.
-6. **오프라인 리치 Markdown·구문 강조·수식·Mermaid·차트 엔진 (`v0.3.0`)**
-   - 인터넷 연결 없이도 코드 구문 강조(`highlight.js` + Swiss Light 테마), 수학 수식(`KaTeX` `$...$`/`$$...$$`), `Mermaid` 다이어그램(`securityLevel: 'strict'`), `Chart.js` JSON 차트(```` ```chart ````)를 즉시 렌더링하며, 각 블록의 코드 보기·복사·전체 확대 모달(`VisualZoomModal`)을 지원합니다.
+6. **오프라인 리치 Markdown·콘텐츠 배율(`50%~200%`)·2-모드 복사·파일 내보내기 (`v0.6.2`·`v0.7.0`)**
+   - 인터넷 연결 없이도 코드 구문 강조(`highlight.js` + Swiss Light 테마), 수학 수식(`KaTeX` `$...$`/`$$...$$`), `Mermaid` 다이어그램(`securityLevel: 'strict'`), `Chart.js` JSON 차트(```` ```chart ````)를 즉시 렌더링하며, 각 블록의 코드 보기·복사·개별 저장·전체 확대 모달(`VisualZoomModal`)을 지원합니다.
+   - 상단 텔레메트리 바 **`[100%]`** 팝오버·`Settings > 일반`·단축키(`Ctrl + =`/`-`/`0`)로 상단 크롬은 고정한 채 대화·미리보기·입력창 텍스트 배율(`50%~200%`)만 조절할 수 있습니다.
+   - 모든 메시지·Hand-off 미리보기·텍스트 드래그 선택 바(`SelectionToolbar`)에서 **`서식 복사`**(Word/Notion/메일 호환 HTML + Mermaid/차트 이미지 인라인), **`텍스트 복사`**(Markdown 기호 제거 + 동아시아 문자폭 `|` 정렬 표), **`Markdown 원문`**, 표 단위 **`TSV`** 1클릭 복사 및 **`[저장 ▾]`**(`DOCX` Pure-Go 생성 / `PNG`·`JPG` 2x 캡처 / `PDF` 격리 Edge·Chrome 변환 및 인쇄 폴백, OS `SaveFileDialog` 전용·AI 자율 저장 금지)을 제공합니다.
    - Layer 1 내장 시스템 하네스에 사용 가능한 Read-Only/Hand-off 도구와 오프라인 렌더러 규격이 명시되어 있어 별도 지시 없이도 모델이 정확히 활용합니다.
 7. **그라운딩 경로 스트립, 로컬 규칙(`AGENTS.md`/`CLAUDE.md`) 자동 인식 & 마스터 프롬프트 프로파일 (`v0.3.0`)**
    - 상단 바에서 현재 그라운딩 중인 로컬 경로(`LOCAL`, 클릭 복사), `.git/HEAD` 읽기 전용 브랜치 힌트(`.git/` AI 접근 차단은 유지), 감지된 프로젝트 규칙(`AGENTS.md`, `CLAUDE.md`, `.claude/CLAUDE.md`, 최대 `24 KiB`)을 바로 확인할 수 있습니다.
@@ -120,7 +122,7 @@ wails3 dev
 | [BUILD_GUIDE.md](BUILD_GUIDE.md) | Windows 개발 환경 구성, `build.ps1` 옵션, 패키징 절차 상세 |
 | [spec.md](spec.md) | 마스터 시스템 명세 (보안 경계, Wails 바인딩 계약, 토큰/예산 수식) |
 | [designs.md](designs.md) | 컴팩트 스위스 UI 디자인 토큰 및 드로어 UX 규격 |
-| [DESIGN_DECISIONS.md](DESIGN_DECISIONS.md) | 아키텍처 및 보안 결정 기록 (`ADR-001` ~ `ADR-015`) |
+| [DESIGN_DECISIONS.md](DESIGN_DECISIONS.md) | 아키텍처 및 보안 결정 기록 (`ADR-001` ~ `ADR-018`) |
 | [IMPLEMENTATION_SUMMARY.md](IMPLEMENTATION_SUMMARY.md) | 모듈 구조, 알고리즘 요약, 검증 증빙 |
 | [docs/audit/remediation_1.md](docs/audit/remediation_1.md) | 제1차 독립 감사 시정 및 재감사 보고서 |
 | [docs/audit/remediation_2.md](docs/audit/remediation_2.md) | 제2차 독립 감사(`0.3.0`) 시정 및 WebView2 재감사 보고서 |

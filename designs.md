@@ -1,7 +1,7 @@
 # CodeMentor UI/UX Design Specification (`designs.md`)
 
-**문서 버전:** `0.6.0`  
-**디자인 철학:** Calm Enterprise Swiss (국제 타이포그래피 양식 기반의 실무 중심 컴팩트 채팅 UI)
+**문서 버전:** `0.7.0`  
+**디자인 철학:** Calm Enterprise Swiss (국제 타이포그래피 양식 기반의 실무 중심 컴팩트 채팅 UI · 원본 코드·로컬 데이터 비수정 원칙)
 
 ---
 
@@ -9,7 +9,7 @@
 
 CodeMentor는 개발자가 IDE, 문서 편집기, 브라우저 옆에 **카카오톡 PC버전처럼 작은 세로형 창(`420 × 680 px`)으로 상시 띄워 두고** 사용하는 제3자 조언자다.
 - **시각적 원칙**: 네온 글로우, 그라데이션 배경, 부풀어 오른 3D 말풍선, 장식적 아바타를 배제한다. 여백, `1px` 헤어라인 경계선, 명확한 위계, 단정한 모노스페이스 메타데이터로 정보를 전달한다.
-- **즉각적 신뢰**: 창 상단에 `READ-ONLY` 상태 배지가 상시 고정되고, AI가 파일을 조회할 때마다 메시지 내부에 `READ · 경로 · 라인` 기록이 접힘 바 형태로 남아 사용자가 AI의 근거를 즉시 검증할 수 있다.
+- **즉각적 신뢰**: 창 상단에 **`비수정`** (원본 코드·로컬 데이터 비수정, 승인된 산출물만 격리 저장) 상태 배지가 상시 고정되고, AI가 Read-Only 도구(`list_dir`, `read_file`, `search_text`)로 파일을 조회할 때마다 메시지 내부에 `READ · 경로 · 라인` 기록이 접힘 바 형태로 남아 사용자가 AI의 근거를 즉시 검증할 수 있다.
 - **단일 컬럼 집중**: `420px` 폭에서 다단 분할(Split Pane)을 금지한다. 모든 부가 기능(파일 트리, Hand-off 문서, 대화 세션, 설정)은 우측 슬라이드 오버 드로어(`Files`, `Hand-off`, `Sessions`, `Settings`)로 열고 `Esc` 한 번으로 채팅으로 복귀한다.
 
 ---
@@ -46,7 +46,8 @@ flowchart TD
 | 레이어 | Z-Index | 구성 요소 | 동작 |
 | --- | --- | --- | --- |
 | Base Shell | `1` | Header(`44px`) + Workspace Strip(`32px`) + Control & Telemetry Bar + Message Feed(`flex: 1`) + Composer | 기본 채팅 공간 |
-| Inline Autocomplete | `20` | `@파일` / **`/스킬`** / `RULES` / **`SKILLS`** / **`BRANCH`** / **`OPEN_MENU`** / 텔레메트리 팝오버 | 필요 시 부유 표시 |
+| Inline Autocomplete | `20` | `@파일` / **`/스킬`** / `RULES` / **`SKILLS`** / **`BRANCH`** / **`OPEN_MENU`** / **텍스트 배율(`100%`)** / 텔레메트리 팝오버 | 필요 시 부유 표시 |
+| Selection Toolbar | `30` | **`SelectionToolbar`** (`서식 복사` · `텍스트 복사` · **`저장 ▾`** 컴팩트 플로팅 바) | `.md-body` / 미리보기 텍스트 선택 시 |
 | Drawer Backdrop | `40` | 반투명 스크림 (`rgba(17, 19, 21, 0.24)`) | 클릭 시 열린 드로어 닫기 |
 | Slide-Over Drawer | `50` | `FilesDrawer` / `HandoffDrawer` / `SessionsDrawer` / `SettingsDrawer` | 우측 고정, 폭 `min(370px, 88vw)`, 높이 `100vh` |
 | Modal Confirm / Author | `70` | `SkillAuthorModal` / **`RemoteRepoModal`**(원격 열기 · SSH TOFU 호스트 키 확인) / Hand-off 충돌·삭제 확인 / 세션 삭제 확인 | `min(392px, 94vw)`, `1px` 테두리 다이얼로그 |
@@ -57,10 +58,10 @@ flowchart TD
 ┌───────────────────────────────────────────────────┐
 │ ■ CodeMentor   [Pin] [Files] [Doc] [Sessions] [⚙] │ 44px · HeaderBar
 ├───────────────────────────────────────────────────┤
-│ [LOCAL] D:\go\CodeMentor (main) [RULES(2)][RO] 142│ 32px · WorkspaceStrip
+│ [LOCAL] D:\go\CodeMentor (main) [RULES(2)][비수정] 142│ 32px · WorkspaceStrip
 ├───────────────────────────────────────────────────┤
 │ [MODEL: gemini ▾][PROMPT: 기본 ▾][THINK: Def ▾]   │ · ChatControlTelemetryBar 1행
-│ [SEARCH: Exa▾][SKILLS 2▾] CTX 18% │ CACHE 82%   │   2행 (+2px 컨텍스트 게이지)
+│ [SEARCH: Exa▾][SKILLS 2▾] CTX 18% │ CACHE 82%[100%]│   2행 (+2px 컨텍스트 게이지)
 ├───────────────────────────────────────────────────┤
 │                                                   │
 │ YOU                                         21:14 │
@@ -76,8 +77,8 @@ flowchart TD
 │ ▸ HAND-OFF SAVED · 2026-11-28_auth-review.md [열기]│ ← 즉시 생성/수정 카드
 │                                                   │
 │ 1. 관찰된 사실 (auth_middleware.go:42)            │
-│    [Mermaid / Chart / KaTeX / Code Block]         │
-│ [Hand-off 초안 ↗][스킬 초안 ↗][복사] IN 12k(82%) │
+│    [Mermaid / Chart / KaTeX / Code Block][저장 ▾]│
+│ [Hand-off 초안 ↗][스킬 초안 ↗][복사 ▾][저장 ▾]     │
 │                                                   │
 ├───────────────────────────────────────────────────┤
 │ [@ 파일][/ 스킬][📎 미디어]     1,840 / 32k [새대화]│ 28px · Composer Meta
@@ -133,6 +134,7 @@ flowchart TD
   --text-md: 14px;
   --lh-tight: 1.35;
   --lh-body: 1.55;
+  --content-scale: 1; /* .shell 인라인 변수(0.5 ~ 2.0)로 본문·수식·코드·입력창만 스케일링 */
 
   /* Geometry & Motion */
   --radius-xs: 2px;
@@ -159,15 +161,16 @@ flowchart TD
 | 컴포넌트 | 표시 요소 | 구독/연결 데이터 및 이벤트 |
 | --- | --- | --- |
 | `HeaderBar` | 앱 타이틀(`CodeMentor`), `Pin` 토글, `Files` 버튼, `Doc` 버튼(소유 문서 수 배지), `Sessions` 버튼, `Settings` 아이콘 | `WindowService.GetWindowState`, `handoffDocs.length`, `activeDrawer` |
-| `WorkspaceStrip` | 연결 상태 점 + `[LOCAL]`/`[GITHUB]`/`[GITLAB]`/`[GIT]` 그라운딩 배지, 로컬 경로 또는 `org/repo` 슬러그(클릭 시 URL/경로 복사), 원격 시 클릭 가능한 **`⎇ branch@sha ▾`** 브랜치 전환 팝오버 + **`[↻]`** 수동 동기화 버튼, `RULES(N)` 팝오버, `RO` 배지, 파일 수, 컴팩트 **`[열기 ▾]`** 드롭다운(`로컬 폴더` / `원격 레포` / `해제`) | `codementor:workspace:updated`, `GitService.ListRemoteBranches`, `SwitchRemoteBranch`, `SyncCurrentRemoteRepo`, `CloseWorkspace` |
+| `WorkspaceStrip` | 연결 상태 점 + `[LOCAL]`/`[GITHUB]`/`[GITLAB]`/`[GIT]` 그라운딩 배지, 로컬 경로 또는 `org/repo` 슬러그(클릭 시 URL/경로 복사), 원격 시 클릭 가능한 **`⎇ branch@sha ▾`** 브랜치 전환 팝오버 + **`[↻]`** 수동 동기화 버튼, `RULES(N)` 팝오버, **`비수정`** 배지(`원본 코드·로컬 데이터 비수정`), 파일 수, 컴팩트 **`[열기 ▾]`** 드롭다운(`로컬 폴더` / `원격 레포` / `해제`) | `codementor:workspace:updated`, `GitService.ListRemoteBranches`, `SwitchRemoteBranch`, `SyncCurrentRemoteRepo`, `CloseWorkspace` |
 | `RemoteRepoModal` | `z-index: 70` 모달(`min(392px, 94vw)`): 원격 Git URL 입력(GitHub/GitLab HTTPS/SSH), 선택적 브랜치, 최근 원격 레포 빠른 선택, `codementor:git:progress` 클론 진행률 바, 미등록 SSH 호스트 접속 시 **SSH TOFU 공개키 확인(SHA-256 핑거프린트·`[신뢰하고 계속]`)** 뷰 (일부 승계 미완료 시에도 마운트 요약 반영 후 메인 경고 배너로 인계) | `GitService.OpenRemoteRepo`, `ConfirmSSHHostKey`, `WorkspaceService.GetCurrentWorkspace`, `codementor:git:progress` |
-| `ChatControlTelemetryBar` | 1행: 캐시된 모델 드롭다운, `PROMPT` 프로파일 드롭다운, `THINK` 추론 수준 드롭다운<br>2행: **`SEARCH` 퀵 전환 드롭다운** + **`SKILLS N` 퀵 토글 버튼 & 팝오버**(전역 ON/OFF 즉시 전환·`[관리]`) + 실시간 컨텍스트 점유율(`CTX %`)·`CACHE %` 텔레메트리 바(`390px` 이하에서는 `IN` 생략해 0 오버플로 유지) + 상세 팝오버 | `modelCache`, `activeModelKey`, `activeReasoningLevel`, `promptProfiles`, `searchCaps`, `searchStatuses`, `config.search`, `skills`, `SessionUsage` |
-| `MessageFeed` | `ERR_VAULT_UNREADABLE` 메인 복구 배너, **`ERR_LEGACY_MIGRATION_PARTIAL` 부분 승계 경고 배너**(남은 대화·인계 문서 수, `[승계 재시도]`·`[Git 설정]`·재열기 안내), 미연결 시(`!hasWorkspace`) 검증된 `"최근 사용한 폴더 (클릭하여 연결)"` 리스트, 사용자/조언자 블록 리스트, 접힘식 `THINKING`·`READ`·**`SEARCH`**·**`SKILL`**, **`Skill 초안 승인 카드`**(`[편집 후 저장]`/`[저장 후 켜기]`), `HAND-OFF SAVED` 카드, 오프라인 Markdown/KaTeX/Mermaid/Chart.js 렌더 및 확대 모달(`VisualZoomModal`), 진행 중 상태 배지(`WEB SEARCH · <Engine>`, `SKILL · <Name>`), `[스킬 초안 ↗]` | `vaultCorruptError`, `legacyMigrationWarning`, `codementor:chat:*`, `codementor:chat:search_read`, `codementor:chat:skill_read`, `codementor:chat:skill_draft`, `codementor:media:status` |
-| `Composer` | 첨부 칩 & **명시 선택 스킬 칩(`/{name} ×`)** 목록, `/` 입력 시 **인라인 스킬 자동완성 팝오버**, `[@ 파일]` / **`[/ 스킬]`** / `[📎 미디어]` 버튼, 턴별 `Hand-off 쓰기` 토글, 예상 토큰/예산 비율, `새 대화`, 입력창, `전송`/`중지` 버튼 | `WorkspaceService.PreviewFileMetaForModel`, `BudgetCheckResult`, `ChatRunState`, `AllowHandoffWrite`, `enabledSkills` |
+| `ChatControlTelemetryBar` | 1행: 캐시된 모델 드롭다운, `PROMPT` 프로파일 드롭다운, `THINK` 추론 수준 드롭다운<br>2행: **`SEARCH` 퀵 전환 드롭다운** + **`SKILLS N` 퀵 토글 버튼 & 팝오버**(전역 ON/OFF 즉시 전환·`[관리]`) + 실시간 컨텍스트 점유율(`CTX %`)·`CACHE %` 텔레메트리 바(`390px` 이하에서는 `IN` 생략해 0 오버플로 유지) + 상세 팝오버 + **`[100%]` 텍스트 배율 칩 & 슬라이더 팝오버(`50%~200%`)** | `modelCache`, `activeModelKey`, `activeReasoningLevel`, `promptProfiles`, `searchCaps`, `searchStatuses`, `config.search`, `skills`, `SessionUsage`, `WindowService.SetContentScale` |
+| `MessageFeed` | `ERR_VAULT_UNREADABLE` 메인 복구 배너, **`ERR_LEGACY_MIGRATION_PARTIAL` 부분 승계 경고 배너**(남은 대화·인계 문서 수, `[승계 재시도]`·`[Git 설정]`·재열기 안내), 미연결 시(`!hasWorkspace`) 검증된 `"최근 사용한 폴더 (클릭하여 연결)"` 리스트, 사용자/조언자 블록 리스트, 접힘식 `THINKING`·`READ`·**`SEARCH`**·**`SKILL`**, **`Skill 초안 승인 카드`**(`[편집 후 저장]`/`[저장 후 켜기]`), `HAND-OFF SAVED` 카드, 오프라인 Markdown/KaTeX/Mermaid/Chart.js 렌더·표 `TSV` 복사·블록 `[저장 ▾]`·확대 모달(`VisualZoomModal`), 진행 중 상태 배지(`WEB SEARCH · <Engine>`, `SKILL · <Name>`), `[스킬 초안 ↗]`·`[복사 ▾]`·**`[저장 ▾]`** | `vaultCorruptError`, `legacyMigrationWarning`, `codementor:chat:*`, `codementor:chat:search_read`, `codementor:chat:skill_read`, `codementor:chat:skill_draft`, `codementor:media:status`, `ExportService.*` |
+| `SelectionToolbar` | `z-index: 30` 플로팅 미니 바: `.md-body` 및 `HandoffDrawer` 미리보기 텍스트 선택 시 선택 영역 상/하단에 `서식 복사` · `텍스트 복사` · **`저장 ▾` (`DOCX`/`PDF`/`PNG`/`JPG`)** 표시(선택 범위 내 라이브 `<canvas>`/`<svg>` 비트맵 실체화 및 감싸는 인라인 조상 서식 보존) | `clipboard.ts` (`materializeRangeFragment`), `exportCapture.ts`, `ExportService.*` |
+| `Composer` | 첨부 칩 & **명시 선택 스킬 칩(`/{name} ×`)** 목록, `/` 입력 시 **인라인 스킬 자동완성 팝오버**, `[@ 파일]` / **`[/ 스킬]`** / `[📎 미디어]` 버튼, 턴별 `Hand-off 쓰기` 토글, 예상 토큰/예산 비율, `새 대화`, 입력창(`--content-scale` 연동), `전송`/`중지` 버튼 | `WorkspaceService.PreviewFileMetaForModel`, `BudgetCheckResult`, `ChatRunState`, `AllowHandoffWrite`, `enabledSkills` |
 | `FilesDrawer` | 검색 입력, Read-Only 트리(체크박스로 다음 메시지 첨부 추가), `보안 제외 목록` 접힘 정보 | `WorkspaceService.GetWorkspaceTree`, `RescanWorkspace` |
-| `HandoffDrawer` | `_codementor_handoff/`(로컬) 또는 `remote_handoffs/<wsHash>/`(원격) 소유 문서 목록, **원격 시 상단 `"로컬 앱 보관함 저장 (레포 무오염)"` 배너 + `[폴더 열기]`**, `새 문서` 폼, 리치 Markdown 편집기/미리보기 토글(+확대 모달), `저장`, 소유 문서 `삭제`(충돌 시 강제 삭제 확인 모달 포함), 외부 변조 경고 배너 | `HandoffService.ListHandoffDocs`, `ReadHandoffDoc`, `DeleteHandoffDoc`, `ForceDeleteHandoffDoc`, `OpenHandoffFolder`, `codementor:handoff:updated` |
+| `HandoffDrawer` | `_codementor_handoff/`(로컬) 또는 `remote_handoffs/<wsHash>/`(원격) 소유 문서 목록, **원격 시 상단 `"로컬 앱 보관함 저장 (레포 무오염)"` 배너 + `[폴더 열기]`**, `새 문서` 폼, 리치 Markdown 편집기/미리보기 토글(+확대 모달 · `[복사 ▾]` · **`[저장 ▾]`**), `저장`, 소유 문서 `삭제`(충돌 시 강제 삭제 확인 모달 포함), 외부 변조 경고 배너 | `HandoffService.ListHandoffDocs`, `ReadHandoffDoc`, `DeleteHandoffDoc`, `ForceDeleteHandoffDoc`, `OpenHandoffFolder`, `codementor:handoff:updated`, `ExportService.*` |
 | `SessionsDrawer` | 현재 워크스페이스 대화 세션 검색, 새 대화, 제목 변경(`RenameSession`), 삭제(`DeleteSession`), 세션별 누적 토큰·캐시 히트율 요약, 전체 Markdown 복사 | `ChatService.ListSessions`, `LoadSession`, `RenameSession`, `DeleteSession` |
-| `SettingsDrawer` | 상단 **5탭 수평 바**(`모델` · `검색` · `스킬` · **`Git`** · `일반`):<br>- **`모델` 탭**: 제공자 탭, Base URL, 쓰기 전용 API 키, `FetchModels`, 동적 모델/추론 기본값/`ModelUserOverride`, 마스터 프롬프트 프로파일 CRUD<br>- **`검색` 탭**: 5종 검색엔진 카드(무료 티어 요약·키 저장/삭제·`[연결 테스트]` + `"테스트 시 1쿼리/크레딧 소모"` 고지) + 기본 활성 엔진·`MaxResults(1~8)`·`AutoFallback` & 폴백 우선순위 정렬<br>- **`스킬` 탭**: `[+ AI로 스킬 만들기]`, `[불러오기]`, `[폴더 열기]`, 카탈로그 예산(`8 KiB` / 권장 `20`개), 스킬별 ON/OFF 스위치·`Read-Only · 스크립트 실행 비활성` 배지·오류 배지·`[편집]`/`[폴더]`/`[삭제]`<br>- **`Git` 탭**: 1층(`git.exe`)·2층(`gh`/`glab`)·3층(SSH Agent/키) 신호등 진단 + `[↻ 새로고침]`, `customGitPath`·`maxRepoSizeMiB`(`100~2048`), 호스트별(`github.com`/`gitlab.com`/사내 호스트) `authMode`·쓰기 전용 PAT/SSH 패스프레이즈·`[연결 테스트]`, 클론 캐시 디스크 용량 조회·개별 삭제<br>- **`일반` 탭**: `AGENTS.md`/`CLAUDE.md` 자동 인식 토글, 미디어 상한 설정, 손상 Vault 복구 | `ConfigSecretService.*`, `SearchService.*`, `SkillService.*`, `GitService.*`, `ListPromptProfiles`, `SavePromptProfile`, `DeletePromptProfile`, `SetActivePromptProfile` |
+| `SettingsDrawer` | 상단 **5탭 수평 바**(`모델` · `검색` · `스킬` · **`Git`** · `일반`):<br>- **`모델` 탭**: 제공자 탭, Base URL, 쓰기 전용 API 키, `FetchModels`, 동적 모델/추론 기본값/`ModelUserOverride`, 마스터 프롬프트 프로파일 CRUD<br>- **`검색` 탭**: 5종 검색엔진 카드(무료 티어 요약·키 저장/삭제·`[연결 테스트]` + `"테스트 시 1쿼리/크레딧 소모"` 고지) + 기본 활성 엔진·`MaxResults(1~8)`·`AutoFallback` & 폴백 우선순위 정렬<br>- **`스킬` 탭**: `[+ AI로 스킬 만들기]`, `[불러오기]`, `[폴더 열기]`, 카탈로그 예산(`8 KiB` / 권장 `20`개), 스킬별 ON/OFF 스위치·`Read-Only · 스크립트 실행 비활성` 배지·오류 배지·`[편집]`/`[폴더]`/`[삭제]`<br>- **`Git` 탭**: 1층(`git.exe`)·2층(`gh`/`glab`)·3층(SSH Agent/키) 신호등 진단 + `[↻ 새로고침]`, `customGitPath`·`maxRepoSizeMiB`(`100~2048`), 호스트별(`github.com`/`gitlab.com`/사내 호스트) `authMode`·쓰기 전용 PAT/SSH 패스프레이즈·`[연결 테스트]`, 클론 캐시 디스크 용량 조회·개별 삭제<br>- **`일반` 탭**: `AGENTS.md`/`CLAUDE.md` 자동 인식 토글, **본문 텍스트 배율(`50%~200%`) 슬라이더**, 미디어 상한 설정, 손상 Vault 복구 | `ConfigSecretService.*`, `SearchService.*`, `SkillService.*`, `GitService.*`, `WindowService.SetContentScale`, `ListPromptProfiles`, `SavePromptProfile`, `DeletePromptProfile`, `SetActivePromptProfile` |
 | `SkillAuthorModal` | `z-index: 70` 모달(`min(392px, 94vw)`): 자연어 요청 입력 + 선택적 ProjectMap 체크박스, `[AI 초안 생성]`, `[✓ 표준 규격 통과]`/오류 배지 & `SKILL.md` 편집기(`64 KiB` 카운터), `[AI로 다듬기]`, `[저장]` / `[저장 후 바로 켜기]` | `SkillService.GenerateSkillDraft`, `RefineSkillDraft`, `SaveSkillDraft` |
 
 ---
@@ -186,11 +189,14 @@ flowchart TD
 | `WorkspaceStrip` | `[열기 ▾]` (`로컬 폴더` / `원격 레포` / `해제`) | `chatRunState === "idle" \|\| "error"` | `SelectWorkspace` / `RemoteRepoModal` 열기 / `CloseWorkspace` | `WorkspaceSummary` 반영, 기존 첨부·서랍 상태 초기화 |
 | `WorkspaceStrip` | `[↻]` 동기화 / `⎇ 브랜치 ▾` | `workspace !== null && isRemote && !disabled` | `GitService.SyncCurrentRemoteRepo()` / `ListRemoteBranches`→`SwitchRemoteBranch` | Shallow fetch + reset + 재스캔 (열린 세션 Prefix 불변) |
 | `ChatControlTelemetryBar` | `MODEL / THINK / PROMPT / SEARCH 드롭다운` | `chatRunState === "idle" \|\| "error"` | 현재 세션/턴 오버라이드 상태 변경 (`PROMPT` 변경 시 활성 기본값 동기화, **`SEARCH` 변경 시 `SearchService.SaveSearchConfig` 즉시 저장**) | 다음 `SendMessage`부터 새 세션을 열지 않고도 선택 모델·추론·마스터 프롬프트·**웹 검색엔진 스키마 및 Layer 5 하네스** 즉시 반영 |
+| `ChatControlTelemetryBar` | `100%` 텍스트 배율 | 항상 활성 | `WindowService.SetContentScale(pct)` (팝오버/슬라이더/±/`100%` 초기화, 단축키 `Ctrl + =/- /0`) | `contentScalePct` 즉시 갱신·`config.json` 영속화, 상단 크롬 고정 채 본문만 `50%~200%` 스케일 |
 | `MessageItem` | `타 엔진으로 전환` (`ERR_SEARCH_QUOTA` 인라인 바) | `searchRead.errorCode === "ERR_SEARCH_QUOTA"` 및 타 등록 엔진 존재 & `!isStreaming` | `SearchService.SaveSearchConfig({ ...config.search, activeEngine: target })` | 한도 초과 엔진에서 다른 등록 엔진으로 1클릭 즉시 전환 |
 | `MessageItem` | `편집 후 저장` / `저장 후 켜기` (Skill 초안 승인 카드) | `propose_skill_draft` 카드 수신 시 (`valid` 검증 상태) | `편집`: `SkillAuthorModal` 프리필 / `저장 후 켜기`: `SkillService.SaveSkillDraft(draft, false, true)` | 명시 클릭 전 디스크 0바이트; 클릭 후 `O_EXCL` 저장·활성화 |
 | `MessageItem` | `Hand-off 초안 ↗` | `workspace !== null && !isStreaming` | `HandoffService.DraftHandoffFromSession(sessionId, messageId)` | `HandoffDrawer`를 `"new"` 모드로 열고 초안 프리필 |
 | `MessageItem` | `스킬 초안 ↗` | `!isStreaming && message.content !== ""` | `SkillService.DraftSkillFromMessage(sessionId, messageId)` | `SkillAuthorModal`을 열고 대화 기반 `SKILL.md` 초안 프리필 |
-| `MessageItem` | `복사` | 메시지 텍스트 비어있지 않음 | `navigator.clipboard.writeText(content)` | `800ms` 동안 라벨 `"복사됨"` 표시 |
+| `MessageItem` | `복사 ▾` (`서식 복사` / `텍스트 복사` / `Markdown 원문`) | 메시지 텍스트 비어있지 않음 | `clipboard.ts` (`copyRichHTML` · `copyPlainTextPreservingTables` · `copyMarkdownRaw`) | `800ms` 동안 라벨 `"복사됨"` 표시 (단일 표 `TSV` 미니 버튼 별도 제공) |
+| `MessageItem` / `HandoffDrawer` / 블록 | `저장 ▾` (`DOCX` / `PDF` / `PNG` / `JPG`) | `!isStreaming && content !== ""` | `exportCapture.ts` → `ExportService.ExportDOCX` / `ExportImage` / `ExportPDF` (`SaveFileDialog`, 폴백 시 `#codementor-print-stage` + `window.print()`) | 사용자가 직접 지정한 경로에 파일 저장 완료 또는 취소(원본 워크스페이스 무변경) |
+| `SelectionToolbar` | `서식 복사` / `텍스트 복사` / `저장 ▾` | `.md-body` 또는 `HandoffDrawer` 미리보기 선택 비어있지 않음 | `clipboard.ts` (`materializeRangeFragment`로 라이브 시각 요소·인라인 조상 서식 보존) 또는 `exportCapture.ts` → `ExportService.*` | 즉시 복사/저장 후 `"복사됨"` 피드백 또는 선택 해제 시 닫힘 |
 | `Composer` | `@ 파일` / `/ 스킬` / `📎 미디어` | `workspace !== null && chatRunState === "idle"` | `@`: 파일 팝오버 / `/`: 활성 스킬 팝오버 / `📎`: `FilesDrawer` | 첨부 칩 또는 명시적 `explicitSkills` 칩 추가 |
 | `Composer` | `Hand-off 쓰기` | `workspace !== null && chatRunState === "idle" \|\| "error"` | 턴별 `allowHandoffWrite` 토글(기본 `false`) | ON(`aria-pressed="true"`, `--accent-tint`) 시 다음 `SendMessage` 1회에 한해 쓰기 도구 명시 승인 후 자동 `false` 복귀 |
 | `Composer` | `새 대화` | `hasWorkspace && (chatRunState === "idle" \|\| "error")` | `ChatService.CreateSession(workspaceHash, activeMode)` | 메시지 피드 및 첨부 칩 초기화 |

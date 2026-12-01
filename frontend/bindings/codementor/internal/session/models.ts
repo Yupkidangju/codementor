@@ -63,6 +63,9 @@ export enum AttachmentKind {
     KindPDF = "pdf",
     KindOfficeDocx = "office_docx",
     KindOfficeXlsx = "office_xlsx",
+    KindOfficePptx = "office_pptx",
+    KindOfficeHwpx = "office_hwpx",
+    KindNotebookIpynb = "notebook_ipynb",
     KindAudio = "audio",
     KindVideo = "video",
 };
@@ -494,10 +497,11 @@ export interface ToolReadRecord {
 }
 
 /**
- * WindowPreferences stores main window geometry and Always-on-Top state.
+ * WindowPreferences stores main window geometry, Always-on-Top state, and content scale.
  */
 export interface WindowPreferences {
     "width": number;
     "height": number;
     "alwaysOnTop": boolean;
+    "contentScalePct": number;
 }

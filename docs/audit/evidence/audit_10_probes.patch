@@ -1,0 +1,367 @@
+diff --git a/internal/llm/multimodal/audit10_input_test.go b/internal/llm/multimodal/audit10_input_test.go
+new file mode 100644
+--- /dev/null
++++ b/internal/llm/multimodal/audit10_input_test.go
+@@ -0,0 +1,55 @@
++package multimodal
++
++import (
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++)
++
++func audit10Fixture(t *testing.T, name string) []byte {
++	t.Helper()
++	base := os.Getenv("CM_AUDIT_INPUT")
++	if base == "" {
++		t.Fatal("CM_AUDIT_INPUT must point to generated evidence fixtures")
++	}
++	b, err := os.ReadFile(filepath.Join(base, name))
++	if err != nil {
++		t.Fatal(err)
++	}
++	return b
++}
++func TestAudit10PresentationOrder(t *testing.T) {
++	for _, name := range []string{"normal.pptx", "reordered.pptx"} {
++		t.Run(name, func(t *testing.T) {
++			text, err := ExtractPptx(audit10Fixture(t, name))
++			if err != nil {
++				t.Fatal(err)
++			}
++			build := strings.Index(text, "First topic: BUILD")
++			release := strings.Index(text, "Second topic: RELEASE")
++			if build < 0 || release < 0 {
++				t.Fatal("missing slide labels")
++			}
++			t.Logf("BUILD first=%t", build < release)
++			if (build < release) != (name == "normal.pptx") {
++				t.Error("extracted order differs from presentation slide order")
++			}
++		})
++	}
++}
++func TestAudit10ReusablePDFText(t *testing.T) {
++	for _, name := range []string{"plain.pdf", "forms.pdf"} {
++		t.Run(name, func(t *testing.T) {
++			text, err := ExtractPDFText(audit10Fixture(t, name))
++			if err != nil {
++				t.Fatal(err)
++			}
++			count := strings.Count(text, "Approval mark repeated on each line")
++			t.Logf("expected=3 extracted=%d", count)
++			if count != 3 {
++				t.Error("visible text occurrences missing")
++			}
++		})
++	}
++}
+diff --git a/audit10-fixture/gen-input.py b/audit10-fixture/gen-input.py
+new file mode 100644
+--- /dev/null
++++ b/audit10-fixture/gen-input.py
+@@ -0,0 +1,36 @@
++from pathlib import Path
++import sys,json,zipfile,xml.etree.ElementTree as ET
++from pptx import Presentation
++from pptx.util import Inches
++from reportlab.pdfgen.canvas import Canvas
++from pypdf import PdfReader
++d=Path(sys.argv[1]);d.mkdir(exist_ok=True)
++prs=Presentation()
++for name in ['First topic: BUILD','Second topic: RELEASE']:
++ slide=prs.slides.add_slide(prs.slide_layouts[6]);slide.shapes.add_textbox(Inches(1),Inches(1),Inches(6),Inches(1)).text=name
++prs.save(d/'normal.pptx')
++with zipfile.ZipFile(d/'normal.pptx') as src,zipfile.ZipFile(d/'reordered.pptx','w',zipfile.ZIP_DEFLATED) as dst:
++ for name in src.namelist():
++  data=src.read(name)
++  if name=='ppt/presentation.xml':
++   import re
++   a=re.findall(rb'<p:sldId\s[^>]+/>',data)
++   assert len(a)==2
++   data=data.replace(a[0]+a[1],a[1]+a[0])
++  dst.writestr(name,data)
++def titles(p):return [s.shapes[0].text for s in Presentation(d/p).slides]
++out={'normal':titles('normal.pptx'),'reordered':titles('reordered.pptx')}
++assert out['reordered']==out['normal'][::-1]
++phrase='Approval mark repeated on each line'
++for use in [False,True]:
++ p=d/('forms.pdf' if use else 'plain.pdf'); c=Canvas(str(p),pagesize=(420,360),pageCompression=1,invariant=True);c.setFont('Helvetica',12);c.drawString(32,320,'Weekly checks: three entries for the source review log.')
++ if use:
++  c.beginForm('Stamp',0,-10,380,25);c.setFont('Helvetica',12);c.drawString(0,0,phrase);c.endForm()
++ for y in [265,190,115]:
++  if use:c.saveState();c.translate(32,y);c.doForm('Stamp');c.restoreState()
++  else:c.drawString(32,y,phrase)
++ c.showPage();c.save()
++ out[p.name]=PdfReader(p).pages[0].extract_text().count(phrase)
++ assert out[p.name]==3
++(d/'reference.json').write_text(json.dumps(out,indent=2)+'\n',encoding='utf-8')
++print(json.dumps(out))
+diff --git a/audit10-fixture/setup-ui.py b/audit10-fixture/setup-ui.py
+new file mode 100644
+--- /dev/null
++++ b/audit10-fixture/setup-ui.py
+@@ -0,0 +1,35 @@
++from pathlib import Path
++import hashlib
++import json
++import sys
++
++root = Path(sys.argv[1]).resolve()
++root.mkdir(exist_ok=False, parents=True)
++project = Path.cwd()
++workspace = root / "ExportSample"
++workspace.mkdir()
++(root / "output").mkdir()
++key = hashlib.sha256(str(workspace).lower().encode()).hexdigest()[:16]
++app = root / "local" / "CodeMentor"
++sessions = app / "sessions" / key
++sessions.mkdir(parents=True)
++config = {"schemaVersion": 1, "lastWorkspace": str(workspace), "recentWorkspaces": [str(workspace)],
++          "window": {"width": 420, "height": 680, "contentScalePct": 100}}
++(app / "config.json").write_text(json.dumps(config), encoding="utf-8")
++sample = json.loads(Path(__file__).with_name("messages.json").read_text(encoding="utf-8"))
++stamp = "2026-12-01T00:00:00+09:00"
++session = {"sessionId": "sess_audit10", "workspaceHash": key, "title": "Export sample", "mode": "review",
++           "createdAt": stamp, "updatedAt": stamp, "remoteFiles": [],
++           "messages": [{"messageId": "audit_m" + str(n), "role": "assistant", "content": msg, "createdAt": stamp}
++                        for n, msg in enumerate(sample)]}
++(sessions / "sess_audit10.json").write_text(json.dumps(session), encoding="utf-8")
++src = project / "internal" / "app" / "export_service.go"
++text = src.read_text(encoding="utf-8")
++needle = "s.saveDialog = s.defaultSaveFileDialog"
++if text.count(needle) != 1:
++    raise RuntimeError("Review the SaveFileDialog injection before running against a changed implementation")
++replacement = ('s.saveDialog = func(name, filter, pattern string) (string, error) { '
++               'return filepath.Join(os.Getenv("CM_AUDIT_OUTPUT"), "capture" + filepath.Ext(name)), nil }')
++overlay = root / "audit-export-service.go"
++overlay.write_text(text.replace(needle, replacement), encoding="utf-8")
++(root / "overlay.json").write_text(json.dumps({"Replace": {str(src): str(overlay)}}), encoding="utf-8")
+diff --git a/audit10-fixture/messages.json b/audit10-fixture/messages.json
+new file mode 100644
+--- /dev/null
++++ b/audit10-fixture/messages.json
+@@ -0,0 +1,7 @@
++[
++  "# Export review\n\n한글 점검 문서. This document contains more than forty readable characters for a PDF round trip.\n\n| 항목 | 상태 |\n| --- | --- |\n| 검증 | 완료 |\n\n```chart\n{\"type\":\"bar\",\"data\":{\"labels\":[\"Alpha\",\"Beta\"],\"datasets\":[{\"label\":\"Votes\",\"backgroundColor\":\"#ff0000\",\"data\":[2,4]}]}}\n```\n\nNormal **BOLDMARK** and *ITALICMARK* normal.\n\n끝 표시 FINALMARK.",
++  "Audit note: Every member reviewed the export before approving it. Every member reviewed the export before approving it. Every member reviewed the export before approving it. Every member reviewed the export before approving it.  Decision: APPROVED.",
++  "Audit note: Every member reviewed the export before approving it. Every member reviewed the export before approving it. Every member reviewed the export before approving it. Every member reviewed the export before approving it.  Decision: REJECTED.",
++  "Short: APPROVED.",
++  "Short: REJECTED."
++]
+diff --git a/audit10-fixture/capture.cjs b/audit10-fixture/capture.cjs
+new file mode 100644
+--- /dev/null
++++ b/audit10-fixture/capture.cjs
+@@ -0,0 +1,125 @@
++const fs = require('node:fs');
++const path = require('node:path');
++const net = require('node:net');
++const cp = require('node:child_process');
++const crypto = require('node:crypto');
++const { chromium } = require(process.env.CM_AUDIT_PLAYWRIGHT || 'playwright-core');
++const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
++
++async function run() {
++  const root = path.resolve(process.argv[2]);
++  const output = path.join(root, 'output');
++  const listener = net.createServer();
++  await new Promise(resolve => listener.listen(0, '127.0.0.1', resolve));
++  const port = listener.address().port;
++  await new Promise(resolve => listener.close(resolve));
++  const url = 'http://127.0.0.1:' + port;
++  const data = { saves: {} };
++  const app = cp.spawn(path.join(root, 'audit-server.exe'), [], {
++    cwd: root, windowsHide: true, stdio: 'ignore',
++    env: { ...process.env, WAILS_SERVER_HOST: '127.0.0.1', WAILS_SERVER_PORT: String(port),
++      LOCALAPPDATA: path.join(root, 'local'), APPDATA: path.join(root, 'roaming'), CM_AUDIT_OUTPUT: output },
++  });
++  let browser;
++  try {
++    for (let i = 0; i < 60; i++) {
++      try { if ((await fetch(url)).ok) break; } catch { /* server starts asynchronously */ }
++      await delay(160);
++    }
++    browser = await chromium.launch({ channel: 'msedge', headless: true });
++    const page = await browser.newPage({ viewport: { width: 404, height: 641 } });
++    await page.addInitScript(() => {
++      window.auditClipboard = {};
++      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
++        async write(items) {
++          const payload = {};
++          for (const type of items[0].types) payload[type] = await (await items[0].getType(type)).text();
++          window.auditClipboard = payload;
++        },
++        async writeText(text) { window.auditClipboard = { 'text/plain': text }; },
++      } });
++    });
++    await page.goto(url);
++    const articles = page.getByRole('article');
++    await articles.nth(4).waitFor({state: 'attached'});
++    const chart = articles.first().locator('.md-visual-block');
++    const canvas = chart.locator('canvas');
++    await canvas.waitFor({state: 'attached'});
++    await page.waitForFunction(() => {
++      const el = document.querySelector('.md-visual-block canvas');
++      if (!el) return false;
++      const bytes = el.getContext('2d').getImageData(0, 0, el.width, el.height).data;
++      for (let i = 0; i < bytes.length; i += 4) {
++        if (bytes[i] > 180 && bytes[i+1] < 100 && bytes[i+2] < 100 && bytes[i+3] > 200) return true;
++      }
++      return false;
++    });
++    data.chartPixels = await canvas.evaluate(el => {
++      const bytes = el.getContext('2d').getImageData(0, 0, el.width, el.height).data;
++      let count = 0;
++      for (let i = 0; i < bytes.length; i += 4) {
++        if (bytes[i] > 180 && bytes[i+1] < 100 && bytes[i+2] < 100 && bytes[i+3] > 200) count++;
++      }
++      return count;
++    });
++    data.articleCount = await articles.count();
++    data.inlineBold = await articles.first().locator('.md-body strong').allTextContents();
++    data.inlineItalic = await articles.first().locator('.md-body em').allTextContents();
++    const names = { png: /PNG 이미지/, jpg: /JPG 이미지/, pdf: /PDF 문서/, docx: /Word 문서/ };
++    async function save(index, format, label, block = false) {
++      const dest = path.join(output, 'capture.' + format);
++      if (fs.existsSync(dest)) throw new Error('Prior capture at ' + dest);
++      if (block) await chart.locator('[data-export-block="visual"]').click();
++      else await articles.nth(index).getByRole('button', {name: '저장 ▾', exact: true}).click();
++      await page.getByRole('menuitem', {name: names[format]}).click();
++      for (let n = 0; n < 120 && !fs.existsSync(dest); n++) {
++        const errors = await page.locator('.error-banner').allTextContents();
++        if (errors.length) throw new Error(errors.join(' '));
++        await delay(160);
++      }
++      const bytes = fs.readFileSync(dest);
++      fs.renameSync(dest, path.join(output, label + '.' + format));
++      data.saves[label] = {format, bytes: bytes.length, sha256: crypto.createHash('sha256').update(bytes).digest('hex')};
++    }
++    await save(0, 'docx', 'wholeDoc');
++    await save(0, 'pdf', 'wholePDF');
++    await save(0, 'png', 'wholePNG');
++    await save(0, 'jpg', 'wholeImage');
++    await save(1, 'png', 'longA');
++    await save(2, 'png', 'longB');
++    await save(3, 'png', 'shortA');
++    await save(4, 'png', 'shortB');
++    await save(0, 'docx', 'chartDoc', true);
++    await save(0, 'png', 'chartImage', true);
++    await save(0, 'pdf', 'chartPDF', true);
++    await save(0, 'jpg', 'chartJPG', true);
++    await articles.first().getByRole('button', {name: '복사 ▾', exact: true}).click();
++    await page.getByRole('menuitem', {name: /서식 복사/}).click();
++    await page.waitForFunction(() => Boolean(window.auditClipboard['text/html']));
++    data.richCopy = await page.evaluate(() => {
++      const html = new DOMParser().parseFromString(window.auditClipboard['text/html'], 'text/html');
++      return {hasTable: !!html.querySelector('table'), hasImage: !!html.querySelector('img'),
++        plainHasEnd: window.auditClipboard['text/plain'].includes('FINALMARK')};
++    });
++    const mark = articles.first().locator('strong').filter({hasText: 'BOLDMARK'});
++    await mark.scrollIntoViewIfNeeded();
++    await mark.evaluate(el => {
++      const range = document.createRange();
++      range.selectNodeContents(el);
++      const selection = window.getSelection();
++      selection.removeAllRanges();
++      selection.addRange(range);
++    });
++    await page.getByRole('toolbar', {name: '선택 영역 복사 도구'}).getByRole('button', {name: '텍스트 복사'}).click();
++    await page.waitForFunction(() => window.auditClipboard['text/plain'] === 'BOLDMARK');
++    data.selectedPlainText = 'BOLDMARK';
++    await page.keyboard.press('Control+=');
++    await page.waitForFunction(() => getComputedStyle(document.querySelector('main.shell')).getPropertyValue('--content-scale').trim() === '1.1');
++    data.scale = '1.1';
++  } finally {
++    fs.writeFileSync(path.join(root, 'ui.json'), JSON.stringify(data, null, 2));
++    if (browser) await browser.close();
++    app.kill();
++  }
++}
++run().catch(error => { console.error(error); process.exitCode = 1; });
+diff --git a/audit10-fixture/verify-export.py b/audit10-fixture/verify-export.py
+new file mode 100644
+--- /dev/null
++++ b/audit10-fixture/verify-export.py
+@@ -0,0 +1,79 @@
++from pathlib import Path
++from io import BytesIO
++import hashlib
++import json
++import os
++import subprocess
++import sys
++import xml.etree.ElementTree as ET
++import zipfile
++
++from PIL import Image, ImageChops
++from pypdf import PdfReader
++
++root = Path(sys.argv[1])
++output = root / "output"
++ui = json.loads((root / "ui.json").read_text(encoding="utf-8"))
++word = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
++results = {}
++
++def raster(image):
++    image = image.convert("RGB")
++    r, g, b = image.split()
++    mask = ImageChops.multiply(r.point(lambda v: 255 if v > 180 else 0), g.point(lambda v: 255 if v < 100 else 0))
++    mask = ImageChops.multiply(mask, b.point(lambda v: 255 if v < 100 else 0))
++    return {"size": list(image.size), "redPixels": mask.histogram()[255],
++            "pixelHash": hashlib.sha256(image.tobytes()).hexdigest()}
++
++for key in ["wholeDoc", "chartDoc"]:
++    with zipfile.ZipFile(output / (key + ".docx")) as z:
++        doc = ET.fromstring(z.read("word/document.xml"))
++        media = [name for name in z.namelist() if name.startswith("word/media/")]
++        marker_runs = []
++        for run in doc.iter(word + "r"):
++            text = "".join(e.text or "" for e in run.iter(word + "t"))
++            if "BOLDMARK" in text or "ITALICMARK" in text:
++                marker_runs.append({"text": text, "bold": run.find(word + "rPr/" + word + "b") is not None,
++                                    "italic": run.find(word + "rPr/" + word + "i") is not None})
++        results[key] = {"text": [e.text for e in doc.iter(word + "t")], "markerRuns": marker_runs,
++                        "drawings": len(list(doc.iter(word + "drawing"))), "media": media,
++                        "embeddedRed": [raster(Image.open(BytesIO(z.read(name))))["redPixels"] for name in media]}
++for key in ["longA", "longB", "shortA", "shortB", "chartImage", "chartJPG", "wholeImage", "wholePNG"]:
++    ext = ".jpg" if key in ("chartJPG", "wholeImage") else ".png"
++    results[key] = raster(Image.open(output / (key + ext)))
++for key in ["wholePDF", "chartPDF"]:
++    pdf_path = output / (key + ".pdf")
++    reader = PdfReader(pdf_path)
++    text = "\n".join(p.extract_text() for p in reader.pages)
++    dest = output / (key + "-page")
++    subprocess.run([os.environ.get("CM_AUDIT_PDFTOPPM", "pdftoppm"), "-f", "1", "-l", "1", "-r", "75",
++                    "-singlefile", "-png", str(pdf_path), str(dest)], check=True)
++    results[key] = {"pages": len(reader.pages), "text": text, "images": len(reader.pages[0].images),
++                    "render": raster(Image.open(dest.with_suffix(".png")))}
++whole = results["wholeDoc"]
++runs = whole["markerRuns"]
++checks = {
++    "sourceChart": ui["chartPixels"] > 0,
++    "sourceInline": "BOLDMARK" in ui["inlineBold"] and "ITALICMARK" in ui["inlineItalic"],
++    "scale": ui["scale"] == "1.1",
++    "richCopy": all(ui["richCopy"].values()),
++    "selectionPlain": ui["selectedPlainText"] == "BOLDMARK",
++    "wholePNGChart": results["wholePNG"]["redPixels"] > 0,
++    "wholeDocChart": whole["drawings"] > 0 and any(whole["embeddedRed"]),
++    "wholePDFChart": results["wholePDF"]["render"]["redPixels"] > 0,
++    "wholePDFEnd": "FINALMARK" in results["wholePDF"]["text"],
++    "wholeJPGChart": results["wholeImage"]["redPixels"] > 0,
++    "longTextPNG": results["longA"]["pixelHash"] != results["longB"]["pixelHash"],
++    "shortTextPNG": results["shortA"]["pixelHash"] != results["shortB"]["pixelHash"],
++    "blockDocChart": results["chartDoc"]["drawings"] > 0 and any(results["chartDoc"]["embeddedRed"]),
++    "blockPNGChart": results["chartImage"]["redPixels"] > 0,
++    "blockPDFChart": results["chartPDF"]["render"]["redPixels"] > 0,
++    "blockJPGChart": results["chartJPG"]["redPixels"] > 0,
++    "inlineWord": any("BOLDMARK" in run["text"] and run["bold"] and "ITALICMARK" not in run["text"] for run in runs)
++                  and any("ITALICMARK" in run["text"] and run["italic"] and "BOLDMARK" not in run["text"] for run in runs),
++}
++results["checks"] = checks
++(root / "decoded.json").write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
++for name, passed in checks.items():
++    print(("PASS" if passed else "FAIL") + " " + name)
++sys.exit(0 if all(checks.values()) else 1)

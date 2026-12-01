@@ -166,7 +166,8 @@ md.renderer.rules.code_inline = (tokens, idx) => {
   return `<code class="md-inline-code">${escapeHtml(tokens[idx].content)}</code>`;
 };
 
-md.renderer.rules.table_open = () => '<div class="md-table-wrap"><table>';
+md.renderer.rules.table_open = () =>
+  '<div class="md-table-wrap"><div class="md-table-bar"><button type="button" class="md-vbtn" data-copy-action="table-tsv">TSV</button></div><table>';
 md.renderer.rules.table_close = () => '</table></div>';
 
 md.block.ruler.before('fence', 'math_block', (state, startLine, endLine, silent) => {
@@ -388,6 +389,7 @@ md.renderer.rules.fence = (tokens, idx, _options, env) => {
       `<button type="button" class="md-vbtn" data-visual-action="toggle">코드</button>` +
       `<button type="button" class="md-vbtn" data-visual-action="zoom">확대</button>` +
       `<button type="button" class="md-code-copy" data-copy-action="code">복사</button>` +
+      `<button type="button" class="md-vbtn" data-export-block="visual">저장</button>` +
       `</div></div>` +
       `<div class="md-visual-stage"><div class="md-visual-loading mono">${loadingLabel}</div></div>` +
       `<pre class="md-visual-source md-visual-raw" hidden><code>${encodedRaw}</code></pre>` +
@@ -410,7 +412,10 @@ md.renderer.rules.fence = (tokens, idx, _options, env) => {
   return (
     `<div class="md-code-block">` +
     `<div class="md-code-head"><span>${escapeHtml(displayLang)}</span>` +
-    `<button type="button" class="md-code-copy" data-copy-action="code">복사</button></div>` +
+    `<div class="md-visual-tools">` +
+    `<button type="button" class="md-code-copy" data-copy-action="code">복사</button>` +
+    `<button type="button" class="md-code-copy" data-export-block="code">저장</button>` +
+    `</div></div>` +
     `<pre><code class="hljs${langClass}">${highlighted}</code></pre></div>`
   );
 };
@@ -429,6 +434,7 @@ export function renderMarkdown(raw: string, opts?: RenderOptions): string {
         'data-visual-kind',
         'data-visual-action',
         'data-copy-action',
+        'data-export-block',
       ],
       FORBID_TAGS: [
         'script',

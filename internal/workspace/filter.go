@@ -338,6 +338,34 @@ func ClassifyFile(relPath string, head []byte) (session.AttachmentKind, string, 
 		return session.KindOfficeXlsx, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", true
 	}
 
+	if ext == ".pptx" {
+		if len(head) > 0 && !bytes.HasPrefix(head, []byte("PK\x03\x04")) {
+			return "", "", false
+		}
+		return session.KindOfficePptx, "application/vnd.openxmlformats-officedocument.presentationml.presentation", true
+	}
+
+	if ext == ".hwpx" {
+		if len(head) > 0 && !bytes.HasPrefix(head, []byte("PK\x03\x04")) {
+			return "", "", false
+		}
+		return session.KindOfficeHwpx, "application/hwp+zip", true
+	}
+
+	if ext == ".ipynb" {
+		if len(head) > 0 {
+			if !IsLikelyText(head) {
+				return "", "", false
+			}
+			trimmed := bytes.TrimPrefix(head, []byte{0xEF, 0xBB, 0xBF})
+			trimmed = bytes.TrimLeft(trimmed, " \t\r\n")
+			if len(trimmed) == 0 || trimmed[0] != '{' {
+				return "", "", false
+			}
+		}
+		return session.KindNotebookIpynb, "application/x-ipynb+json", true
+	}
+
 	if mime, ok := audioExts[ext]; ok {
 		if len(head) > 0 && !matchesAudioMagic(ext, head) {
 			return "", "", false

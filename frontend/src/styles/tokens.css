@@ -39,6 +39,7 @@
   --text-md: 14px;
   --lh-tight: 1.35;
   --lh-body: 1.55;
+  --content-scale: 1;
 
   /* Geometry & Motion */
   --radius-xs: 2px;
@@ -116,7 +117,7 @@ button:disabled {
 
 /* Swiss Markdown Content Rules */
 .md-body {
-  font-size: var(--text-base);
+  font-size: calc(var(--text-base) * var(--content-scale, 1));
   line-height: var(--lh-body);
   color: var(--ink-primary);
   word-break: break-word;
@@ -141,10 +142,10 @@ button:disabled {
   color: var(--ink-primary);
 }
 
-.md-body h1 { font-size: 15px; border-bottom: 1px solid var(--border-hairline); padding-bottom: 4px; }
-.md-body h2 { font-size: 14px; }
-.md-body h3 { font-size: 13px; }
-.md-body h4 { font-size: 12.5px; color: var(--ink-secondary); }
+.md-body h1 { font-size: calc(16px * var(--content-scale, 1)); border-bottom: 1px solid var(--border-hairline); padding-bottom: 4px; }
+.md-body h2 { font-size: calc(14.5px * var(--content-scale, 1)); }
+.md-body h3 { font-size: calc(13.5px * var(--content-scale, 1)); }
+.md-body h4 { font-size: calc(13px * var(--content-scale, 1)); color: var(--ink-secondary); }
 
 .md-body p {
   margin: 0 0 8px;
@@ -176,7 +177,7 @@ button:disabled {
 
 .md-body code.md-inline-code {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: calc(12px * var(--content-scale, 1));
   background: var(--bg-code);
   border: 1px solid var(--border-hairline);
   padding: 1px 4px;
@@ -221,7 +222,7 @@ button:disabled {
   padding: 8px 10px;
   overflow-x: auto;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: calc(12px * var(--content-scale, 1));
   line-height: 1.45;
   color: var(--ink-primary);
 }
@@ -230,12 +231,25 @@ button:disabled {
   margin: 8px 0;
   overflow-x: auto;
   border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+}
+
+.md-body .md-table-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  padding: 2px 6px;
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border-hairline);
+  font-family: var(--font-mono);
+  font-size: 10px;
 }
 
 .md-body table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12px;
+  font-size: calc(12px * var(--content-scale, 1));
 }
 
 .md-body th,
@@ -359,7 +373,7 @@ button:disabled {
   padding: 8px 10px;
   background: var(--bg-canvas);
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--content-scale, 1));
   line-height: 1.45;
   overflow-x: auto;
   color: var(--ink-primary);
@@ -463,4 +477,47 @@ button:disabled {
 
 .hljs-emphasis {
   font-style: italic;
+}
+
+/* Isolated v0.7.0 Print Stage (PDF Fallback) */
+#codementor-print-stage {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: A4;
+    margin: 16mm;
+  }
+
+  html,
+  body,
+  #app {
+    height: auto !important;
+    overflow: visible !important;
+    background: #FFFFFF !important;
+  }
+
+  main.shell {
+    display: none !important;
+  }
+
+  #codementor-print-stage {
+    display: block !important;
+    padding: 0;
+    margin: 0;
+    color: #111315;
+    background: #FFFFFF;
+    font-family: "Malgun Gothic", "맑은 고딕", var(--font-sans);
+    font-size: 13px;
+    line-height: 1.55;
+  }
+
+  #codementor-print-stage pre,
+  #codementor-print-stage table,
+  #codementor-print-stage .md-visual-block,
+  #codementor-print-stage img {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
 }

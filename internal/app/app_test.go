@@ -3074,3 +3074,71 @@ func TestAudit9StyleRollbackFailureReopenAndPartialLegacyMigration(t *testing.T)
 		}
 	})
 }
+
+func TestWindowServiceContentScalePersistence(t *testing.T) {
+	appDir := t.TempDir()
+	rt, err := NewRuntime(session.NewPaths(appDir), testProtector{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Shutdown()
+
+	initial, err := rt.WindowService.GetWindowState()
+	if err != nil || initial.ContentScalePct != 100 {
+		t.Fatalf("expected default ContentScalePct=100, got %+v err=%v", initial, err)
+	}
+
+	cases := []struct {
+		in   int
+		want int
+	}{
+		{in: 30, want: 50},
+		{in: 250, want: 200},
+		{in: 114, want: 110},
+		{in: 116, want: 120},
+		{in: 0, want: 100},
+		{in: 130, want: 130},
+	}
+	for _, tc := range cases {
+		got, err := rt.WindowService.SetContentScale(tc.in)
+		if err != nil || got != tc.want {
+			t.Fatalf("SetContentScale(%d) = (%d, %v), want (%d, nil)", tc.in, got, err, tc.want)
+		}
+		st, err := rt.WindowService.GetWindowState()
+		if err != nil || st.ContentScalePct != tc.want {
+			t.Fatalf("GetWindowState after SetContentScale(%d) = %+v err=%v", tc.in, st, err)
+		}
+	}
+
+	// Re-open runtime on the same appDir to verify config.json round-trip persistence.
+	rt2, err := NewRuntime(session.NewPaths(appDir), testProtector{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt2.Shutdown()
+	persisted, err := rt2.WindowService.GetWindowState()
+	if err != nil || persisted.ContentScalePct != 130 {
+		t.Fatalf("expected persisted ContentScalePct=130 after restart, got %+v err=%v", persisted, err)
+	}
+
+	// Verify SavePreferences also synchronizes positive ContentScalePct and ignores 0.
+	cfg, err := rt2.ConfigSecretService.GetConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = rt2.ConfigSecretService.SavePreferences(UserPreferences{
+		Media:                  cfg.Media,
+		AutoLoadWorkspaceRules: cfg.AutoLoadWorkspaceRules,
+		Window: session.WindowPreferences{
+			AlwaysOnTop:     true,
+			ContentScalePct: 164,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterPref, err := rt2.WindowService.GetWindowState()
+	if err != nil || !afterPref.AlwaysOnTop || afterPref.ContentScalePct != 160 {
+		t.Fatalf("expected SavePreferences to normalize ContentScalePct=160 and AlwaysOnTop=true, got %+v err=%v", afterPref, err)
+	}
+}

@@ -130,13 +130,16 @@ const (
 type AttachmentKind string
 
 const (
-	KindText       AttachmentKind = "text"
-	KindImage      AttachmentKind = "image"
-	KindPDF        AttachmentKind = "pdf"
-	KindOfficeDocx AttachmentKind = "office_docx"
-	KindOfficeXlsx AttachmentKind = "office_xlsx"
-	KindAudio      AttachmentKind = "audio"
-	KindVideo      AttachmentKind = "video"
+	KindText          AttachmentKind = "text"
+	KindImage         AttachmentKind = "image"
+	KindPDF           AttachmentKind = "pdf"
+	KindOfficeDocx    AttachmentKind = "office_docx"
+	KindOfficeXlsx    AttachmentKind = "office_xlsx"
+	KindOfficePptx    AttachmentKind = "office_pptx"
+	KindOfficeHwpx    AttachmentKind = "office_hwpx"
+	KindNotebookIpynb AttachmentKind = "notebook_ipynb"
+	KindAudio         AttachmentKind = "audio"
+	KindVideo         AttachmentKind = "video"
 )
 
 // IngestTransport describes how an attachment is sent to an LLM provider.
@@ -228,11 +231,27 @@ type ModelSpec struct {
 	Override           *ModelUserOverride `json:"override,omitempty"`
 }
 
-// WindowPreferences stores main window geometry and Always-on-Top state.
+// WindowPreferences stores main window geometry, Always-on-Top state, and content scale.
 type WindowPreferences struct {
-	Width       int  `json:"width"`
-	Height      int  `json:"height"`
-	AlwaysOnTop bool `json:"alwaysOnTop"`
+	Width           int  `json:"width"`
+	Height          int  `json:"height"`
+	AlwaysOnTop     bool `json:"alwaysOnTop"`
+	ContentScalePct int  `json:"contentScalePct"`
+}
+
+// NormalizeContentScalePct clamps a percentage to [50, 200] rounded to the nearest 10%.
+// A zero value indicates unset preferences and defaults to 100%.
+func NormalizeContentScalePct(pct int) int {
+	if pct == 0 {
+		return 100
+	}
+	if pct < 50 {
+		return 50
+	}
+	if pct > 200 {
+		return 200
+	}
+	return ((pct + 5) / 10) * 10
 }
 
 // MediaPreferences configures multimodal upload thresholds and cleanup rules.
@@ -526,9 +545,10 @@ func DefaultConfig() AppConfig {
 		},
 		ModelProfiles: map[string]ModelSpec{},
 		Window: WindowPreferences{
-			Width:       420,
-			Height:      680,
-			AlwaysOnTop: false,
+			Width:           420,
+			Height:          680,
+			AlwaysOnTop:     false,
+			ContentScalePct: 100,
 		},
 		Media: MediaPreferences{
 			MaxUploadMiB:                   200,
@@ -869,6 +889,7 @@ func normalizeConfig(cfg *AppConfig) {
 	if cfg.Window.Height < 540 {
 		cfg.Window.Height = defaults.Window.Height
 	}
+	cfg.Window.ContentScalePct = NormalizeContentScalePct(cfg.Window.ContentScalePct)
 	if cfg.Media.MaxUploadMiB <= 0 {
 		cfg.Media.MaxUploadMiB = defaults.Media.MaxUploadMiB
 	}

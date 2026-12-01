@@ -216,12 +216,13 @@ export interface UserPreferences {
 }
 
 /**
- * WindowState describes the current window geometry and Always-on-Top state.
+ * WindowState describes the current window geometry, Always-on-Top state, and content scale.
  */
 export interface WindowState {
     "width": number;
     "height": number;
     "alwaysOnTop": boolean;
+    "contentScalePct": number;
 }
 
 /**

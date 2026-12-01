@@ -65,6 +65,9 @@ func (s *ConfigSecretService) SavePreferences(prefs UserPreferences) (session.Ap
 	cfg.Media.AutoDeleteRemoteOnSessionClose = prefs.Media.AutoDeleteRemoteOnSessionClose
 	cfg.AutoLoadWorkspaceRules = prefs.AutoLoadWorkspaceRules
 	cfg.Window.AlwaysOnTop = prefs.Window.AlwaysOnTop
+	if prefs.Window.ContentScalePct > 0 {
+		cfg.Window.ContentScalePct = session.NormalizeContentScalePct(prefs.Window.ContentScalePct)
+	}
 
 	if err := s.rt.ConfigStore.SaveConfig(cfg); err != nil {
 		return session.AppConfig{}, err

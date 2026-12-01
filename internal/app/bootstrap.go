@@ -45,6 +45,7 @@ type Runtime struct {
 	ChatService         *ChatService
 	HandoffService      *HandoffService
 	WindowService       *WindowService
+	ExportService       *ExportService
 
 	wsMu            sync.RWMutex
 	ws              *workspace.Workspace
@@ -105,6 +106,7 @@ func NewRuntime(paths session.Paths, protector secret.Protector) (*Runtime, erro
 	rt.ChatService = &ChatService{rt: rt}
 	rt.HandoffService = &HandoffService{rt: rt}
 	rt.WindowService = &WindowService{rt: rt}
+	rt.ExportService = newExportService(rt)
 	return rt, nil
 }
 

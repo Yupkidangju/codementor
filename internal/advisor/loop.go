@@ -1098,7 +1098,8 @@ func executeReadOnlyTool(ctx context.Context, ws *workspace.Workspace, tc llm.To
 		var b strings.Builder
 		for _, e := range tree {
 			switch e.Kind {
-			case session.KindImage, session.KindPDF, session.KindAudio, session.KindVideo, session.KindOfficeDocx, session.KindOfficeXlsx:
+			case session.KindImage, session.KindPDF, session.KindAudio, session.KindVideo,
+				session.KindOfficeDocx, session.KindOfficeXlsx, session.KindOfficePptx, session.KindOfficeHwpx, session.KindNotebookIpynb:
 				fmt.Fprintf(&b, "%s (%s, %dB) [MEDIA/DOC: attach explicitly by user to inspect]\n", e.RelPath, e.Kind, e.SizeBytes)
 			default:
 				fmt.Fprintf(&b, "%s (%s, %dB)\n", e.RelPath, e.Kind, e.SizeBytes)
@@ -1137,27 +1138,53 @@ func executeReadOnlyTool(ctx context.Context, ws *workspace.Workspace, tc llm.To
 
 	case "search_text":
 		var args struct {
-			Query      string `json:"query"`
-			GlobFilter string `json:"glob_filter"`
+			Query        string `json:"query"`
+			GlobFilter   string `json:"glob_filter"`
+			Regex        bool   `json:"regex"`
+			PathPrefix   string `json:"path_prefix"`
+			ContextLines int    `json:"context_lines"`
 		}
 		if err := json.Unmarshal([]byte(tc.ArgsJSON), &args); err != nil {
 			rec.DurationMs = time.Since(start).Milliseconds()
 			return "invalid JSON arguments: " + err.Error(), rec, true
 		}
-		rec.RelPath = args.GlobFilter
+		if args.PathPrefix != "" {
+			rec.RelPath = args.PathPrefix
+		} else {
+			rec.RelPath = args.GlobFilter
+		}
 		if rec.RelPath == "" {
 			rec.RelPath = "*"
 		}
 		sctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()
-		matches, truncated, err := ws.SearchText(sctx, args.Query, args.GlobFilter)
+		matches, truncated, err := ws.SearchTextWithOptions(sctx, workspace.SearchTextOptions{
+			Query:        args.Query,
+			GlobFilter:   args.GlobFilter,
+			Regex:        args.Regex,
+			PathPrefix:   args.PathPrefix,
+			ContextLines: args.ContextLines,
+		})
 		if err != nil {
 			rec.DurationMs = time.Since(start).Milliseconds()
 			return fmt.Sprintf("search_text error: %v", err), rec, true
 		}
 		var b strings.Builder
-		for _, m := range matches {
-			fmt.Fprintf(&b, "%s:%d: %s\n", m.RelPath, m.LineNumber, m.Snippet)
+		for idx, m := range matches {
+			if len(m.ContextBefore) > 0 || len(m.ContextAfter) > 0 {
+				if idx > 0 {
+					b.WriteString("--\n")
+				}
+				for bi, bl := range m.ContextBefore {
+					fmt.Fprintf(&b, "%s:%d- %s\n", m.RelPath, m.LineNumber-len(m.ContextBefore)+bi, bl)
+				}
+				fmt.Fprintf(&b, "%s:%d: %s\n", m.RelPath, m.LineNumber, m.Snippet)
+				for ai, al := range m.ContextAfter {
+					fmt.Fprintf(&b, "%s:%d+ %s\n", m.RelPath, m.LineNumber+1+ai, al)
+				}
+			} else {
+				fmt.Fprintf(&b, "%s:%d: %s\n", m.RelPath, m.LineNumber, m.Snippet)
+			}
 		}
 		if truncated {
 			b.WriteString("[results truncated at 50 matches]\n")

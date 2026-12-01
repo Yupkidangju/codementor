@@ -1,8 +1,8 @@
 # CodeMentor Master Specification (`spec.md`)
 
-**문서 버전:** `0.6.0`  
-**기준일:** 2026-11-29  
-**상태:** v0.6.0 Phase 3 Specification (GitHub / GitLab 원격 레포 패시브 그라운딩, 3단 CLI/자체 PAT·SSH 인증 분기, `os.OpenRoot` Shallow Mirror & 원격 Hand-off 저장 분리)
+**문서 버전:** `0.7.0`  
+**기준일:** 2026-11-30  
+**상태:** v0.7.0 Release Specification (`ExportService` UI-only `DOCX`/`PNG·JPG`/`PDF` 파일 내보내기 & 한국어 PDF 텍스트 레이어 추출 통합)
 
 ---
 
@@ -20,8 +20,8 @@
 | 항목 | 확정 값 |
 | --- | --- |
 | **프로젝트명** | `CodeMentor` |
-| **기준 버전** | `0.6.0` |
-| **제품 성격** | 로컬 폴더 기반 Read-Only AI 코드·산출물 리뷰/설계 조언자 데스크톱 앱 |
+| **기준 버전** | `0.7.0` |
+| **제품 성격** | 원본 코드·로컬 데이터 비수정(Zero-Edit) 워크스페이스 기반 AI 코드·산출물 리뷰/설계 조언자 데스크톱 앱 |
 | **실행 형태** | 단일 GUI 데스크톱 애플리케이션 (Windows 10/11 우선 지원) |
 | **대상 사용자** | IDE나 작업창 옆에 작은 창을 띄워 독립된 제3자의 코드 리뷰, 설계 트레이드오프 검토, 산출물 평가, Hand-off 문서 초안 작성을 받고 싶은 개발자/기획자 |
 | **타깃 환경** | `windows/amd64`, `windows/arm64` (Windows 10/11 + Edge WebView2 Runtime) |
@@ -31,11 +31,11 @@
 ## 3. 목표 및 성공 기준 (Objectives and Success Criteria)
 
 ### 3.1 핵심 목표
-1. **안전한 Read-Only 조언**: 지정한 로컬 폴더의 코드·텍스트·멀티모달 산출물을 읽기 전용으로 탐색·분석해 독립된 제3자 관점의 조언을 제공한다.
+1. **원본 코드·로컬 데이터 비수정 조언 (Zero-Edit)**: 지정한 로컬 폴더·원격 미러의 기존 코드·데이터는 절대 수정·삭제하지 않고 Read-Only 도메인 도구(`list_dir`, `read_file`, `search_text`)로만 탐색·분석해 독립된 제3자 관점의 조언을 제공한다.
 2. **제어된 Hand-off 문서 생성**: 사용자가 승인·지시한 신규 Hand-off Markdown 문서만 대상 폴더 내부의 격리된 `_codementor_handoff/` 경로에 생성하고, 본 앱이 생성한 문서에 한해 수정할 수 있다.
 3. **무마스터키 실용 보안**: 마스터 비밀번호 입력이나 2차 인증 없이 Windows 사용자 계정에 종속된 DPAPI 암호화로 API 키를 저장하고, WebView 비노출 및 JIT 복호화 후 메모리 소거를 수행한다.
 4. **Zero-Hardcoding 동적 모델 관리**: 모델 ID·토큰 한계·지원 모달리티를 코드에 하드코딩하지 않고, API 키 입력 시 제공자 API에서 실시간 조회·선택·저장한다.
-5. **멀티모달 확장성**: 코드/텍스트/이미지부터 PDF, Office(`.docx`, `.xlsx`), 오디오, 비디오까지 Gemini 중심의 4단계 수집 파이프라인으로 일관되게 처리한다.
+5. **멀티모달·로컬 문서 확장성**: 코드/텍스트·대용량 구조화 데이터(`CSV`/`TSV`/`JSON`/`LOG` 스마트 프리뷰)·이미지·PDF·Office(`.docx`, `.xlsx`, `.pptx`, `.hwpx`)·노트북(`.ipynb`)·오디오·비디오까지 4단계 수집 파이프라인 및 Pure-Go 추출기로 일관되게 처리한다.
 
 ### 3.2 정량적 성공 기준
 - 폴더 선택 후 기존 프로젝트 파일 수정·삭제·이름변경이 시스템 호출 수준에서 0건 발생해야 한다.
@@ -75,6 +75,9 @@
 | 웹 검색 5종 & 공통 기반 | `vault.bin` v2 네임스페이스(`llm:`, `search:`, `git:`) + Redactor/Paths 확장 + 6-슬롯 프롬프트 계층 + 5종 검색엔진(`Exa`/`Tavily`/`Brave`/`Serper`/`Firecrawl`) 직접 HTTP·동적 스키마·SSRF 차단·원클릭/Opt-in 폴백 | `ADR-013` |
 | `SKILL.md` Read-Only 스킬 | `agentskills.io` 표준 `SKILL.md` 앱 전용 저장소(`%LOCALAPPDATA%\CodeMentor\skills\`), Pure-Go `yaml.v3` 파서, `scripts/` 실행 원천 차단, 3단계 점진적 로딩(Layer 6 `8 KiB` 카탈로그 + `read_skill` `32 KiB` + `/스킬` 자동완성), 2종 AI 바이브 초안 생성·명시적 `[저장]` 승인 게이트(`O_EXCL`) | `ADR-014` |
 | GitHub/GitLab 원격 그라운딩 | 시스템 `git.exe` + `gh`/`glab` CLI 3단 인증 분기, 호스트 바인딩 `GIT_ASKPASS` 일회성 Loopback IPC, SSH TOFU `known_hosts`, 악성 레포 보안 플래그 강제 `os.OpenRoot` Shallow Mirror(`--depth 1`, `500 MiB`), 원격 `remote_handoffs/<wsHash>/` 분리 | `ADR-015` |
+| `v0.6.1` 로컬 문서·도구 보강 | 정체성 `"원본 코드·로컬 데이터 비수정"`, `.pptx`/`.hwpx`/`.ipynb` Pure-Go 추출, `CapExtractedDocument`(`64 KiB`/가용 예산 40% 연동·`8 KiB` 하한), 대용량 `CSV`/`TSV`/`JSON`/`LOG` 스마트 프리뷰(`> 16 KiB` 또는 `> 150줄`), `read_file` 장문 1줄 0바이트 수정, `search_text` `regex`/`path_prefix`/`context_lines` | `ADR-016` |
+| `v0.6.2` 읽기·복사 UX 고도화 | 콘텐츠 전용 `--content-scale`(`50%~200%`, 10% 단위) 팝오버 슬라이더·단축키(`Ctrl +/-/0`)·`WindowService.SetContentScale` 영속화, 2-모드 복사(`서식 유지 HTML` + `CJK 전각 폭 표 보존 텍스트` + `MD 원문` + 개별 표 `TSV`) & 드래그 선택 플로팅 바 | `ADR-017` |
+| `v0.7.0` 내보내기 & 로컬 PDF 추출 | UI 전용 `ExportService`(`DOCX` Pure-Go OOXML / `PNG·JPG` 2x 캡처 / Edge·Chrome `--disable-javascript --print-to-pdf` + `#codementor-print-stage` 폴백, LLM 도구 미등록), Pure-Go 한국어 PDF 텍스트 추출(`ObjStm`/`Identity-H`/`ToUnicode`/`ERR_PDF_SCANNED_NO_TEXT`) | `ADR-018` |
 
 ---
 
@@ -100,7 +103,7 @@
 ## 7. 런타임 및 빌드 파이프라인 (Runtime & Build Pipeline)
 
 1. **개발 모드**: `wails3 dev` 실행 → `Taskfile.yml`이 Vite 개발 서버(`frontend/`)를 기동하고 Go 백엔드를 핫 리로드로 연결한다.
-2. **바인딩 생성**: `wails3 generate bindings` 실행 → `internal/app`에 등록된 8개 Wails 서비스(`WorkspaceService`, `ConfigSecretService`, `SearchService`, `SkillService`, `ChatService`, `HandoffService`, `WindowService`, `GitService`)의 TypeScript 클라이언트 바인딩(`74` 메서드, `15` 이벤트)을 `frontend/bindings/`에 자동 생성한다.
+2. **바인딩 생성**: `wails3 generate bindings` 실행 → `internal/app`에 등록된 9개 Wails 서비스(`WorkspaceService`, `ConfigSecretService`, `SearchService`, `SkillService`, `ChatService`, `HandoffService`, `WindowService`, `GitService`, `ExportService`)의 TypeScript 클라이언트 바인딩(`79` 메서드, `15` 이벤트)을 `frontend/bindings/`에 자동 생성한다. (`ExportService`는 UI 클릭/`SaveFileDialog` 전용이며 LLM 도구 스키마에 등록하지 않는다.)
 3. **프로덕션 빌드**: `frontend` 번들(`vite build`)을 `go:embed`로 Go 바이너리에 내장해 단일 실행 파일 `bin/CodeMentor.exe`를 산출한다.
 4. **단일 인스턴스/종료·세션 삭제 수명주기**:
    - 앱 종료(`WindowClose` 또는 `AppShutdown`) 시 진행 중인 LLM 스트리밍·미디어 폴링 `context.Context`를 취소하고 열린 워크스페이스 핸들을 닫는다(앱 종료 자체는 원격 파일을 자동 삭제하지 않는다).
@@ -126,7 +129,7 @@ CodeMentor/
 ├── audit_roadmap.md
 ├── go.mod
 ├── go.sum
-├── main.go                              # Wails v3 엔트리포인트 (420x680 창, 8 서비스 등록, ASKPASS 조기 종료 분기)
+├── main.go                              # Wails v3 엔트리포인트 (420x680 창, 9 서비스 등록, ASKPASS 조기 종료 분기)
 ├── build.ps1                            # 바인딩·프론트엔드·Windows 리소스 통합 빌드 스크립트
 ├── build/
 │   ├── config.yml                       # Wails v3 프로젝트 설정
@@ -143,7 +146,18 @@ CodeMentor/
 │   │   ├── chat_service.go
 │   │   ├── handoff_service.go
 │   │   ├── window_service.go
+│   │   ├── export_service.go            # Phase 3 (v0.7.0): UI 전용 DOCX/PNG·JPG/PDF 내보내기 + SaveFileDialog (LLM 도구 미노출)
 │   │   └── events.go
+│   ├── export/                          # Phase 3 (v0.7.0): Pure-Go DOCX 생성, PNG/JPG 매직 검증, 격리 Edge/Chrome PDF 출력
+│   │   ├── types.go
+│   │   ├── docx_writer.go
+│   │   ├── image_export.go
+│   │   ├── browser_locator.go
+│   │   ├── reparse_windows.go
+│   │   ├── reparse_other.go
+│   │   ├── pdf_export.go
+│   │   ├── exec_windows.go
+│   │   └── exec_other.go
 │   ├── search/                          # Phase 1 (v0.4.0): 5종 무료 티어 웹 검색엔진 어댑터, SSRF 방어, 라우터
 │   │   ├── types.go
 │   │   ├── ssrf.go
@@ -176,6 +190,7 @@ CodeMentor/
 │   │   ├── reparse_other.go
 │   │   ├── grounding.go                 # GroundingContext, .git/HEAD 읽기전용 힌트, AGENTS.md/CLAUDE.md 탐색
 │   │   ├── scanner.go
+│   │   ├── structured_preview.go        # Phase 1 (v0.6.1): 대용량 CSV/TSV/JSON/LOG 스마트 프리뷰
 │   │   └── reader.go
 │   ├── handoff/                         # _codementor_handoff/ 전용 생성(O_EXCL) 및 소유권 관리
 │   │   ├── registry.go
@@ -198,11 +213,12 @@ CodeMentor/
 │   │   │   ├── gemini.go
 │   │   │   ├── anthropic.go
 │   │   │   └── openai_compat.go
-│   │   └── multimodal/                  # 4-Tier 첨부 처리, Gemini Files API, Pure-Go OOXML 추출
+│   │   └── multimodal/                  # 4-Tier 첨부 처리, Gemini Files API, Pure-Go OOXML·PDF 추출
 │   │       ├── router.go
 │   │       ├── token_estimator.go
 │   │       ├── gemini_files.go
-│   │       └── office_extract.go
+│   │       ├── office_extract.go
+│   │       └── pdf_extract.go           # Phase 3 (v0.7.0): Pure-Go 한국어 CIDFont/Identity-H/ToUnicode PDF 텍스트 레이어 추출
 │   ├── advisor/                         # 통합 제3자 조언자, 적응형 추론, Read-Only + 샌드박스 Hand-off Tool 루프
 │   │   ├── modes.go
 │   │   └── loop.go
@@ -221,8 +237,10 @@ CodeMentor/
         ├── App.svelte
         ├── styles/
         │   └── tokens.css               # 기업형 스위스 디자인 토큰
-        ├── lib/                         # Wails 브리지, markdown-it+DOMPurify+KaTeX+Mermaid+Chart.js 렌더, 토큰 포맷터
+        ├── lib/                         # Wails 브리지, markdown-it+DOMPurify+KaTeX+Mermaid+Chart.js 렌더, 클립보드, 내보내기, 토큰 포맷터
         │   ├── bridge.ts
+        │   ├── clipboard.ts             # 3모드(서식 HTML/일반 텍스트/원본 MD) & 테이블 TSV·정렬 복사
+        │   ├── exportCapture.ts         # Phase 3 (v0.7.0): DOM→ExportBlock 직렬화, 2x PNG/JPG 캡처, A4 HTML·인쇄 폴백
         │   ├── markdown.ts
         │   ├── richRender.ts
         │   └── tokens.ts
@@ -233,6 +251,7 @@ CodeMentor/
             ├── MessageFeed.svelte
             ├── MessageItem.svelte
             ├── Composer.svelte
+            ├── SelectionToolbar.svelte  # 드래그 선택 플로팅 툴바(서식/텍스트 복사)
             ├── VisualZoomModal.svelte
             ├── SkillAuthorModal.svelte
             ├── RemoteRepoModal.svelte
@@ -297,8 +316,9 @@ streaming ◀──▶ tool_reading (턴당 최대 8회 도구 호출)
   - **Self-Isolation 예외 규칙**: `_codementor_handoff/` 디렉터리 내부는 사용자가 생성한 Hand-off 산출물 조회를 위해 읽기는 허용하나, 쓰기는 오직 `internal/handoff`만 수행한다.
 - **인덱싱 및 읽기 제한**:
   - 최대 인덱싱 엔트리 수: `10,000`개 (초과 시 `truncated: true` 플래그 및 경고 배지 표시)
-  - `read_file(path, startLine, endLine)`: 텍스트 UTF-8 검증(초기 `8 KiB` 샘플 끝의 잘린 멀티바이트 UTF-8 문자 경계는 실제 잘못된 UTF-8/NUL 바이트와 구분해 허용), 1회 최대 `300`라인 또는 `64 KiB` 반환.
-  - `search_text(query, globFilter)`: 정규식 또는 리터럴 검색, 파일당 `1 MiB` 상한, 최대 매치 `50`건, 타임아웃 `3,000 ms`.
+  - `read_file(path, startLine, endLine)`: 텍스트 UTF-8 검증(초기 `8 KiB` 샘플 끝의 잘린 멀티바이트 UTF-8 문자 경계는 실제 잘못된 UTF-8/NUL 바이트와 구분해 허용), 1회 최대 `300`라인 또는 `64 KiB` 반환. 단일 라인 자체가 `64 KiB`를 초과하는 경우 `0`바이트를 반환하지 않고 UTF-8 룬 경계 이내 앞부분 + `[single line truncated at 64 KiB]` 주석을 반환(`v0.6.1`).
+  - `search_text(query, globFilter, regex?, pathPrefix?, contextLines?)`: 대소문자 무시 리터럴 또는 Go RE2 정규식(`regex: true`, `(?i)` 적용, 패턴 최대 `200`자) 검색, 선택적 `path_prefix` 범위 한정(경로 탈출 검증), 전후 문맥 줄(`context_lines: 0..2`), 파일당 `1 MiB` 상한, 최대 매치 `50`건, 타임아웃 `3,000 ms` (`v0.6.1`).
+  - `BuildStructuredPreview(relPath)`: `.csv`/`.tsv`/`.json`/`.log` 파일이 `StructuredPreviewThresholdBytes`(`16 KiB`) 또는 `StructuredPreviewThresholdLines`(`150`줄)를 초과할 때 최대 `2 MiB`(`MaxPreviewScanBytes`) 스캔으로 구조화 요약·샘플·에러를 `24 KiB` UTF-8 경계 내에서 생성하며 `EstimateSingleAttachment`와 `PrepareAttachments`가 동일 경로 공유 (`v0.6.1`).
   - AI 턴당 Tool 상한: 최대 `8`회 호출, 누적 Tool 응답 바이트 상한 `48,000 bytes`.
 
 - **GroundingContext & 워크스페이스 규칙(`AGENTS.md` / `CLAUDE.md`) 자동 인식 (`v0.3.0`)**:
@@ -327,16 +347,16 @@ Gemini 모델이 다양한 파일을 인식하는 API 메커니즘을 기준으�
 #### Gemini의 파일 인식 메커니즘 (설계 반영 근거)
 1. **Inline Data (`inline_data: { mime_type, data(base64) }`)**: 요청 본문에 base64 인코딩으로 직접 포함한다. Base64 오버헤드(~33%)를 고려해 본 앱에서는 원시 파일 **`15 MiB` 이하**의 이미지·PDF(및 선택적 소형 OOXML)에만 적용한다.
 2. **Gemini Files API (`file_data: { file_uri, mime_type }`)**: 대용량 PDF·오디오·비디오에 대해 2단계 Resumable Upload(`POST /upload/v1beta/files`, `X-Goog-Upload-Protocol: resumable`, `start` → `upload, finalize`)로 업로드한다. 서버가 `file.name`을 발급한 시점(`PROCESSING` 포함)부터 파일 단위로 `PROCESSING`/`ACTIVE` 상태 이벤트를 송출하기 **직전** 및 상태 전이(`PROCESSING -> ACTIVE/FAILED`)마다 즉시 세션 파일(`sessions/<wsHash>/<sessionId>.json`)에 `RemoteFileRef`를 영속화한다. 영속화 실패(`ErrRemoteRefPersist`)는 무시하지 않고 즉시 준비 단계를 중단하여 호출자에게 `ERR_SESSION_SAVE_FAILED` (`Retryable: false`)로 전파한다. `ACTIVE` 대기 중 취소·폴링 실패·타임아웃이 발생하더라도 이미 발급된 참조가 세션에 남아 `원격정리`·삭제 정리가 누락되지 않는다. 단, 모델 대화 입력(`file_data.file_uri`)에는 오직 `state == "ACTIVE"`에 도달한 파일만 전달하며, 업로드된 파일은 Google 서버에서 **48시간 후 자동 만료**된다.
-3. **Office 문서(`.docx`, `.xlsx`) 처리 전략**: 최신 Gemini 모델은 OOXML 공식 MIME을 직접 인식하나 구형 모델/타 제공자(`openai_compat`, `anthropic`)나 특정 모델 체크포인트에서는 `400 Unsupported MIME type` 오류가 발생할 수 있다. 따라서 **Pure-Go ZIP/XML 텍스트 추출(`office_extracted_text`)을 모든 제공자 공통 1차 경로**로 채택하고, Gemini에서 사용자가 `"Gemini Native Office (실험적)"` 토글을 켠 경우에만 OOXML MIME을 직접 전송하며 `400 Unsupported MIME` 수신 시 즉시 Pure-Go 추출기로 자동 폴백한다.
+3. **Office·노트북 문서(`.docx`, `.xlsx`, `.pptx`, `.hwpx`, `.ipynb`) 처리 전략**: 최신 Gemini 모델은 `.docx`/`.xlsx` MIME을 직접 인식할 수 있으나 구형 모델/타 제공자(`openai_compat`, `anthropic`)나 `.pptx`/`.hwpx`/`.ipynb`는 직접 지원이 불균일하다. 따라서 **Pure-Go 추출(`office_extracted_text`)을 모든 제공자 공통 1차 경로**로 채택하고, Gemini Native OOXML 토글(`.docx`/`.xlsx`)은 `400 Unsupported MIME` 수신 시 즉시 Pure-Go 추출기로 폴백한다. 모든 추출 문서 결과는 `CapExtractedDocument(outline, body, maxBytes)`를 거쳐 상단에 구조 목차(시트/슬라이드/섹션/셀 수)를 두고 `min(64 KiB, usableInputBudget * 40%)`(하한 `8 KiB`) UTF-8 룬 경계로 제한한다.
 
 #### 4-Tier 지원 매트릭스
 
 | Tier | 지원 형식 & MIME | 전송 전략 (`IngestTransport`) | 제한 & 가드레일 | 지원 제공자 | 도입 단계 |
 | --- | --- | --- | --- | --- | --- |
-| **Tier 1** | 코드/텍스트 (`.go`, `.ts`, `.py`, `.md`, `.txt`, `.json`, `.yaml`, `.csv`, `.sql`, `.log` 등) | `text_inline` | 파일당 읽기 `64 KiB` / `300 lines` | 전체 (`gemini`, `openai_compat`, `anthropic`) | Phase 1–2 |
+| **Tier 1** | 코드/텍스트 (`.go`, `.ts`, `.py`, `.md`, `.txt`, `.json`, `.yaml`, `.csv`, `.tsv`, `.sql`, `.log` 등) | `text_inline` | 파일당 읽기 `64 KiB` / `300 lines` (단일 장문 줄 UTF-8 prefix 보존); `.csv`/`.tsv`/`.json`/`.log`가 `16 KiB` 또는 `150`줄 초과 시 자동 스마트 프리뷰 (`<= 24 KiB`) | 전체 (`gemini`, `openai_compat`, `anthropic`) | Phase 1–2 / `v0.6.1` |
 | **Tier 2** | 이미지 (`image/png`, `image/jpeg`, `image/webp`, `image/gif`, `image/heic`, `image/heif`) | `binary_inline` | 원시 파일 `<= 15 MiB`, 턴당 최대 `5`장 | 전체 (모델 `supportsVision` 또는 사용자 허용 시) | Phase 2 |
 | **Tier 3A** | PDF (`application/pdf`) | `<= 15 MiB`: `binary_inline`<br>`> 15 MiB` (Gemini): `gemini_files_api` | Inline `<= 15 MiB`; Files API 앱 기본 `<= 200 MiB` (설정 상한 `2 GiB`) | `gemini` (Inline/Files), `anthropic` (`document`), `openai_compat` (`<= 15 MiB` `file` 파트, 미지원 오류 시 안내) | Phase 3 |
-| **Tier 3B** | Office (`application/vnd.openxmlformats-officedocument.wordprocessingml.document`, `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`) | 기본: `office_extracted_text` (`.docx` → 단락·제목·표 Markdown, `.xlsx` → 시트별 CSV + 셀 좌표)<br>옵션: Gemini Native OOXML (`400` 시 자동 폴백) | 아카이브 `<= 25 MiB`, Zip-Bomb 방어(압축 해제 총량 `<= 50 MiB`, 엔트리 `<= 500`개), `.xlsx` 시트 최대 `20`개 / 시트당 최대 `2,000`행 / 행당 최대 `256`열(`XFD`/`16,384` 초과 열 참조 시 `ERR_ARCHIVE_LIMIT`) | 기본 경로: 전체<br>Native 경로: `gemini` | Phase 3 |
+| **Tier 3B** | Office & Notebook (`.docx`, `.xlsx`, `.pptx` `office_pptx`, `.hwpx` `office_hwpx`, `.ipynb` `notebook_ipynb`) | 기본: `office_extracted_text` (`.docx` Markdown, `.xlsx` 시트 CSV, `.pptx` 발표 순서(`p:sldIdLst` + `presentation.xml.rels` 기준 표시 순번, 미존재 시 `slideN.xml` 숫자순 폴백) 슬라이드·표·발표자 노트 `<=100`, `.hwpx` 섹션·중첩표 평탄화 `<=50`, `.ipynb` 코드·마크다운·짧은 텍스트 출력 `<=300`셀·base64 이미지/HTML 제거 + `CapExtractedDocument`)<br>옵션(DOCX/XLSX): Gemini Native OOXML (`400` 시 자동 폴백) | ZIP(`DOCX`/`XLSX`/`PPTX`/`HWPX`): 아카이브 `<= 25 MiB`, 압축 해제 총량 `<= 50 MiB`, 엔트리 `<= 500`개; `.ipynb`: `<= 10 MiB` JSON + `cells` 검증, 셀 출력 `<= 1 KiB`; 공통 텍스트 상한 `64 KiB` (가용 예산 `40%` 동적 축소, 하한 `8 KiB`) | 기본 경로: 전체<br>Native 경로(DOCX/XLSX): `gemini` | Phase 3 / `v0.6.1` |
 | **Tier 4** | 오디오 (`audio/wav`, `audio/mpeg`, `audio/aiff`, `audio/aac`, `audio/ogg`, `audio/flac`)<br>비디오 (`video/mp4`, `video/mpeg`, `video/mov`, `video/avi`, `video/flv`, `video/mpg`, `video/webm`, `video/wmv`, `video/3gpp`) | `gemini_files_api` (Resumable Upload + `ACTIVE` 폴링 + `file_uri` 참조) | 앱 기본 `<= 200 MiB` (설정 최대 `2 GiB`), **명시적 사용자 첨부 시에만 업로드**, 48h TTL 관리 (`47h` 로컬 만료 가드) | `gemini` 전용 (타 제공자 선택 시 첨부 전 `ERR_PROVIDER_UNSUPPORTED_MEDIA` 차단 및 안내) | Phase 4 |
 
 - **매직 바이트 검증 및 live 파일 검사 (`IMP-F005`)**: 첨부 전 파일 확장자 신뢰를 금지하고, 앞 `512 bytes` 매직 바이트(`http.DetectContentType` + OOXML/RIFF/MP4 시그니처 보강)를 검사해 확장자 위조나 알 수 없는 바이너리를 차단한다. 또한 전송 전 미리보기(`EstimateSingleAttachment`, `PreviewFileMetaForModel`, `EstimateTurnBudget`)와 실제 전송(`PrepareAttachments`) 모두 인덱스 캐시 크기가 아닌 **현재 디스크 파일을 `os.Root`·리파스 검사로 안전하게 열어 얻은 live 크기(`Stat().Size()`)와 매직 바이트 정체성(`InspectAttachment`)**을 사용한다.
@@ -457,6 +477,9 @@ export type AttachmentKind =
   | "pdf"
   | "office_docx"
   | "office_xlsx"
+  | "office_pptx"
+  | "office_hwpx"
+  | "notebook_ipynb"
   | "audio"
   | "video";
 export type IngestTransport =
@@ -770,7 +793,7 @@ type RecentRemoteEntry struct {
 // AppConfig: ..., ActivePromptProfileID, AutoLoadWorkspaceRules, Search, Skills, Git, LastWorkspace, RecentRemoteRepos
 ```
 
-### 11.3 Wails v3 Service Method Contracts (`8` 서비스, `74` 메서드)
+### 11.3 Wails v3 Service Method Contracts (`9` 서비스, `79` 메서드)
 
 | 서비스명 | 메서드 시그니처 | 설명 |
 | --- | --- | --- |
@@ -815,7 +838,8 @@ type RecentRemoteEntry struct {
 | | `DraftHandoffFromSession(sessionID string, messageID string) (HandoffDraft, error)` | 대화 응답을 Hand-off 표준 템플릿(Frontmatter 포함)으로 포맷팅 |
 | | `OpenHandoffFolder() error` | 현재 워크스페이스의 Hand-off 저장 폴더(`_codementor_handoff/` 또는 원격 `remote_handoffs/<wsHash>/`)를 안전 검증 후 탐색기로 열기 |
 | `WindowService` | `SetAlwaysOnTop(enabled bool) error` | Wails `WebviewWindow.SetAlwaysOnTop` 제어 및 설정 반영 |
-| | `GetWindowState() (WindowState, error)` | 현재 Always-on-Top 상태 및 창 규격 반환 |
+| | `GetWindowState() (WindowState, error)` | 현재 Always-on-Top, 창 규격 및 `ContentScalePct`(`50~200`) 반환 |
+| | `SetContentScale(pct int) (int, error)` | 콘텐츠 전용 텍스트 크기 배율(`50..200`, 10% 단위 보정) 검증·`config.json` 영속화 후 정규화 값 반환 (`v0.6.2`) |
 | `SearchService` | `GetSearchCapabilities() ([]search.SearchCapabilities, error)` | 5종 검색엔진의 지원 기능·무료 티어 안내·가이드 메타데이터 반환 |
 | | `GetSearchStatuses() ([]secret.SlotStatus, error)` | 5종 검색엔진별 `search:<engine>` 키 등록 여부·마스킹 힌트·수정일 반환 |
 | | `SetSearchAPIKey(engine search.EngineID, rawKey string) (secret.SlotStatus, error)` | DPAPI 금고(`search:<engine>`) 암호화 저장 및 입력 버퍼 즉시 소거 |
@@ -848,6 +872,10 @@ type RecentRemoteEntry struct {
 | | `DeleteCachedRepo(repoKey string) error` | 개별 캐시 삭제 (현재 열린 레포면 연결 해제 후 삭제, `.unrecovered` 마커 정리) |
 | | `ListLegacyRemoteHistories() ([]LegacyRemoteHistoryCandidate, error)` | 포트 구분 이전 형식의 모호·미연결 원격 대화/인계 문서 복구 후보 조회 |
 | | `AdoptLegacyRemoteHistory(legacyHash string) (workspace.WorkspaceSummary, error)` | 사용자가 확인한 구버전 원격 대화·인계 문서를 현재 열린 원격 저장소로 승계 (일부 실패 시 남은 수량 경고 갱신 및 `ERR_LEGACY_MIGRATION_PARTIAL` 반환) |
+| `ExportService` | `GetExportCapabilities() (export.Capabilities, error)` | 검증된 로컬 Edge/Chrome 실행 파일 유무(`pdfDirectAvailable`) 및 지원 내보내기 포맷 조회 *(UI 전용, LLM 도구 미등록)* |
+| | `ExportDOCX(req export.DocxExportRequest) (export.ExportResult, error)` | 구조화 문서 블록(`ExportBlock`, 문단·인용·목록의 `TextRun` 인라인 서식 `Runs`/`ItemRuns`, 다단계 중첩 목록 `ListItems`[`Depth`/`Ordered`/`Index`/`Runs`] 포함) + 검증된 PNG 이미지를 Pure-Go OOXML(`.docx`)로 생성 후 OS `SaveFileDialog` 경로에 원자 저장(단독 시각/코드 블록 루트 및 선택 영역 라이브 차트/인라인 조상 서식 실체화 전달 포함) *(UI 전용)* |
+| | `ExportImage(req export.ImageExportRequest) (export.ExportResult, error)` | 프론트엔드 2x 캡처 PNG/JPG(base64 ≤ 25 MiB, 매직 바이트 검증)를 OS `SaveFileDialog` 경로에 원자 저장 *(UI 전용)* |
+| | `ExportPDF(req export.PDFExportRequest) (export.ExportResult, error)` | DOMPurify+Go 재정화 HTML + 강제 CSP 메타(`default-src 'none'`)를 격리 Edge/Chrome `--headless=new --disable-javascript --print-to-pdf`로 변환 후 `SaveFileDialog` 저장 (브라우저 부재 시 `FallbackPrintRequired: true` 반환) *(UI 전용)* |
 
 ### 11.4 Wails v3 Event Contracts
 
@@ -885,7 +913,7 @@ type RecentRemoteEntry struct {
      - `gemini`: `"https://generativelanguage.googleapis.com"`
      - `anthropic`: `"https://api.anthropic.com"`
      - `openai_compat`: `"https://api.openai.com"`
-   - `window`: `{ width: 420, height: 680, alwaysOnTop: false }`
+   - `window`: `{ width: 420, height: 680, alwaysOnTop: false, contentScalePct: 100 }`
    - `media`: `{ maxUploadMiB: 200, inlineThresholdMiB: 15, enableGeminiNativeOffice: false, autoDeleteRemoteOnSessionClose: false }`
    - `lastWorkspace`: `""` (`omitempty` 미사용으로 명시적 해제 상태 보존; `"lastWorkspace"` 키가 없던 레거시 설정만 최초 1회 `recentWorkspaces[0]`로 마이그레이션)
    - `recentWorkspaces`: 최대 `5`개 보관 (`WorkspaceService` 시작/열기 시 디스크 비실존 경로 자동 정리)
@@ -1211,6 +1239,10 @@ source_files:
 | **v0.4.0 (확장 Phase 1)** | 공통 기반 + 무료 티어 웹 검색 5종 | Vault v2 네임스페이스, Redactor·Paths 확장, 6-슬롯 계층, Settings 5탭, 5종 검색 어댑터(`Exa`/`Tavily`/`Brave`/`Serper`/`Firecrawl`)·SSRF 차단·동적 스키마 |
 | **v0.5.0 (확장 Phase 2)** | `agentskills.io` Read-Only 스킬 시스템 | `%LOCALAPPDATA%\CodeMentor\skills\` `os.OpenRoot` 저장, `yaml.v3` 엄격 파서, 3단계 점진적 로딩(Layer 6 `8 KiB` + `/스킬`), AI 바이브 초안 및 명시 승인 저장(`O_EXCL`) |
 | **v0.6.0 (확장 Phase 3)** | GitHub/GitLab 패시브 원격 그라운딩 & 보안 경화 | `git`/`gh`/`glab` 3단 인증, 호스트 바인딩 `GIT_ASKPASS` IPC, SSH TOFU, `--depth 1` `os.OpenRoot` 미러, `remote_handoffs/` 분리, Audit #6 보안·동시성·직렬화 경화 |
+| **v0.6.1 (`v0.7.0` Phase 1)** | 원본 비수정 정비, 로컬 문서 추출·도구 보강 | 정체성 문구(`원본 코드·로컬 데이터 비수정`), `.pptx`/`.hwpx`/`.ipynb` Pure-Go 추출, `CapExtractedDocument`(`64 KiB`/예산 연동), 대용량 `CSV`/`TSV`/`JSON`/`LOG` 스마트 프리뷰, `read_file` 장문 1줄 수정, `search_text` `regex`/`path_prefix`/`context_lines` |
+| **v0.6.2 (`v0.7.0` Phase 2)** | 텍스트 배율 팝오버, 2-모드 복사 & 드래그 선택 바 | 콘텐츠 전용 `--content-scale` (`50%~200%`, 10% 단위, `WindowService.SetContentScale` + `Ctrl +/-/0`), `clipboard.ts`(`서식 유지 HTML` + `CJK 폭 표 보존 텍스트` + `MD 원문` + 표 `TSV`), `SelectionToolbar` (`z=30`), `HandoffDrawer` `[복사 ▾]` |
+| **v0.7.0 (Phase 3 · 릴리스)** | 파일 내보내기(`DOCX`/`PNG·JPG`/`PDF`) & 한국어 PDF 텍스트 추출 | UI 전용 `ExportService` 4메서드 + `SaveFileDialog`, Pure-Go OOXML `.docx` 생성(`Malgun Gothic`/`Consolas`/PNG 임베드), 2x `PNG`/`JPG` 캡처(`<= 25 MiB`), 격리 Edge/Chrome `--print-to-pdf` + `#codementor-print-stage` 인쇄 폴백, Pure-Go 한국어 PDF 텍스트 추출(`ObjStm`/`Identity-H`/`ToUnicode`/`ERR_PDF_SCANNED_NO_TEXT`) |
+| **v0.8.0+ (차후 설계)** | Agent Browser (CDP 라이브 웹·로컬 프리뷰 그라운딩) | 시스템 Edge/Chrome CDP 경량 연동, 뷰포트 스크린샷+AX Tree+콘솔/네트워크 멀티모달 투입, 외부 웹 SSRF 격리 vs 사용자 명시 로컬 프리뷰 이원화, 비파괴 가드레일 — 상세 설계: `docs/handoff/v0.7_roadmap_handoff.md` §7 |
 
 ---
 

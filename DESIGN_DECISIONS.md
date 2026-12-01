@@ -1,7 +1,7 @@
 # CodeMentor Architecture & Security Decision Records (`DESIGN_DECISIONS.md`)
 
-**문서 버전:** `0.6.0`  
-**기준일:** 2026-11-29
+**문서 버전:** `0.7.0`  
+**기준일:** 2026-11-30
 
 ---
 
@@ -184,3 +184,46 @@
   - *SSH `StrictHostKeyChecking=no` 또는 `go-git` `InsecureIgnoreHostKey`*: MITM 공격에 무방비하므로 명시적 TOFU 확인 모달로 대체한다.
   - *원격 클론 캐시 내부 `_codementor_handoff/` 기록*: `git fetch` + `reset --hard` 동기화나 캐시 삭제 시 사용자 Hand-off 문서가 유실·오염될 위험이 있다.
 - **Consequences (영향)**: `git` CLI나 `gh`/`glab` 인증 유무에 상관없이 3단 인증 분기로 즉시 원격 GitHub/GitLab/사내 저장소를 Read-Only 그라운딩할 수 있고, 원격 저장소 파일·Hand-off 문서·자격증명이 로컬과 완전히 안전하게 분리된다.
+
+---
+
+## ADR-016: 원본 비수정 정체성 정비, Pure-Go 문서 확장(`PPTX`/`HWPX`/`IPYNB`), 대용량 구조화 프리뷰 및 Grep 보강 (`v0.6.1`)
+- **Context (배경)**: `v0.7.0` 1단계(`v0.6.1`)에서 (1) 향후 `v0.7.0` 내보내기(`SaveFileDialog`) 및 `v0.8.0+` 확장과 일관성을 맞추기 위해 앱 전체 정체성을 단순 `"Read-Only 앱"`에서 **"원본 코드·로컬 데이터 비수정 (Zero-Edit)"**으로 명확히 구분하고 `"Read-Only"`를 파일 탐색 도구 경계로 한정할 필요가 있으며, (2) Gemini Files API에 의존할 수 없는 저사양 로컬 모델(`openai_compat`) 및 텍스트 모델에서도 `.pptx`, `.hwpx`, `.ipynb`와 대용량 `.csv`/`.tsv`/`.json`/`.log`를 컨텍스트 폭발 없이 읽을 수 있어야 하고, (3) 1줄 64 KiB 초과 minified 파일에서 `read_file`이 `bufio.Scanner` 한계로 0바이트를 반환하는 문제와 `search_text`의 정규식/하위 경로/문맥 줄 부족을 해소해야 한다.
+- **Decision (결정)**:
+  1. **외부 Go 의존성 0개 Pure-Go 추출기 확장 (`office_extract.go`)**: 기존 `openBoundedZip` (`25 MiB` 아카이브, `50 MiB` 압축 해제, `500` 엔트리 상한)을 재사용해 `.pptx`(`office_pptx`, 발표 순서 `p:sldIdLst` + `presentation.xml.rels` 기준 표시 순번 및 미존재 시 `slideN.xml` 숫자순 폴백 `<= 100`장·표·슬라이드 관계 기반 발표자 노트), `.hwpx`(`office_hwpx`, `mimetype`/`Contents/section0.xml` 검증·섹션 숫자 오름차순 `<= 50`·중첩 표 평탄화), `.ipynb`(`notebook_ipynb`, `<= 10 MiB` JSON + `cells` `<= 300` 검증, `image/*`·`text/html`·base64 출력 완전 제거 및 셀당 텍스트 출력 `<= 1 KiB`)를 구현하고 기존 `TransportOfficeExtractedText` 경로를 재사용한다.
+  2. **공통 추출 캡 & 저사양 예산 연동 (`CapExtractedDocument`)**: `.docx`/`.xlsx`/`.pptx`/`.hwpx`/`.ipynb` 추출 결과를 모두 `CapExtractedDocument(outline, body, maxBytes)`로 통과시켜 상단에 구조 목차를 제공하고 `EffectiveExtractedTextCap(spec)` = `clamp(floor(usableBudget * 3.5 * 0.40), 8 KiB, 64 KiB)` UTF-8 룬 경계로 절단한다.
+  3. **대용량 `CSV`/`TSV`/`JSON`/`LOG` 스마트 프리뷰 (`structured_preview.go`)**: `16 KiB` 또는 `150`줄 초과 시 최대 `2 MiB` 스캔으로 스키마·추론 타입·요약·샘플·에러 라인을 `<= 24 KiB`로 추출하고, `EstimateSingleAttachment`와 `PrepareAttachments`가 동일 `buildTextInlinePart` 경로를 공유한다.
+  4. **`read_file` 장문 1줄 복구 & `search_text` 하위 호환 확장 (`reader.go`, `advisor`)**: `read_file`을 스트리밍 라인 리더로 전환해 첫 줄 `64 KiB` 초과 시에도 UTF-8 안전 Prefix와 `[single line truncated at 64 KiB]`를 반환하며, `search_text`에 선택 파라미터 `regex`(Go RE2 `(?i)`, `<= 200`자)·`path_prefix`(경로 탈출 차단)·`context_lines`(`0..2`)를 추가한다.
+- **Alternatives and Reasons for Rejection (대안 및 기각 사유)**:
+  - *외부 CGo/Python/Pandoc 기반 문서 파서 도입*: 단일 Windows EXE 무설치 배포성과 Zip-Bomb 제어력을 훼손한다.
+  - *소형 CSV/JSON/LOG 파일까지 무조건 요약으로 대체*: 16 KiB 이하 소형 설정·픽스처 파일의 정확한 원문 가독성을 해친다.
+- **Consequences (영향)**: 외부 Go 의존성 증가 `0`개로 한국어 실무 포맷(`.hwpx`, `.pptx`, `.ipynb`, 대용량 로그/데이터)을 로컬·클라우드 모델 모두에서 안전하게 분석할 수 있으며 UI 예상 토큰과 실제 전송 토큰이 100% 일치한다.
+
+---
+
+## ADR-017: 콘텐츠 전용 텍스트 배율(`50%~200%`), 2-모드 클립보드·TSV 및 드래그 선택 바 (`v0.6.2`)
+- **Context (배경)**: `420 × 680 px`(최소 `360 × 540 px`) 세로 창에서 가독성 확대(`> 100%`)를 지원할 때 상단 툴바와 드로어 크롬까지 함께 커지면 가로 오버플로가 발생하며, Office/메신저용 서식 붙여넣기·터미널/메모장용 표 정렬 텍스트 붙여넣기·엑셀용 TSV·부분 드래그 선택 복사를 일관되게 제공해야 한다.
+- **Decision (결정)**:
+  1. **콘텐츠 전용 CSS 스케일링 + 영속 설정**: `WindowPreferences.ContentScalePct` (`50..200`, 10단위 반올림, 기본 `100`)와 `WindowService.SetContentScale`을 추가해 `config.json`에 즉시 저장하고, `.shell`의 `--content-scale` 변수를 `.md-body`(제목·문단·목록·표·인용구·인라인 코드·코드 블록·KaTeX)·사용자 메시지·`THINKING`·`HandoffDrawer` 미리보기/편집기·`Composer` 입력창에만 적용한다. `HeaderBar`, `WorkspaceStrip`, `ChatControlTelemetryBar`, 드로어 헤더/버튼 크롬은 고정한다.
+  2. **공용 2-모드 + 원문 클립보드 (`clipboard.ts`)**: `copyRichHTML`(DOMPurify 정화 유지, Word/Outlook/Notion용 인라인 `style` 주입, Mermaid `<svg>` 및 Chart `<canvas>` 2x PNG data URI 인라인 + 실패 시 코드 폴백, `ClipboardItem`), `copyPlainTextPreservingTables`(Markdown 기호 제거 + `eastAsianWidth` 동아시아 문자폭 `|`/`─` 정렬 표), `extractTableTSV`, `copyMarkdownRaw`를 단일 모듈로 통합한다.
+  3. **드래그 선택 플로팅 바 (`SelectionToolbar.svelte`)**: `.md-body` 및 `HandoffDrawer` 미리보기에서 비어 있지 않은 선택(`Range`) 시 `z-index: 30` 플로팅 바로 `서식 복사` / `텍스트 복사`를 제공한다.
+- **Alternatives and Reasons for Rejection (대안 및 기각 사유)**:
+  - *WebView `ZoomFactor` 또는 루트 `html` 폰트 크기 일괄 변경*: 좁은 `360px`/`420px` 상단 헤더·컨트롤 바까지 커져 가로 스크롤바와 줄바꿈 붕괴를 일으킨다.
+  - *클립보드에 원문 Markdown 단일 포맷만 제공*: 일반 업무 문서·엑셀·메일 붙여넣기 시 마크다운 기호나 표 깨짐 문제가 남는다.
+- **Consequences (영향)**: `50%~200%` 전 배율에서 창 레이아웃 무결성(가로 오버플로 0건)과 실무형 다중 포맷 복사 UX를 동시에 확보한다.
+
+---
+
+## ADR-018: UI 전용 결과물 파일 내보내기(`ExportService`) 및 Pure-Go 한국어 PDF 텍스트 추출 통합 (`v0.7.0`)
+- **Context (배경)**: `v0.7.0` 최종 단계에서 사용자가 조언자 응답, 코드/다이어그램 블록, Hand-off 미리보기, 또는 드래그 선택 영역을 Word(`.docx`)·고해상도 이미지(`.png`/`.jpg`)·인쇄용 벡터 `.pdf`로 직접 저장할 수 있어야 하며, 동시에 `v0.7.0` §5.2 스파이크 게이트 결과에 따라 로컬/비-PDF 지원 모델에서도 한국어 PDF 첨부를 안전하게 읽을 수 있어야 한다.
+- **Decision (결정)**:
+  1. **UI 전용 `ExportService` (AI 도구 비노출)**: `ExportService`(`GetExportCapabilities`, `ExportDOCX`, `ExportImage`, `ExportPDF`)는 오직 프론트엔드 클릭 + OS `SaveFileDialog`를 통해서만 경로를 확정하며, `AdvisorToolDefs` / `AdvisorToolDefsWithOptions`에 절대 등록하지 않아 LLM이 임의 경로에 파일을 기록하지 못하게 차단한다.
+  2. **Pure-Go `.docx` / 매직 검증 이미지 / 격리 헤드리스 PDF + 인쇄 폴백**:
+     - `.docx`(`docx_writer.go`): 외부 의존성 없이 `archive/zip`+`encoding/xml`로 `Malgun Gothic`/`Consolas`/표(`#D8DDE3`, 헤더 `#F1F3F5`)/코드음영(`#F6F7F8`)/XML 1.0 제어문자 정화 및 검증된 PNG 임베드(`image/png.DecodeConfig`, ≤5 MiB/장, ≤20장)를 생성하며, `ExportBlock.Runs`/`ItemRuns`(`TextRun`: `bold`/`italic`/`code`/`strike`) 및 재귀 중첩 목록 `ExportBlock.ListItems`(`ListItem`: `Depth`·`Ordered`·`Index`·`Runs`, `w:left = 360 * (depth + 1)` 들여쓰기 및 깊이별 불릿 `•`/`◦`/`▪`)을 통해 한 문단·목록·인용구 안의 인라인 서식과 다단계 계층을 보존한다(`Text`/`Items` 평문 입력과 하위 호환).
+     - `.png`/`.jpg`(`image_export.go`, `clipboard.ts`, `exportCapture.ts`, `SelectionToolbar.svelte`): 단독 블록(`.md-visual-block`, `.md-code-block`) 루트 전달 시 외곽 래퍼와 캔버스/SVG 실체를 유지하고, 드래그 선택(`Range`) 전달 시 `materializeRangeFragment`가 `cloneContents()` 전 교차하는 라이브 `<canvas>`/`<svg>`/`.md-visual-block`을 임시 식별(`data-cm-live-*`, `finally` 즉시 정리)해 실제 픽셀을 `2x PNG` `<img>`로 실체화(미선택 차트 제외)하며 선택을 감싸는 인라인 조상(`strong`/`em`/`code`/`del`, `[data-selectable-content="true"]` 경계 이내)까지 복원한 뒤 2x 캡처(`16,384 px` 높이 가드, 이미지 디코딩 완료 대기) 후 백엔드 `25 MiB` 상한·`PNG`/`JPEG` 매직 바이트 재검증을 거쳐 `AtomicWriteFile`로 저장한다.
+     - `.pdf`(`pdf_export.go`, `browser_locator.go`): UNC/리파스 포인트를 제외한 표준 Edge/Chrome을 탐지해 DOMPurify 결과에 `<script>`/`on*`/`javascript:` Go 측 재차단 및 강제 CSP(`<meta ... content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:;">`)를 주입한 임시 HTML을 `--headless=new --disable-javascript --print-to-pdf`(`15s`, `HideWindow: true`, `tmp_export/` 즉시 삭제)로 변환한다. 브라우저 미탐지 시 `FallbackPrintRequired: true`를 반환해 `#codementor-print-stage` 격리 인쇄(`window.print()`)로 자동 폴백한다.
+  3. **한국어 PDF 텍스트 레이어 추출 게이트 통과 및 통합 (`pdf_extract.go`)**: 2026-11-30 스파이크 검증 결과(실제 Chrome headless 한국어 PDF 204/204 = `100.0%`, Word 스타일 `Identity-H`/`beginbfchar` 36/36 = `100.0%`, 한컴 스타일 `beginbfrange`/`TJ` 40/40 = `100.0%`, 스캔 이미지 PDF `ERR_PDF_SCANNED_NO_TEXT` 탐지, Zlib 폭탄/손상 입력 0 패닉 · 외부 Go 의존성 0개)가 기준(≥ 95%)을 충족했으므로 `!caps.SupportsPDF` 모델 및 비-Gemini 대용량 PDF에 대해 `TransportOfficeExtractedText` 자동 폴백(`MaxPDFArchiveBytes = 25 MiB`, `MaxPDFPages = 100`, `CapExtractedDocument` 예산 연동, 비공백 `< 40`자 시 `ERR_PDF_SCANNED_NO_TEXT`)을 통합한다. 동일 페이지에서 반복 호출되는 Form XObject(`/Do`)는 재귀 활성 스택(`delete(activeForms, ref.num)` 해제)으로 순환 참조만 차단하고 정상 재사용 문구는 깊이(`8`)·호출 수(`256`)·페이지 출력(`128 KiB`) 한도 내에서 매 호출마다 온전히 추출한다.
+- **Alternatives and Reasons for Rejection (대안 및 기각 사유)**:
+  - *외부 `dslipak/pdf` 또는 headless Chromium 번들링*: 외부 의존성(BSD/구버전 `/ObjStm` 한계)과 100MB+ 바이너리 비대화를 피하고 단일 EXE 경량성(`Apache-2.0` 무오염)을 유지한다.
+  - *`ExportService`를 LLM Tool로 겸용 노출*: 모델이 `SaveFileDialog` 없이 자율 쓰기를 시도할 위험이 생긴다.
+- **Consequences (영향)**: 외부 Go 의존성 추가 없이 `.docx`/`.png`/`.jpg`/`.pdf` 내보내기와 로컬 한국어 PDF 분석을 모두 단일 EXE로 제공한다.

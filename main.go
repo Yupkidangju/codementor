@@ -25,7 +25,7 @@ func main() {
 
 	wailsApp := application.New(application.Options{
 		Name:        "CodeMentor",
-		Description: "Read-Only Local Workspace AI Advisor",
+		Description: "Zero-Edit Workspace AI Advisor",
 		Services: []application.Service{
 			application.NewService(rt.WorkspaceService),
 			application.NewService(rt.ConfigSecretService),
@@ -35,6 +35,7 @@ func main() {
 			application.NewService(rt.ChatService),
 			application.NewService(rt.HandoffService),
 			application.NewService(rt.WindowService),
+			application.NewService(rt.ExportService),
 		},
 		Assets: application.AssetOptions{
 			Handler: application.AssetFileServerFS(assets),

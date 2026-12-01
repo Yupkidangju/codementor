@@ -8,7 +8,8 @@
   import type { SearchCapabilities } from '../../bindings/codementor/internal/search/models.js';
   import type { SlotStatus } from '../../bindings/codementor/internal/secret/models.js';
   import type { SkillDraft } from '../../bindings/codementor/internal/skills/models.js';
-  import type { VisualZoomPayload } from '../lib/richRender.js';
+  import type { ExportFormat } from '../lib/exportCapture.js';
+  import type { BlockExportPayload, VisualZoomPayload } from '../lib/richRender.js';
   import type { LegacyMigrationWarning } from '../../bindings/codementor/internal/workspace/models.js';
   import MessageItem from './MessageItem.svelte';
 
@@ -45,6 +46,8 @@
     onApproveSkillDraft?: (draft: SkillDraft) => Promise<void>;
     onOpenHandoffDoc: (docId: string) => void;
     onZoomVisual?: (payload: VisualZoomPayload) => void;
+    onExportContent?: (format: ExportFormat, source: ParentNode, title: string) => void;
+    onExportBlock?: (payload: BlockExportPayload) => void;
   }
 
   let {
@@ -80,6 +83,8 @@
     onApproveSkillDraft,
     onOpenHandoffDoc,
     onZoomVisual,
+    onExportContent,
+    onExportBlock,
   }: Props = $props();
 
   let feedEl: HTMLElement | undefined = $state();
@@ -194,7 +199,7 @@
         <div class="empty-card">
           <h2>독립 제3자 코드·산출물 조언자</h2>
           <p class="empty-desc">
-            지정한 로컬 폴더를 <strong>Read-Only</strong>로 읽고 코드 리뷰·설계 검토·산출물 평가를 제공합니다.
+            지정한 로컬 폴더·원격 레포의 <strong>원본 코드와 데이터를 절대 수정하지 않고(원본 비수정)</strong> Read-Only 도구로 코드 리뷰·설계 검토·산출물 평가를 제공합니다.
             대화 중 Hand-off 문서를 요청하면 <code>_codementor_handoff/</code>에 자동 생성·갱신하며, 이전 대화는 상단 <strong>Sessions</strong>에서 관리합니다.
           </p>
 
@@ -274,6 +279,8 @@
           {onApproveSkillDraft}
           {onOpenHandoffDoc}
           {onZoomVisual}
+          {onExportContent}
+          {onExportBlock}
         />
       {/each}
 
@@ -294,6 +301,8 @@
           {onApproveSkillDraft}
           {onOpenHandoffDoc}
           {onZoomVisual}
+          {onExportContent}
+          {onExportBlock}
         />
       {/if}
     {/if}

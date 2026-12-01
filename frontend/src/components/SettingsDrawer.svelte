@@ -47,6 +47,8 @@
     skillsCatalogBytes?: number;
     skillsExceedsRecommended?: boolean;
     vaultCorruptError: string;
+    contentScalePct?: number;
+    onChangeContentScale?: (pct: number) => void;
     onConfigUpdated: (cfg: AppConfig) => void;
     onPromptProfilesUpdated: (profiles: PromptProfile[]) => void;
     onCacheUpdated: (cache: ModelCache) => void;
@@ -73,6 +75,8 @@
     skillsCatalogBytes = 0,
     skillsExceedsRecommended = false,
     vaultCorruptError,
+    contentScalePct = 100,
+    onChangeContentScale,
     onConfigUpdated,
     onPromptProfilesUpdated,
     onCacheUpdated,
@@ -449,7 +453,10 @@
     infoMsg = '';
     try {
       const updatedCfg = await bridge.config.SavePreferences({
-        window: config.window,
+        window: {
+          ...config.window,
+          contentScalePct,
+        },
         media: {
           maxUploadMiB: Number(maxUploadMiB) || 200,
           inlineThresholdMiB: Number(inlineThresholdMiB) || 15,
@@ -2008,6 +2015,52 @@
       {:else}
       <section class="sec-card">
         <div class="card-head">
+          <span>화면 표시 · 본문 텍스트 배율 ({contentScalePct}%)</span>
+          <button
+            type="button"
+            class="mini-reset-btn mono"
+            disabled={contentScalePct === 100}
+            onclick={() => onChangeContentScale?.(100)}
+          >
+            100% 초기화
+          </button>
+        </div>
+        <div class="scale-row">
+          <button
+            type="button"
+            class="mini-btn"
+            disabled={contentScalePct <= 50}
+            onclick={() => onChangeContentScale?.(Math.max(50, contentScalePct - 10))}
+            aria-label="텍스트 배율 10% 축소"
+          >
+            -
+          </button>
+          <input
+            type="range"
+            min="50"
+            max="200"
+            step="10"
+            value={contentScalePct}
+            oninput={(ev) => onChangeContentScale?.(Number((ev.currentTarget as HTMLInputElement).value))}
+            aria-label="본문 텍스트 배율 슬라이더"
+          />
+          <button
+            type="button"
+            class="mini-btn"
+            disabled={contentScalePct >= 200}
+            onclick={() => onChangeContentScale?.(Math.min(200, contentScalePct + 10))}
+            aria-label="텍스트 배율 10% 확대"
+          >
+            +
+          </button>
+        </div>
+        <p class="small-note">
+          대화 본문·코드·표·수식·Hand-off 미리보기/편집기·입력창만 조절됩니다(상단 바 고정, <code>Ctrl + =</code> / <code>-</code> / <code>0</code>).
+        </p>
+      </section>
+
+      <section class="sec-card">
+        <div class="card-head">
           <span>멀티모달 · 미디어 · 로컬 규칙 정책</span>
         </div>
         <div class="two-col">
@@ -2484,6 +2537,27 @@
     background: var(--bg-canvas);
     border: 1px solid var(--border-hairline);
     color: var(--ink-secondary);
+  }
+
+  .mini-reset-btn {
+    height: 20px;
+    padding: 0 6px;
+    font-size: 10px;
+    background: var(--bg-canvas);
+    border: 1px solid var(--border-hairline);
+    color: var(--ink-secondary);
+  }
+
+  .scale-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .scale-row input[type='range'] {
+    flex: 1;
+    min-width: 0;
+    accent-color: var(--accent-primary);
   }
 
   .search-test-row {

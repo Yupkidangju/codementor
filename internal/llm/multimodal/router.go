@@ -57,9 +57,11 @@ func PlanAttachment(
 
 	case session.KindPDF:
 		if !caps.SupportsPDF {
-			return session.AttachmentInput{}, fmt.Errorf("%w: PDF is unsupported on this model profile", ErrProviderUnsupportedMedia)
-		}
-		if entry.SizeBytes <= inlineLimit {
+			if entry.SizeBytes > MaxPDFArchiveBytes {
+				return session.AttachmentInput{}, fmt.Errorf("%w: PDF %s (%d bytes > %d)", ErrAttachmentTooLarge, entry.RelPath, entry.SizeBytes, MaxPDFArchiveBytes)
+			}
+			transport = session.TransportOfficeExtractedText
+		} else if entry.SizeBytes <= inlineLimit {
 			transport = session.TransportBinaryInline
 		} else if provider == session.ProviderGemini {
 			if entry.SizeBytes > uploadLimit {
@@ -67,7 +69,10 @@ func PlanAttachment(
 			}
 			transport = session.TransportGeminiFilesAPI
 		} else {
-			return session.AttachmentInput{}, fmt.Errorf("%w: PDF > %d MiB requires Gemini Files API", ErrAttachmentTooLarge, prefs.InlineThresholdMiB)
+			if entry.SizeBytes > MaxPDFArchiveBytes {
+				return session.AttachmentInput{}, fmt.Errorf("%w: PDF %s (%d bytes > %d)", ErrAttachmentTooLarge, entry.RelPath, entry.SizeBytes, MaxPDFArchiveBytes)
+			}
+			transport = session.TransportOfficeExtractedText
 		}
 
 	case session.KindOfficeDocx, session.KindOfficeXlsx:
@@ -79,6 +84,18 @@ func PlanAttachment(
 		} else {
 			transport = session.TransportOfficeExtractedText
 		}
+
+	case session.KindOfficePptx, session.KindOfficeHwpx:
+		if entry.SizeBytes > MaxOfficeArchiveBytes {
+			return session.AttachmentInput{}, fmt.Errorf("%w: office file %s exceeds %d bytes", ErrArchiveLimit, entry.RelPath, MaxOfficeArchiveBytes)
+		}
+		transport = session.TransportOfficeExtractedText
+
+	case session.KindNotebookIpynb:
+		if entry.SizeBytes > MaxNotebookBytes {
+			return session.AttachmentInput{}, fmt.Errorf("%w: notebook %s exceeds %d bytes", ErrArchiveLimit, entry.RelPath, MaxNotebookBytes)
+		}
+		transport = session.TransportOfficeExtractedText
 
 	case session.KindAudio:
 		if provider != session.ProviderGemini || !caps.SupportsAudio {
@@ -177,7 +194,7 @@ func EstimateSingleAttachment(
 		}
 		return att, workspace.EstimateTokens(session.KindText, int64(len(formatted)), 0), nil
 	case session.TransportOfficeExtractedText:
-		formatted, err := buildOfficeExtractedPart(ws, entry.RelPath)
+		formatted, err := buildOfficeExtractedPart(ws, entry.RelPath, spec)
 		if err != nil {
 			return session.AttachmentInput{}, 0, err
 		}
@@ -190,6 +207,12 @@ func EstimateSingleAttachment(
 }
 
 func buildTextInlinePart(ws *workspace.Workspace, relPath string) (string, error) {
+	if preview, used, err := ws.BuildStructuredPreview(relPath); err != nil {
+		return "", err
+	} else if used {
+		return fmt.Sprintf("[Attached File (Smart Preview): %s]\n%s", relPath, preview), nil
+	}
+
 	txt, err := ws.ReadFileLines(relPath, 1, workspace.MaxReadLines)
 	if err != nil {
 		return "", err
@@ -201,21 +224,52 @@ func buildTextInlinePart(ws *workspace.Workspace, relPath string) (string, error
 	return fmt.Sprintf("[Attached File: %s (L%d-L%d)]\n```\n%s```%s", txt.RelPath, txt.StartLine, txt.EndLine, txt.Content, note), nil
 }
 
-func buildOfficeExtractedPart(ws *workspace.Workspace, relPath string) (string, error) {
-	rawBytes, _, kind, err := ws.ReadBoundedMedia(relPath, MaxOfficeArchiveBytes)
+func buildOfficeExtractedPart(ws *workspace.Workspace, relPath string, spec session.ModelSpec) (string, error) {
+	readLimit := int64(MaxOfficeArchiveBytes)
+	switch strings.ToLower(filepathExtLower(relPath)) {
+	case ".ipynb":
+		readLimit = MaxNotebookBytes
+	case ".pdf":
+		readLimit = MaxPDFArchiveBytes
+	}
+	rawBytes, _, kind, err := ws.ReadBoundedMedia(relPath, readLimit)
 	if err != nil {
 		return "", err
 	}
-	var extracted string
-	if kind == session.KindOfficeDocx {
-		extracted, err = ExtractDocx(rawBytes)
-	} else {
-		extracted, err = ExtractXlsx(rawBytes)
+	var outline, body string
+	label := "Office Document"
+	switch kind {
+	case session.KindOfficeDocx:
+		outline, body, err = extractDocxRaw(rawBytes)
+	case session.KindOfficeXlsx:
+		outline, body, err = extractXlsxRaw(rawBytes)
+	case session.KindOfficePptx:
+		outline, body, err = extractPptxRaw(rawBytes)
+	case session.KindOfficeHwpx:
+		outline, body, err = extractHwpxRaw(rawBytes)
+	case session.KindNotebookIpynb:
+		label = "Jupyter Notebook"
+		outline, body, err = extractIpynbRaw(rawBytes)
+	case session.KindPDF:
+		label = "PDF Document"
+		outline, body, err = extractPDFRaw(rawBytes)
+	default:
+		return "", fmt.Errorf("%w: unsupported extracted document kind %q", ErrProviderUnsupportedMedia, kind)
 	}
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("[Attached Office Document (Extracted): %s]\n%s", relPath, extracted), nil
+	extracted := CapExtractedDocument(outline, body, EffectiveExtractedTextCap(spec))
+	return fmt.Sprintf("[Attached %s (Extracted): %s]\n%s", label, relPath, extracted), nil
+}
+
+func filepathExtLower(relPath string) string {
+	idx := strings.LastIndexByte(relPath, '.')
+	slashIdx := strings.LastIndexAny(relPath, `/\`)
+	if idx < 0 || idx < slashIdx {
+		return ""
+	}
+	return strings.ToLower(relPath[idx:])
 }
 
 func prepareAttachments(ctx context.Context, req PrepareRequest, localOnly bool) (PrepareResult, error) {
@@ -261,7 +315,7 @@ func prepareAttachments(ctx context.Context, req PrepareRequest, localOnly bool)
 			res.EstimatedTokens += workspace.EstimateTokens(session.KindText, int64(len(formatted)), 0)
 
 		case session.TransportOfficeExtractedText:
-			formatted, err := buildOfficeExtractedPart(req.Workspace, entry.RelPath)
+			formatted, err := buildOfficeExtractedPart(req.Workspace, entry.RelPath, req.Model)
 			if err != nil {
 				return res, err
 			}

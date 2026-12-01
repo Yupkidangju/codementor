@@ -3,6 +3,7 @@ package multimodal
 import (
 	"archive/zip"
 	"bytes"
+	"compress/zlib"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -11,10 +12,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"codementor/internal/llm"
 	"codementor/internal/secret"
@@ -739,5 +742,539 @@ func TestExtractXlsxRejectsExcessiveColumnRefAndCapsWidth(t *testing.T) {
 	}
 	if !strings.Contains(out, "head") || strings.Contains(out, "wide") || !strings.Contains(out, "# [truncated after 256 columns]") {
 		t.Fatalf("expected width cap and truncation marker in output, got:\n%s", out)
+	}
+}
+
+func TestExtractPptxSlideOrderNotesTablesAndZipBomb(t *testing.T) {
+	// Put slide10 before slide2 inside ZIP entry map to ensure numeric ascending sort.
+	pptxBytes := buildZipBytes(t, map[string][]byte{
+		"ppt/presentation.xml": []byte(`<?xml version="1.0"?><p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>`),
+		"ppt/slides/slide10.xml": []byte(`<?xml version="1.0"?><p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Conclusion Tenth Slide</a:t></a:r></a:p></p:txBody></p:sp><a:tbl><a:tr><a:tc><a:txBody><a:p><a:r><a:t>Metric</a:t></a:r></a:p></a:txBody></a:tc><a:tc><a:txBody><a:p><a:r><a:t>Score</a:t></a:r></a:p></a:txBody></a:tc></a:tr><a:tr><a:tc><a:txBody><a:p><a:r><a:t>Latency</a:t></a:r></a:p></a:txBody></a:tc><a:tc><a:txBody><a:p><a:r><a:t>12ms</a:t></a:r></a:p></a:txBody></a:tc></a:tr></a:tbl></p:spTree></p:cSld></p:sld>`),
+		"ppt/slides/slide2.xml": []byte(`<?xml version="1.0"?><p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Architecture Second Slide</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`),
+		"ppt/slides/_rels/slide2.xml.rels": []byte(`<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide99.xml"/></Relationships>`),
+		"ppt/notesSlides/notesSlide99.xml": []byte(`<?xml version="1.0"?><p:notes xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:p><a:r><a:t>Speaker reminder for second slide</a:t></a:r></a:p></p:notes>`),
+	})
+
+	out, err := ExtractPptx(pptxBytes)
+	if err != nil {
+		t.Fatalf("ExtractPptx: %v", err)
+	}
+	s1 := strings.Index(out, "\n## Slide 1\n")
+	s2 := strings.Index(out, "\n## Slide 2\n")
+	if s1 < 0 || s2 <= s1 {
+		t.Fatalf("expected display slide numbers (Slide 1 -> Slide 2), got:\n%s", out)
+	}
+	idx2 := strings.Index(out[s1:], "Architecture Second Slide")
+	idx10 := strings.Index(out[s1:], "Conclusion Tenth Slide")
+	if idx2 < 0 || idx10 < 0 || idx2 >= idx10 || s1+idx2 >= s2 || s1+idx10 <= s2 {
+		t.Fatalf("expected numeric fallback order slide2 before slide10, got:\n%s", out)
+	}
+	if !strings.Contains(out, "Speaker reminder for second slide") || !strings.Contains(out, "| Latency | 12ms |") {
+		t.Fatalf("expected notes and table extracted, got:\n%s", out)
+	}
+
+	// Spoofed ZIP without slides must fail.
+	spoofZip := buildZipBytes(t, map[string][]byte{"readme.txt": []byte("not a pptx")})
+	if _, err := ExtractPptx(spoofZip); !errors.Is(err, ErrInvalidOOXML) {
+		t.Fatalf("expected ErrInvalidOOXML for spoofed pptx, got %v", err)
+	}
+
+	// Decompressed zip bomb check.
+	bombZip := buildZipBytes(t, map[string][]byte{
+		"ppt/slides/slide1.xml": bytes.Repeat([]byte("A"), 52*1024*1024),
+	})
+	if _, err := ExtractPptx(bombZip); !errors.Is(err, ErrArchiveLimit) {
+		t.Fatalf("expected ErrArchiveLimit for pptx zip bomb, got %v", err)
+	}
+}
+
+func TestExtractPptxPresentationOrderAndNotesBinding(t *testing.T) {
+	makeDeck := func(sldIdListXML string) []byte {
+		return buildZipBytes(t, map[string][]byte{
+			"_rels/.rels": []byte(`<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/></Relationships>`),
+			"ppt/presentation.xml": []byte(`<?xml version="1.0"?><p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">` + sldIdListXML + `</p:presentation>`),
+			"ppt/_rels/presentation.xml.rels": []byte(`<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+				`<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>` +
+				`<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide2.xml"/>` +
+				`<Relationship Id="rIdExt" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="https://evil.example/slide.xml" TargetMode="External"/>` +
+				`<Relationship Id="rIdTrav" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="../../etc/passwd.xml"/>` +
+				`</Relationships>`),
+			"ppt/slides/slide1.xml": []byte(`<?xml version="1.0"?><p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>First topic: BUILD</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`),
+			"ppt/slides/slide2.xml": []byte(`<?xml version="1.0"?><p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Second topic: RELEASE</a:t></a:r></a:p></p:txBody></p:sp><a:tbl><a:tr><a:tc><a:txBody><a:p><a:r><a:t>Gate</a:t></a:r></a:p></a:txBody></a:tc><a:tc><a:txBody><a:p><a:r><a:t>Status</a:t></a:r></a:p></a:txBody></a:tc></a:tr><a:tr><a:tc><a:txBody><a:p><a:r><a:t>Signoff</a:t></a:r></a:p></a:txBody></a:tc><a:tc><a:txBody><a:p><a:r><a:t>Green</a:t></a:r></a:p></a:txBody></a:tc></a:tr></a:tbl></p:spTree></p:cSld></p:sld>`),
+			"ppt/slides/_rels/slide1.xml.rels": []byte(`<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide1.xml"/></Relationships>`),
+			"ppt/slides/_rels/slide2.xml.rels": []byte(`<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/></Relationships>`),
+			"ppt/notesSlides/notesSlide1.xml": []byte(`<?xml version="1.0"?><p:notes xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:p><a:r><a:t>BUILD note stays with BUILD slide</a:t></a:r></a:p></p:notes>`),
+		})
+	}
+
+	normalOut, err := ExtractPptx(makeDeck(`<p:sldIdLst><p:sldId id="256" r:id="rId1"/><p:sldId id="257" r:id="rId2"/></p:sldIdLst>`))
+	if err != nil {
+		t.Fatalf("ExtractPptx(normal): %v", err)
+	}
+	if strings.Index(normalOut, "First topic: BUILD") >= strings.Index(normalOut, "Second topic: RELEASE") {
+		t.Fatalf("normal PPTX expected BUILD before RELEASE, got:\n%s", normalOut)
+	}
+
+	reorderedOut, err := ExtractPptx(makeDeck(`<p:sldIdLst><p:sldId id="257" r:id="rId2"/><p:sldId id="256" r:id="rId1"/><p:sldId id="258" r:id="rIdExt"/><p:sldId id="259" r:id="rIdTrav"/></p:sldIdLst>`))
+	if err != nil {
+		t.Fatalf("ExtractPptx(reordered): %v", err)
+	}
+	s1 := strings.Index(reorderedOut, "\n## Slide 1\n")
+	s2 := strings.Index(reorderedOut, "\n## Slide 2\n")
+	if s1 < 0 || s2 <= s1 {
+		t.Fatalf("reordered PPTX missing Slide 1/2 headings, got:\n%s", reorderedOut)
+	}
+	bodyPart := reorderedOut[s1:]
+	relIdx := strings.Index(bodyPart, "Second topic: RELEASE")
+	tblIdx := strings.Index(bodyPart, "| Signoff | Green |")
+	bldIdx := strings.Index(bodyPart, "First topic: BUILD")
+	noteIdx := strings.Index(bodyPart, "BUILD note stays with BUILD slide")
+	s2Rel := s2 - s1
+	if relIdx <= 0 || tblIdx <= relIdx || s2Rel <= tblIdx || bldIdx <= s2Rel || noteIdx <= bldIdx {
+		t.Fatalf("reordered PPTX did not bind Slide 1=RELEASE+table then Slide 2=BUILD+note, got:\n%s", reorderedOut)
+	}
+}
+
+func TestExtractHwpxSectionsNestedTableAndSpoofDefense(t *testing.T) {
+	hwpxBytes := buildZipBytes(t, map[string][]byte{
+		"mimetype": []byte("application/hwp+zip"),
+		"Contents/section0.xml": []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<hs:sec xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section" xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph">
+  <hp:p><hp:run><hp:t>한글 보고서 첫 단락</hp:t></hp:run></hp:p>
+  <hp:p><hp:run><hp:tbl>
+    <hp:tr>
+      <hp:tc><hp:subList><hp:p><hp:run><hp:t>항목</hp:t></hp:run></hp:p></hp:subList></hp:tc>
+      <hp:tc><hp:subList><hp:p><hp:run><hp:t>세부</hp:t></hp:run></hp:p></hp:subList></hp:tc>
+    </hp:tr>
+    <hp:tr>
+      <hp:tc><hp:subList><hp:p><hp:run><hp:t>보안</hp:t></hp:run></hp:p></hp:subList></hp:tc>
+      <hp:tc><hp:subList><hp:p><hp:run><hp:tbl>
+        <hp:tr><hp:tc><hp:subList><hp:p><hp:run><hp:t>내부키</hp:t></hp:run></hp:p></hp:subList></hp:tc><hp:tc><hp:subList><hp:p><hp:run><hp:t>DPAPI</hp:t></hp:run></hp:p></hp:subList></hp:tc></hp:tr>
+      </hp:tbl></hp:run></hp:p></hp:subList></hp:tc>
+    </hp:tr>
+  </hp:tbl></hp:run></hp:p>
+</hs:sec>`),
+		"Contents/section2.xml": []byte(`<?xml version="1.0"?><hs:sec xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph"><hp:p><hp:run><hp:t>두번째 섹션</hp:t></hp:run></hp:p></hs:sec>`),
+		"Contents/section10.xml": []byte(`<?xml version="1.0"?><hs:sec xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph"><hp:p><hp:run><hp:t>열번째 섹션</hp:t></hp:run></hp:p></hs:sec>`),
+	})
+
+	out, err := ExtractHwpx(hwpxBytes)
+	if err != nil {
+		t.Fatalf("ExtractHwpx: %v", err)
+	}
+	if !strings.Contains(out, "한글 보고서 첫 단락") || !strings.Contains(out, "| 보안 | 내부키 \\| DPAPI |") {
+		t.Fatalf("unexpected HWPX nested table markdown:\n%s", out)
+	}
+	idx2 := strings.Index(out, "## Section 2")
+	idx10 := strings.Index(out, "## Section 10")
+	if idx2 < 0 || idx10 < 0 || idx2 >= idx10 {
+		t.Fatalf("expected Section 2 before Section 10, got:\n%s", out)
+	}
+
+	// Spoofed mimetype rejected.
+	spoofHwpx := buildZipBytes(t, map[string][]byte{
+		"mimetype":              []byte("application/zip"),
+		"Contents/section0.xml": []byte(`<hs:sec/>`),
+	})
+	if _, err := ExtractHwpx(spoofHwpx); !errors.Is(err, ErrInvalidOOXML) {
+		t.Fatalf("expected ErrInvalidOOXML for spoofed mimetype, got %v", err)
+	}
+
+	// Zip-Bomb rejected.
+	bombHwpx := buildZipBytes(t, map[string][]byte{
+		"mimetype":              []byte("application/hwp+zip"),
+		"Contents/section0.xml": bytes.Repeat([]byte("H"), 52*1024*1024),
+	})
+	if _, err := ExtractHwpx(bombHwpx); !errors.Is(err, ErrArchiveLimit) {
+		t.Fatalf("expected ErrArchiveLimit for hwpx zip bomb, got %v", err)
+	}
+}
+
+func TestExtractIpynbCellsStripBinaryAndSizeCap(t *testing.T) {
+	pngBase64 := strings.Repeat("iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB", 20)
+	ipynbJSON := fmt.Sprintf(`{
+  "cells": [
+    {"cell_type": "markdown", "source": ["# 분석 노트북\n", "설명 문단"]},
+    {"cell_type": "code", "source": ["import pandas as pd\n", "print('rows=42')"], "outputs": [
+      {"output_type": "stream", "name": "stdout", "text": ["rows=42\n"]},
+      {"output_type": "display_data", "data": {
+        "image/png": "%s",
+        "image/jpeg": "/9j/4AAQSkZJRg==",
+        "text/html": "<table><tr><td>giant html</td></tr></table>",
+        "text/plain": ["<Figure size 640x480 with 1 Axes>"]
+      }},
+      {"output_type": "error", "ename": "ValueError", "evalue": "bad column", "traceback": ["\u001b[31mTraceback line 1\u001b[0m"]}
+    ]}
+  ],
+  "metadata": {"kernelspec": {"language": "python"}}
+}`, pngBase64)
+
+	out, err := ExtractIpynb([]byte(ipynbJSON))
+	if err != nil {
+		t.Fatalf("ExtractIpynb: %v", err)
+	}
+	if !strings.Contains(out, "# 분석 노트북") || !strings.Contains(out, "```python") || !strings.Contains(out, "rows=42") || !strings.Contains(out, "ValueError: bad column") {
+		t.Fatalf("unexpected ipynb extracted text:\n%s", out)
+	}
+	if strings.Contains(out, "iVBORw0KGgo") || strings.Contains(out, "/9j/4AAQ") || strings.Contains(out, "<table><tr><td>giant html") {
+		t.Fatalf("expected binary image/html outputs stripped completely, got:\n%s", out)
+	}
+	if strings.Contains(out, "\x1b[") {
+		t.Fatalf("expected ANSI escape sequences stripped from traceback, got:\n%s", out)
+	}
+
+	// Missing cells array fails.
+	if _, err := ExtractIpynb([]byte(`{"metadata":{}}`)); !errors.Is(err, ErrInvalidOOXML) {
+		t.Fatalf("expected ErrInvalidOOXML when cells array missing, got %v", err)
+	}
+}
+
+func TestCapExtractedDocumentAndSmartPreviewParity(t *testing.T) {
+	// 1. UTF-8 rune boundary safety + outline preservation under small model budget.
+	smallSpec := session.ModelSpec{
+		Provider:         session.ProviderOpenAICompat,
+		ID:               "local-8k",
+		InputTokenLimit:  8192,
+		OutputTokenLimit: 2048,
+	}
+	smallCap := EffectiveExtractedTextCap(smallSpec)
+	// Usable = floor(8192*0.8) - 2048 = 6553 - 2048 = 4505 tok -> 4505*3.5*0.4 = 6307 -> floor 8192 (8 KiB)
+	if smallCap != MinExtractedTextBytes {
+		t.Fatalf("expected MinExtractedTextBytes (8 KiB) for 8K model, got %d", smallCap)
+	}
+	medSpec := session.ModelSpec{
+		Provider:         session.ProviderOpenAICompat,
+		ID:               "local-32k",
+		InputTokenLimit:  32768,
+		OutputTokenLimit: 4096,
+	}
+	medCap := EffectiveExtractedTextCap(medSpec)
+	if medCap <= MinExtractedTextBytes || medCap >= MaxExtractedTextBytes {
+		t.Fatalf("expected scaled cap between 8 KiB and 64 KiB for 32K model, got %d", medCap)
+	}
+
+	koLine := strings.Repeat("가나다라마바사아자차카타파하 ", 300)
+	capped := CapExtractedDocument("[Document Outline: Test]\nSlides: S1", koLine, smallCap)
+	if len(capped) > smallCap || !utf8.ValidString(capped) {
+		t.Fatalf("CapExtractedDocument violated cap or UTF-8 validity: len=%d cap=%d valid=%v", len(capped), smallCap, utf8.ValidString(capped))
+	}
+	if !strings.HasPrefix(capped, "[Document Outline: Test]") || !strings.Contains(capped, "[truncated at ") {
+		t.Fatalf("expected outline header and truncation footer, got:\n%s", capped[:min(len(capped), 240)])
+	}
+
+	// 2. EstimateSingleAttachment == PrepareAttachments token parity across new extractors and large structured CSV.
+	wsDir := t.TempDir()
+	pptxBytes := buildZipBytes(t, map[string][]byte{
+		"ppt/slides/slide1.xml": []byte(`<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>` + strings.Repeat("SlideText-", 1200) + `</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`),
+	})
+	_ = os.WriteFile(filepath.Join(wsDir, "deck.pptx"), pptxBytes, 0o644)
+
+	var bigCSV strings.Builder
+	bigCSV.WriteString("id,amount,active\n")
+	for i := 1; i <= 400; i++ {
+		fmt.Fprintf(&bigCSV, "%d,%.2f,%v\n", i, float64(i)*1.5, i%2 == 0)
+	}
+	_ = os.WriteFile(filepath.Join(wsDir, "metrics.csv"), []byte(bigCSV.String()), 0o644)
+
+	ws, err := workspace.Open(wsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+
+	for _, rel := range []string{"deck.pptx", "metrics.csv"} {
+		entry, ok := ws.FindEntry(rel)
+		if !ok {
+			t.Fatalf("missing indexed entry %s", rel)
+		}
+		_, estToks, err := EstimateSingleAttachment(ws, session.ProviderOpenAICompat, smallSpec, session.DefaultConfig().Media, entry, false)
+		if err != nil {
+			t.Fatalf("EstimateSingleAttachment(%s): %v", rel, err)
+		}
+		prep, err := PrepareAttachments(context.Background(), PrepareRequest{
+			Workspace:  ws,
+			Provider:   session.ProviderOpenAICompat,
+			Model:      smallSpec,
+			MediaPrefs: session.DefaultConfig().Media,
+			RelPaths:   []string{rel},
+		})
+		if err != nil {
+			t.Fatalf("PrepareAttachments(%s): %v", rel, err)
+		}
+		if estToks != prep.EstimatedTokens {
+			t.Fatalf("parity mismatch for %s: EstimateSingleAttachment=%d != PrepareAttachments=%d", rel, estToks, prep.EstimatedTokens)
+		}
+		if rel == "metrics.csv" && (!strings.Contains(prep.Parts[0].Text, "Column Schema & Statistics") || !strings.Contains(prep.Parts[0].Text, "Data Rows: 400")) {
+			t.Fatalf("expected structured preview for large CSV, got:\n%s", prep.Parts[0].Text)
+		}
+		if rel == "deck.pptx" && len(prep.Parts[0].Text) > smallCap+256 {
+			t.Fatalf("expected small-model extracted pptx bounded near 8 KiB, got %d bytes", len(prep.Parts[0].Text))
+		}
+	}
+}
+
+func buildTestPDFForMultimodal(objects map[int]string) []byte {
+	var buf bytes.Buffer
+	buf.WriteString("%PDF-1.4\n%\xff\xff\xff\xff\n")
+	var nums []int
+	for k := range objects {
+		nums = append(nums, k)
+	}
+	sort.Ints(nums)
+	offsets := make(map[int]int)
+	for _, n := range nums {
+		offsets[n] = buf.Len()
+		fmt.Fprintf(&buf, "%d 0 obj\n%s\nendobj\n", n, objects[n])
+	}
+	xrefStart := buf.Len()
+	maxNum := nums[len(nums)-1]
+	fmt.Fprintf(&buf, "xref\n0 %d\n0000000000 65535 f \n", maxNum+1)
+	for i := 1; i <= maxNum; i++ {
+		if off, ok := offsets[i]; ok {
+			fmt.Fprintf(&buf, "%010d 00000 n \n", off)
+		} else {
+			buf.WriteString("0000000000 65535 f \n")
+		}
+	}
+	fmt.Fprintf(&buf, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", maxNum+1, xrefStart)
+	return buf.Bytes()
+}
+
+func zlibWrapPDFObj(b []byte) string {
+	var out bytes.Buffer
+	zw := zlib.NewWriter(&out)
+	_, _ = zw.Write(b)
+	_ = zw.Close()
+	return fmt.Sprintf("<< /Length %d /Filter /FlateDecode >>\nstream\n%s\nendstream", out.Len(), out.String())
+}
+
+func TestExtractPDFTextKoreanWordHancomScannedAndLimits(t *testing.T) {
+	// 1. Word-style CIDFontType2 + Identity-H + ToUnicode beginbfchar + FlateDecode
+	wordCMap := `/CIDInit /ProcSet findresource begin
+begincmap
+1 begincodespacerange <0000> <FFFF> endcodespacerange
+12 beginbfchar
+<0010> <D55C>
+<0011> <AE00>
+<0012> <0020>
+<0013> <C6CC>
+<0014> <B4DC>
+<0015> <0020>
+<0016> <BB38>
+<0017> <C11C>
+<0018> <0020>
+<0019> <D14C>
+<001A> <C2A4>
+<001B> <D2B8>
+endbfchar
+endcmap`
+	wordContent := strings.Repeat("BT /F1 12 Tf 72 720 Td <0010001100120013001400150016001700180019001A001B> Tj ET\n", 6)
+	wordPDF := buildTestPDFForMultimodal(map[int]string{
+		1: "<< /Type /Catalog /Pages 2 0 R >>",
+		2: "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		3: "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+		4: "<< /Type /Font /Subtype /Type0 /Encoding /Identity-H /ToUnicode 6 0 R >>",
+		5: zlibWrapPDFObj([]byte(wordContent)),
+		6: zlibWrapPDFObj([]byte(wordCMap)),
+	})
+	txtWord, err := ExtractPDFText(wordPDF)
+	if err != nil {
+		t.Fatalf("ExtractPDFText(Word Korean): %v", err)
+	}
+	if !strings.Contains(txtWord, "한글 워드 문서 테스트") || !strings.Contains(txtWord, "Pages: 1") {
+		t.Fatalf("unexpected Word Korean PDF text:\n%s", txtWord)
+	}
+
+	// 2. Hancom-style beginbfrange (scalar increment + array) + TJ kerning
+	hancomCMap := `/CIDInit /ProcSet findresource begin
+begincmap
+1 begincodespacerange <0000> <FFFF> endcodespacerange
+2 beginbfrange
+<0100> <0103> <AC00>
+<0200> <0204> [<D55C> <CEF4> <D50C> <C624> <D53C>]
+endbfrange
+4 beginbfchar
+<0300> <C2A4>
+<0301> <0020>
+<0302> <BCF4>
+<0303> <ACE0>
+endbfchar
+endcmap`
+	hancomContent := "BT /F1 11 Tf 50 750 Td [<020002010202020302040300> -250 <03020303> -50 <0100010101020103>] TJ ET\n" +
+		strings.Repeat("BT /F1 11 Tf 50 720 Td [<0200020102020203020403000301030203030100010101020103>] TJ ET\n", 3)
+	hancomPDF := buildTestPDFForMultimodal(map[int]string{
+		1: "<< /Type /Catalog /Pages 2 0 R >>",
+		2: "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		3: "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+		4: "<< /Type /Font /Subtype /Type0 /Encoding /Identity-H /ToUnicode 6 0 R >>",
+		5: zlibWrapPDFObj([]byte(hancomContent)),
+		6: zlibWrapPDFObj([]byte(hancomCMap)),
+	})
+	txtHancom, err := ExtractPDFText(hancomPDF)
+	if err != nil {
+		t.Fatalf("ExtractPDFText(Hancom Korean): %v", err)
+	}
+	if !strings.Contains(txtHancom, "한컴플오피스") || !strings.Contains(txtHancom, "보고") || !strings.Contains(txtHancom, "가각갂갃") {
+		t.Fatalf("unexpected Hancom Korean PDF text:\n%s", txtHancom)
+	}
+
+	// 3. Multi-page scanned image PDF with tiny page footer numbers (<40 non-space raw runes) must trigger ErrPDFScannedNoText.
+	scannedObjs := map[int]string{
+		1: "<< /Type /Catalog /Pages 2 0 R >>",
+		2: "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R 7 0 R 8 0 R] /Count 6 >>",
+	}
+	for i := 0; i < 6; i++ {
+		cNum := 20 + i
+		scannedObjs[3+i] = fmt.Sprintf("<< /Type /Page /Parent 2 0 R /Contents %d 0 R >>", cNum)
+		scannedObjs[cNum] = zlibWrapPDFObj([]byte(fmt.Sprintf("q 500 0 0 700 0 0 cm Q BT 12 Tf (%d) Tj ET", i+1)))
+	}
+	scannedPDF := buildTestPDFForMultimodal(scannedObjs)
+	if _, err := ExtractPDFText(scannedPDF); !errors.Is(err, ErrPDFScannedNoText) {
+		t.Fatalf("expected ErrPDFScannedNoText on multi-page scanned stub, got %v", err)
+	}
+
+	// 4. Encrypted PDF rejection.
+	encPDF := []byte("%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n3 0 obj\n<< /Filter /Standard /U (abc) /O (def) >>\nendobj\ntrailer\n<< /Root 1 0 R /Encrypt 3 0 R >>\n%%EOF\n")
+	if _, err := ExtractPDFText(encPDF); !errors.Is(err, ErrPDFEncrypted) {
+		t.Fatalf("expected ErrPDFEncrypted, got %v", err)
+	}
+
+	// 5. Zlib-bomb PDF rejection without panic.
+	bombPDF := buildTestPDFForMultimodal(map[int]string{
+		1: "<< /Type /Catalog /Pages 2 0 R >>",
+		2: "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		3: "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>",
+		4: zlibWrapPDFObj(bytes.Repeat([]byte("A"), 20<<20)),
+	})
+	if _, err := ExtractPDFText(bombPDF); !errors.Is(err, ErrArchiveLimit) {
+		t.Fatalf("expected ErrArchiveLimit for zlib bomb PDF, got %v", err)
+	}
+
+	// 6. PlanAttachment fallback + EstimateSingleAttachment/PrepareAttachments parity for non-PDF model.
+	wsDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(wsDir, "korean.pdf"), wordPDF, 0o644)
+	_ = os.WriteFile(filepath.Join(wsDir, "scanned.pdf"), scannedPDF, 0o644)
+	ws, err := workspace.Open(wsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+
+	localNoPDFModel := session.ModelSpec{
+		Provider:         session.ProviderOpenAICompat,
+		ID:               "local-8k",
+		InputTokenLimit:  8192,
+		OutputTokenLimit: 2048,
+		SupportsPDF:      false,
+	}
+	entry, ok := ws.FindEntry("korean.pdf")
+	if !ok {
+		t.Fatal("missing korean.pdf in index")
+	}
+	att, estToks, err := EstimateSingleAttachment(ws, session.ProviderOpenAICompat, localNoPDFModel, session.DefaultConfig().Media, entry, false)
+	if err != nil {
+		t.Fatalf("EstimateSingleAttachment(korean.pdf): %v", err)
+	}
+	if att.Transport != session.TransportOfficeExtractedText {
+		t.Fatalf("expected TransportOfficeExtractedText for !SupportsPDF model, got %s", att.Transport)
+	}
+	prep, err := PrepareAttachments(context.Background(), PrepareRequest{
+		Workspace:  ws,
+		Provider:   session.ProviderOpenAICompat,
+		Model:      localNoPDFModel,
+		MediaPrefs: session.DefaultConfig().Media,
+		RelPaths:   []string{"korean.pdf"},
+	})
+	if err != nil {
+		t.Fatalf("PrepareAttachments(korean.pdf): %v", err)
+	}
+	if prep.EstimatedTokens != estToks || len(prep.Parts) != 1 || !strings.Contains(prep.Parts[0].Text, "한글 워드 문서 테스트") {
+		t.Fatalf("unexpected prepared PDF extraction result: est=%d prepToks=%d parts=%+v", estToks, prep.EstimatedTokens, prep.Parts)
+	}
+
+	scannedEntry, _ := ws.FindEntry("scanned.pdf")
+	if _, _, err := EstimateSingleAttachment(ws, session.ProviderOpenAICompat, localNoPDFModel, session.DefaultConfig().Media, scannedEntry, false); !errors.Is(err, ErrPDFScannedNoText) {
+		t.Fatalf("expected ErrPDFScannedNoText on EstimateSingleAttachment for scanned PDF on non-PDF model, got %v", err)
+	}
+}
+
+func TestExtractPDFTextRepeatedFormXObjectAndCycleGuard(t *testing.T) {
+	phrase := "Approval mark repeated on each line"
+	headerLine := "BT /F1 12 Tf 32 320 Td (Weekly review checklist header) Tj ET\n"
+
+	// 1. Direct control PDF (3 direct draw calls).
+	plainStream := headerLine + strings.Repeat("BT /F1 12 Tf 32 220 Td ("+phrase+") Tj ET\n", 3)
+	plainPDF := buildTestPDFForMultimodal(map[int]string{
+		1: "<< /Type /Catalog /Pages 2 0 R >>",
+		2: "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		3: "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+		4: "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+		5: zlibWrapPDFObj([]byte(plainStream)),
+	})
+	plainOut, err := ExtractPDFText(plainPDF)
+	if err != nil {
+		t.Fatalf("ExtractPDFText(plain): %v", err)
+	}
+	if got := strings.Count(plainOut, phrase); got != 3 {
+		t.Fatalf("plain PDF expected 3 occurrences, got %d:\n%s", got, plainOut)
+	}
+
+	// 2. Repeated Form XObject (/Stamp invoked 3 times on same page).
+	formPageStream := headerLine +
+		"q 1 0 0 1 32 265 cm /Stamp Do Q\n" +
+		"q 1 0 0 1 32 190 cm /Stamp Do Q\n" +
+		"q 1 0 0 1 32 115 cm /Stamp Do Q\n"
+	formPDF := buildTestPDFForMultimodal(map[int]string{
+		1: "<< /Type /Catalog /Pages 2 0 R >>",
+		2: "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		3: "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> /XObject << /Stamp 6 0 R >> >> /Contents 5 0 R >>",
+		4: "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+		5: zlibWrapPDFObj([]byte(formPageStream)),
+		6: fmt.Sprintf("<< /Type /XObject /Subtype /Form /Resources << /Font << /F1 4 0 R >> >> /Length %d >>\nstream\nBT /F1 12 Tf 0 0 Td (%s) Tj ET\nendstream", len("BT /F1 12 Tf 0 0 Td ("+phrase+") Tj ET\n"), phrase),
+	})
+	formOut, err := ExtractPDFText(formPDF)
+	if err != nil {
+		t.Fatalf("ExtractPDFText(forms): %v", err)
+	}
+	if got := strings.Count(formOut, phrase); got != 3 {
+		t.Fatalf("Form XObject PDF expected 3 occurrences, got %d:\n%s", got, formOut)
+	}
+
+	// 3. Cyclic Form XObject graph (FormA -> FormB -> FormA) must terminate safely without infinite recursion.
+	formABody := "BT /F1 12 Tf 32 240 Td (Cyclic form alpha entry with enough readable text) Tj ET /FormB Do"
+	formBBody := "BT /F1 12 Tf 32 200 Td (Cyclic form beta entry) Tj ET /FormA Do"
+	cyclicPDF := buildTestPDFForMultimodal(map[int]string{
+		1: "<< /Type /Catalog /Pages 2 0 R >>",
+		2: "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		3: "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> /XObject << /FormA 6 0 R /FormB 7 0 R >> >> /Contents 5 0 R >>",
+		4: "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+		5: zlibWrapPDFObj([]byte("/FormA Do")),
+		6: fmt.Sprintf("<< /Type /XObject /Subtype /Form /Resources << /Font << /F1 4 0 R >> /XObject << /FormB 7 0 R >> >> /Length %d >>\nstream\n%s\nendstream", len(formABody), formABody),
+		7: fmt.Sprintf("<< /Type /XObject /Subtype /Form /Resources << /Font << /F1 4 0 R >> /XObject << /FormA 6 0 R >> >> /Length %d >>\nstream\n%s\nendstream", len(formBBody), formBBody),
+	})
+	cyclicOut, err := ExtractPDFText(cyclicPDF)
+	if err != nil {
+		t.Fatalf("ExtractPDFText(cyclic): %v", err)
+	}
+	if !strings.Contains(cyclicOut, "Cyclic form alpha") || !strings.Contains(cyclicOut, "Cyclic form beta") {
+		t.Fatalf("expected both acyclic visits in cyclic PDF, got:\n%s", cyclicOut)
+	}
+
+	// 4. High-repeat Do calls (300x) must be bounded by maxPDFFormCallsPerPage (256).
+	floodStream := headerLine + strings.Repeat("/Stamp Do\n", 300)
+	floodPDF := buildTestPDFForMultimodal(map[int]string{
+		1: "<< /Type /Catalog /Pages 2 0 R >>",
+		2: "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		3: "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> /XObject << /Stamp 6 0 R >> >> /Contents 5 0 R >>",
+		4: "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+		5: zlibWrapPDFObj([]byte(floodStream)),
+		6: fmt.Sprintf("<< /Type /XObject /Subtype /Form /Resources << /Font << /F1 4 0 R >> >> /Length %d >>\nstream\nBT /F1 12 Tf 0 0 Td (REPEATED_TOKEN_X) Tj ET\nendstream", len("BT /F1 12 Tf 0 0 Td (REPEATED_TOKEN_X) Tj ET\n")),
+	})
+	floodOut, err := ExtractPDFText(floodPDF)
+	if err != nil {
+		t.Fatalf("ExtractPDFText(flood): %v", err)
+	}
+	if got := strings.Count(floodOut, "REPEATED_TOKEN_X"); got != maxPDFFormCallsPerPage {
+		t.Fatalf("expected Do flood to be bounded at %d calls, got %d", maxPDFFormCallsPerPage, got)
 	}
 }

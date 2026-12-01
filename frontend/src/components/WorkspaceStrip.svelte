@@ -133,7 +133,7 @@
         class="ws-conn-dot"
         class:is-remote={isRemote}
         aria-hidden="true"
-        title={isRemote ? '원격 Read-Only 미러 연결됨' : '로컬 작업 폴더 연결됨'}
+        title={isRemote ? '원격 미러 연결됨 (원본 코드·데이터 비수정)' : '로컬 작업 폴더 연결됨 (원본 코드·데이터 비수정)'}
       ></span>
       <span class="ground-badge mono" title={`현재 그라운딩 대상 (${grounding?.kind || 'local_fs'})`}>
         {displayLabel}
@@ -198,7 +198,7 @@
           RULES {autoLoadWorkspaceRules ? ruleFiles.length : 'OFF'}
         </button>
       {/if}
-      <span class="ro-badge mono" title="프로젝트 파일은 Read-Only 경계로 보호됩니다">RO</span>
+      <span class="ro-badge mono" title="원본 코드·로컬 데이터 비수정 (승인된 산출물만 격리 저장)">비수정</span>
       <span class="file-count mono" title="Denylist 제외 후 인덱싱된 파일 수">
         {workspace.totalFiles}{workspace.truncated ? '+' : ''}
       </span>
@@ -351,7 +351,7 @@
   {:else}
     <div class="ws-info">
       <span class="ws-empty">연결된 폴더 없음</span>
-      <span class="ro-badge mono">READ-ONLY</span>
+      <span class="ro-badge mono" title="원본 코드·로컬 데이터 비수정">원본 비수정</span>
     </div>
     <div class="ws-actions">
       <button type="button" class="ws-btn" {disabled} onclick={onSelectWorkspace}>

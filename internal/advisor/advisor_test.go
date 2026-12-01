@@ -1166,3 +1166,74 @@ func TestSkillsLayer6PrefixInvarianceProgressiveDisclosureAndSecurity(t *testing
 		t.Fatalf("expected 'SKILL · go-audit' run state detail, got %v", seenStates)
 	}
 }
+
+func TestAdvisorSearchTextRegexContextAndListDirNewDocs(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(dir, "sub"), 0o755)
+	_ = os.WriteFile(filepath.Join(dir, "sub/code.go"), []byte("package sub\n// before line\nfunc TargetToken99() {}\n// after line\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "slides.pptx"), []byte("PK\x03\x04dummy"), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "report.hwpx"), []byte("PK\x03\x04dummy"), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "analysis.ipynb"), []byte(`{"cells":[]}`), 0o644)
+
+	ws, err := workspace.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+
+	prov := &scriptedProvider{
+		fn: func(ctx context.Context, idx int, req llm.ChatRequest, cb llm.StreamCallbacks) (llm.ChatResponse, error) {
+			switch idx {
+			case 1:
+				return llm.ChatResponse{
+					ToolCalls: []llm.ToolCall{
+						{ID: "t1", Name: "list_dir", ArgsJSON: `{"path":""}`},
+						{ID: "t2", Name: "search_text", ArgsJSON: `{"query":"TargetToken[0-9]+","regex":true,"path_prefix":"sub","context_lines":1}`},
+						{ID: "t3", Name: "search_text", ArgsJSON: `{"query":"[bad","regex":true}`},
+					},
+				}, nil
+			default:
+				var listOut, searchOk, searchBad string
+				for _, m := range req.Messages {
+					if m.ToolResult == nil {
+						continue
+					}
+					switch m.ToolResult.CallID {
+					case "t1":
+						listOut = m.ToolResult.Content
+					case "t2":
+						searchOk = m.ToolResult.Content
+					case "t3":
+						if !m.ToolResult.IsError {
+							t.Fatalf("expected bad regex call t3 to mark IsError=true")
+						}
+						searchBad = m.ToolResult.Content
+					}
+				}
+				for _, doc := range []string{"slides.pptx", "report.hwpx", "analysis.ipynb"} {
+					if !strings.Contains(listOut, doc) || !strings.Contains(listOut, "MEDIA/DOC: attach explicitly") {
+						t.Fatalf("expected %s flagged as explicit-attach doc in list_dir:\n%s", doc, listOut)
+					}
+				}
+				if !strings.Contains(searchOk, "sub/code.go:2- // before line") || !strings.Contains(searchOk, "sub/code.go:3: func TargetToken99()") || !strings.Contains(searchOk, "sub/code.go:4+ // after line") {
+					t.Fatalf("expected context_lines output in t2, got:\n%s", searchOk)
+				}
+				if !strings.Contains(searchBad, "invalid regex pattern") {
+					t.Fatalf("expected regex syntax error in t3, got: %q", searchBad)
+				}
+				return llm.ChatResponse{Text: "Verified tools", FinishReason: "STOP"}, nil
+			}
+		},
+	}
+
+	res, err := ExecuteTurn(context.Background(), TurnRequest{
+		Workspace:  ws,
+		Provider:   prov,
+		ProviderID: session.ProviderGemini,
+		Model:      session.ModelSpec{Provider: session.ProviderGemini, ID: "m", InputTokenLimit: 100000, SupportsTools: true},
+		UserPrompt: "Check docs and search",
+	}, TurnCallbacks{})
+	if err != nil || res.AssistantText != "Verified tools" {
+		t.Fatalf("ExecuteTurn failed: res=%+v err=%v", res, err)
+	}
+}

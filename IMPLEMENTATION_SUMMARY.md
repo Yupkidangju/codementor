@@ -1,6 +1,6 @@
 # CodeMentor Implementation Summary (`IMPLEMENTATION_SUMMARY.md`)
 
-**문서 버전:** `0.6.0`  
+**문서 버전:** `0.7.0`  
 **기준 명세:** [spec.md](spec.md), [designs.md](designs.md), [DESIGN_DECISIONS.md](DESIGN_DECISIONS.md)
 
 ---
@@ -11,7 +11,7 @@
    - 최상단 `CODEMENTOR_ASKPASS_MODE == "1"` 분기 시 즉시 루프백 `GIT_ASKPASS` 응답 출력 후 종료(`RunAskPassClient` + `ZeroBytes`).
    - `%LOCALAPPDATA%\CodeMentor\` 경로 확보 및 Redacted 로거 초기화.
    - `SecretStore`(`dpapi_windows.go`)가 `HKCU\Software\CodeMentor\InstallSalt`를 읽거나 최초 실행 시 32바이트 난수 솔트를 생성한다.
-   - `config.json`, `model_cache.json`, `handoff_registry.json` 로드 후 `420 × 680 px` Wails v3 `WebviewWindow`를 생성하고 8개 서비스(`WorkspaceService`, `ConfigSecretService`, `SearchService`, `SkillService`, `GitService`, `ChatService`, `HandoffService`, `WindowService`)를 등록한다.
+   - `config.json`, `model_cache.json`, `handoff_registry.json` 로드 후 `420 × 680 px` Wails v3 `WebviewWindow`를 생성하고 9개 서비스(`WorkspaceService`, `ConfigSecretService`, `SearchService`, `SkillService`, `GitService`, `ChatService`, `HandoffService`, `WindowService`, `ExportService`)를 등록한다.
 2. **초기 설정 및 모델·검색·스킬·Git 조회 (`ConfigSecretService` / `SearchService` / `SkillService` / `GitService`)**:
    - UI가 `GetConfig()`와 `GetSecretStatuses()`를 호출해 키 등록 여부만 확인한다(평문 미전달).
    - 사용자가 API 키/검색 키/Git PAT/SSH 패스프레이즈를 입력하면 DPAPI + Entropy로 암호화해 `vault.bin` v2(`llm:`, `search:`, `git:pat:`, `git:ssh_passphrase:`)에 기록하고, UI는 입력값과 미저장 시크릿 입력 상태를 즉시 소거한다.
@@ -36,18 +36,19 @@
 | 모듈 경로 | 핵심 책임 | 의존 대상 | 비의존(금지) 대상 |
 | --- | --- | --- | --- |
 | `internal/secret` | Windows DPAPI 암복호화, `HKCU` 솔트, `vault.bin` v2 네임스페이스 슬롯(`llm:`, `search:`, `git:`) & v1 무손실 자동 마이그레이션, JIT 복호화, `ZeroBytes`, 확장 `SecretRedactor` | `golang.org/x/sys/windows` | WebView, `workspace`, `handoff` |
-| `internal/workspace` | `os.OpenRoot` Read-Only 탐색, 리파스·ADS 차단, 정식 경로 재검증, `.gitignore`+Denylist, ProjectMap, `GroundingContext`(`local_fs`/`git_github`/`git_gitlab`/`git_custom`, `.git/HEAD` 읽기전용 힌트·`AGENTS.md`/`CLAUDE.md` `24 KiB` 수집), `OpenWithGrounding`, `read_file`/`search_text` | 표준 `os`, `io/fs` | 쓰기/삭제 syscall, LLM API |
+| `internal/workspace` | `os.OpenRoot` Read-Only 탐색, 리파스·ADS 차단, 정식 경로 재검증, `.gitignore`+Denylist, ProjectMap, `GroundingContext`(`local_fs`/`git_github`/`git_gitlab`/`git_custom`, `.git/HEAD` 읽기전용 힌트·`AGENTS.md`/`CLAUDE.md` `24 KiB` 수집), `OpenWithGrounding`, `read_file`(장문 1줄 Prefix 보존)/`search_text`(RE2·하위경로·문맥), 대용량 `CSV`/`TSV`/`JSON`/`LOG` 스마트 프리뷰(`structured_preview.go`) | 표준 `os`, `io/fs` | 쓰기/삭제 syscall, LLM API |
 | `internal/handoff` | `os.OpenRoot` 격리, 로컬 `_codementor_handoff/` 지연 생성 및 원격 `remote_handoffs/<wsHash>/` 분리 저장, `O_EXCL` 신규 작성, `handoff_registry.json`, 수정·삭제 SHA-256 충돌 검출 | `crypto/sha256`, `os` | 일반 프로젝트·클론 파일 경로 |
 | `internal/gitremote` | 3단 Git 환경 진단(`git.exe` → `gh`/`glab` CLI → SSH Agent/Vault), URL 정규화 & 호스트 바인딩, `GIT_ASKPASS` 일회성 Loopback IPC, 악성 레포 보안 플래그 & SSH TOFU(`known_hosts`), `repos/<repoKey>` 원자적 Shallow Mirror(`--depth 1`, `500 MiB` 상한) | `internal/secret`, `internal/session`, `internal/workspace` | URL/인자/임시파일 토큰 노출, `StrictHostKeyChecking=no`, 원격 commit/push |
 | `internal/search` | 무료 티어 웹 검색 5종(`exa`, `tavily`, `brave`, `serper`, `firecrawl`) 직접 REST 연동, `SearchCapabilities`, SSRF 가드(`IsPublicIP`/리다이렉트/다이얼 검증), 쿼리 `Sanitize`+`400`자·`12K`/`16K` 캡·`[UNTRUSTED WEB RESULT]` 래핑·Opt-in 폴백 | `internal/secret`, `internal/llm`, `internal/session` | 외부 검색 SDK, 파일시스템 쓰기 |
 | `internal/skills` | `agentskills.io` 표준 앱 전용 `SKILL.md` 파서·검증기(`gopkg.in/yaml.v3`), `%LOCALAPPDATA%\CodeMentor\skills\` `os.OpenRoot`+리파스 포인트 격리 저장소, 3단계 점진적 로딩(Catalog `8 KiB`/Body `32 KiB`/Resource `32 KiB` `references/`·`assets/`), `scripts/` 실행 영구 비활성, `allowed-tools` Read-Only 교집합, 2종 AI 바이브 초안 생성기(디스크 미기록) | `gopkg.in/yaml.v3`, `internal/llm`, `internal/session` | `scripts/` subprocess 실행, 리포 로컬 `.agents/skills`/`.claude/skills` 자동 로딩, Hand-off 승격 |
 | `internal/llm/catalog` | 3종 제공자 `/models` 동적 조회 및 `ModelSpec`(`supportsReasoning` 포함) 정규화 (Zero-Hardcoding) | `internal/secret`, `internal/llm` | 정적 모델 목록 상수 |
-| `internal/llm/multimodal` | 4-Tier 분류, 매직바이트 검증, Pure-Go OOXML 추출, HTTPS/오리진 검증 기반 Gemini Files API 업로드/폴링/삭제 | `archive/zip`, `encoding/xml`, `internal/secret` | 외부 CLI 프로세스, 무허가 파일 읽기 |
+| `internal/llm/multimodal` | 4-Tier 분류, 매직바이트 검증, Pure-Go OOXML(`.docx`/`.xlsx`/`.pptx`)·HWPX(`.hwpx`)·Jupyter(`.ipynb`)·PDF(`pdf_extract.go` 한국어 `ToUnicode`/CIDFont) 추출 + `CapExtractedDocument` 상한, 대용량 텍스트 스마트 프리뷰 연계, HTTPS/오리진 검증 기반 Gemini Files API 업로드/폴링/삭제 | `archive/zip`, `encoding/xml`, `internal/secret` | 외부 CLI 프로세스, 무허가 파일 읽기 |
+| `internal/export` | Pure-Go OOXML `.docx` 생성(`Malgun Gothic`/`Consolas`, PNG 임베드), `PNG`/`JPG` 매직·용량 검증, UNC/리파스 차단 Edge/Chrome 탐색 + 강제 CSP HTML `--headless=new --print-to-pdf` | `archive/zip`, `encoding/xml`, `image/png`, `internal/session` | 워크스페이스 자동 쓰기, LLM 도구 등록 |
 | `internal/llm/providers` | Gemini / Anthropic / OpenAI-compat SSE 스트리밍(오류·비정상 EOF 처리), 추론 파라미터/시그니처, 프롬프트 캐싱·Tool Call 직렬화 | `internal/llm`, `internal/secret` | 파일시스템 직접 접근 |
-| `internal/advisor` | 6-슬롯 계층 시스템 프롬프트(고정 Prefix ①~③ + 동적 Tail ④ 마스터 프롬프트 · ⑤ 웹 검색 · ⑥ 스킬 카탈로그/명시 힌트), 동적 `web_search` 스키마·조건부 `web_extract`, `read_skill`/`read_skill_resource`/`propose_skill_draft`, 턴별 Hand-off 이중 승인, 도구 상한(`8/48KiB`, 웹/스킬 ON `10/64KiB`, 동시 ON `12/80KiB`, 웹 `4`회) | `internal/workspace`, `internal/handoff`, `internal/search`, `internal/skills`, `internal/llm/*` | 워크스페이스 일반 파일 쓰기, 스킬 스크립트 실행 |
+| `internal/advisor` | 6-슬롯 계층 시스템 프롬프트(고정 Prefix ①~③ + 동적 Tail ④ 마스터 프롬프트 · ⑤ 웹 검색 · ⑥ 스킬 카탈로그/명시 힌트), 동적 `web_search` 스키마·조건부 `web_extract`, `read_skill`/`read_skill_resource`/`propose_skill_draft`, 턴별 Hand-off 이중 승인, 도구 상한(`8/48KiB`, 웹/스킬 ON `10/64KiB`, 동시 ON `12/80KiB`, 웹 `4`회) | `internal/workspace`, `internal/handoff`, `internal/search`, `internal/skills`, `internal/llm/*` | 워크스페이스 일반 파일 쓰기, 스킬 스크립트 실행, `ExportService` 도구 노출 |
 | `internal/session` | `%LOCALAPPDATA%\CodeMentor\` 내 설정(`SearchConfig`·`SkillsConfig`·`GitConfig`·`RecentRemoteRepos`)·확장 `Paths`(`skills/`, `repos/`, `remote_handoffs/`, `known_hosts`)·모델캐시·`prompt_profiles.json`·세션(`SearchReads`·`SkillReads` 포함)·텔레메트리 | `encoding/json`, `os` | 사용자 프로젝트 폴더 쓰기 |
-| `internal/app` | Wails v3 `8`개 서비스(`72` 메서드) 파사드(`SearchService` 6, `SkillService` 10, `GitService` 14 포함), 통합 모델 해석(`resolveModelTarget`), 백엔드 단일 예산(`EstimateTurnBudget`), `15`개 이벤트 송출 | 위 모든 `internal/*` | 비즈니스 로직 중복 구현 |
-| `frontend/src` | 스위스 컴팩트 UI, `WorkspaceStrip`(`LOCAL`/`GITHUB`/`GITLAB`/`GIT`·원격 브랜치 팝오버·`[↻]`·`[열기 ▾]`), `RemoteRepoModal`(URL/SSH TOFU), `ChatControlTelemetryBar`(`SEARCH`/`SKILLS`), `MessageItem`(`▸ SEARCH`·`▸ SKILL`·`Skill 초안 승인 카드`), `Composer` (`/` 스킬), `SkillAuthorModal`, `SettingsDrawer` 5탭(`모델`·`검색`·`스킬`·`Git`·`일반`) | `@wailsio/runtime`, Wails 생성 바인딩 | 평문 API 키·PAT 보관, 파일 IO |
+| `internal/app` | Wails v3 `9`개 서비스(`79` 메서드) 파사드(`SearchService` 6, `SkillService` 10, `GitService` 16, `ExportService` 4 포함), 통합 모델 해석(`resolveModelTarget`), 백엔드 단일 예산(`EstimateTurnBudget`), `15`개 이벤트 송출 | 위 모든 `internal/*` | 비즈니스 로직 중복 구현 |
+| `frontend/src` | 스위스 컴팩트 UI, `WorkspaceStrip`(`LOCAL`/`GITHUB`/`GITLAB`/`GIT`·원격 브랜치 팝오버·`[↻]`·`[열기 ▾]`), `RemoteRepoModal`(URL/SSH TOFU), `ChatControlTelemetryBar`(`SEARCH`/`SKILLS`/`[100%]` 배율 팝오버), `MessageItem`(`▸ SEARCH`·`▸ SKILL`·`Skill 초안 승인 카드`·`[복사 ▾]`·`[저장 ▾]`), `SelectionToolbar`, `Composer` (`/` 스킬), `SkillAuthorModal`, `SettingsDrawer` 5탭(`모델`·`검색`·`스킬`·`Git`·`일반`), `#codementor-print-stage` 격리 인쇄 | `@wailsio/runtime`, Wails 생성 바인딩 | 평문 API 키·PAT 보관, 파일 IO |
 
 ---
 
@@ -61,7 +62,8 @@
 - **`GitService`** *(Phase 3 / v0.6.0)*: `DiagnoseGitEnv`, `SaveGitConfig`, `SetGitHostPAT`, `DeleteGitHostPAT`, `SetSSHKeyPassphrase`, `DeleteSSHKeyPassphrase`, `TestGitHostConnection`, `OpenRemoteRepo`, `ConfirmSSHHostKey`, `SyncCurrentRemoteRepo`, `ListRemoteBranches`, `SwitchRemoteBranch`, `ListCachedRepos`, `DeleteCachedRepo`
 - **`ChatService`**: `EstimateTurnBudget`, `ListSessions`, `LoadSession`, `CreateSession`, `RenameSession`, `DeleteSession`, `SendMessage`, `CancelRun`, `CleanupRemoteFiles`
 - **`HandoffService`**: `ListHandoffDocs`, `ReadHandoffDoc`, `CreateHandoffDoc`, `UpdateHandoffDoc`, `DeleteHandoffDoc`, `ForceDeleteHandoffDoc`, `DraftHandoffFromSession`, `OpenHandoffFolder`
-- **`WindowService`**: `SetAlwaysOnTop`, `GetWindowState`
+- **`WindowService`**: `SetAlwaysOnTop`, `GetWindowState`, `SetContentScale`
+- **`ExportService`** *(v0.7.0 Phase 3 · UI 전용)*: `GetExportCapabilities`, `ExportDOCX`, `ExportImage`, `ExportPDF`
 
 ### 3.2 Wails v3 Event Channels (`internal/app/events.go`)
 - `codementor:chat:state` (`ChatStateEvent`)
@@ -86,14 +88,15 @@
 
 | 파일 | 상세 책임 |
 | --- | --- |
-| `main.go` | `CODEMENTOR_ASKPASS_MODE=1` 조기 종료 훅, `application.New`, `WebviewWindowOptions{Width: 420, Height: 680, MinWidth: 360, MinHeight: 540}`, 8개 서비스 등록, 종료 훅 연결 |
+| `main.go` | `CODEMENTOR_ASKPASS_MODE=1` 조기 종료 훅, `application.New`, `WebviewWindowOptions{Width: 420, Height: 680, MinWidth: 360, MinHeight: 540}`, 9개 서비스 등록, 종료 훅 연결 |
 | `internal/secret/dpapi_windows.go` | `CryptProtectData` / `CryptUnprotectData` Win32 호출, `copyAndFreeDataBlob` 비관리 메모리 소거(`clear`+`LocalFree`), `HKCU\Software\CodeMentor\InstallSalt` 관리 |
 | `internal/secret/zero.go` | `ZeroBytes(b []byte)` (`clear(b)` + `runtime.KeepAlive(b)`) |
 | `internal/secret/redactor.go` | 로그/에러/검색 쿼리 문자열에서 API 키·PAT·단일 토큰 URL·`ssh://user:pass@` 패턴 마스킹 (`[REDACTED]`) |
 | `internal/workspace/{root_fs,reparse_*}.go` | `os.OpenRoot` 래퍼, `ComputeRemoteWorkspaceHash`, ADS/후행 점·공백 차단, 세그먼트 리파스/심볼릭 차단, `EvalSymlinks` 정식 경로 재검사 |
 | `internal/workspace/filter.go` | Hard Denylist + `.gitignore` 매처 + 매직 바이트 기반 `AttachmentKind` 판별 |
 | `internal/workspace/scanner.go` | 최대 10,000 엔트리 트리 인덱싱, 깊이 4 / 2,000 tok `ProjectMap` 빌더(원격 경로 마스킹 & UTF-8 안전 절단) |
-| `internal/workspace/reader.go` | `read_file`(300라인/64 KiB), `search_text`(50건/3,000ms, UTF-8 안전 절단), `ReadBoundedMedia` 구현 |
+| `internal/workspace/reader.go` | `read_file`(300라인/64 KiB, 장문 1줄 Prefix 보존), `search_text`(RE2·하위경로·문맥 0~2줄, 50건/3,000ms, UTF-8 안전 절단), `ReadBoundedMedia` 구현 |
+| `internal/workspace/structured_preview.go` | 대용량 `CSV`/`TSV`/`JSON`/`LOG`(`> 16 KiB` 또는 `> 150줄`) 스키마·타입·요약·tail/에러 스마트 프리뷰(`<= 24 KiB`) 구현 |
 | `internal/handoff/{validator,reparse_*}.go` | 파일명 정규식(`YYYY-MM-DD_<slug>.md`), Windows 리파스 포인트·심볼릭 검사, 하위 경로 포함 검증 |
 | `internal/handoff/store.go` | `os.OpenRoot` 기반 `O_CREATE \| O_EXCL` 생성 및 실패 롤백, `handoff_registry.json` 원자적 갱신, 원격 `remote_handoffs/` 분리, 수정·삭제 SHA-256 충돌 검출 |
 | `internal/search/*.go` | 5종 무료 티어 검색 REST 어댑터(`exa`/`tavily`/`brave`/`serper`/`firecrawl`), `NewSSRFProtectedClient`, `ProbeExtractURLRedirects` |
@@ -101,12 +104,12 @@
 | `internal/gitremote/*.go` | URL 파싱/SSH 사용자명 주입 차단, `ValidateCustomGitPath`/`ValidateSSHKeyPath`, 호스트 바인딩 `AskPassServer`, `GIT_CONFIG_GLOBAL`/보안 플래그, SSH TOFU, `--depth 1` 원자적 미러 |
 | `internal/llm/http_client.go` | TLS 1.2+, `CheckSafeRedirect`(다운그레이드 차단 + 오리진 불일치 인증·검색 헤더 제거), `ValidateFollowUpTransferURL`, 루프백 예외 검증 |
 | `internal/llm/catalog/*.go` | `gemini_catalog.go`, `anthropic_catalog.go`, `openai_catalog.go` API 응답 → `ModelSpec` 변환 |
-| `internal/llm/multimodal/office_extract.go` | Pure-Go `.docx`(`word/document.xml`) & `.xlsx`(`xl/workbook.xml`, `xl/sharedStrings.xml`, `xl/worksheets/sheet*.xml`) 추출 + Zip-Bomb 방어 |
+| `internal/llm/multimodal/office_extract.go` | Pure-Go `.docx`/`xlsx`/`.pptx`/`.hwpx`/`.ipynb` 추출, `CapExtractedDocument` (`64 KiB`/가용 예산 40% 연동·하한 `8 KiB`) + Zip-Bomb 방어 |
 | `internal/llm/multimodal/gemini_files.go` | `POST /upload/v1beta/files` Resumable Upload, `ACTIVE` 폴링, `DELETE` 정리 |
 | `internal/advisor/loop.go` | `SendMessage` 비동기 파이프라인, 6-슬롯 계층 & Prefix Pinning, Read-Only/웹/스킬/Hand-off Tool 루프(`8`~`12`회), 적응형 추론 폴백, 취소 컨텍스트 관리 |
-| `frontend/src/styles/tokens.css` | `designs.md` §4의 모든 CSS 변수 단일 정의 |
-| `frontend/src/lib/{bridge,tokens,markdown,richRender}.ts` | Wails `8` 서비스·`15` 이벤트 래퍼, 토큰·캐시·컨텍스트 점유율 계산, `markdown-it`+`DOMPurify`+`highlight.js`+`KaTeX`+`Mermaid`+`Chart.js` 오프라인 렌더러 |
-| `frontend/src/components/` | `HeaderBar`, `WorkspaceStrip`, `ChatControlTelemetryBar`, `MessageFeed`, `MessageItem`, `Composer`, `VisualZoomModal`, `SkillAuthorModal`, `RemoteRepoModal`, `FilesDrawer`, `HandoffDrawer`, `SessionsDrawer`, `SettingsDrawer` |
+| `frontend/src/styles/tokens.css` | `designs.md` §4의 모든 CSS 변수 및 `--content-scale` 콘텐츠 전용 배율 토큰 정의 |
+| `frontend/src/lib/{bridge,clipboard,exportCapture,tokens,markdown,richRender}.ts` | Wails `9` 서비스·`15` 이벤트 래퍼, 2-모드/원문/TSV 클립보드, DOCX 블록/2x 이미지/A4 인쇄 내보내기 캡처, 토큰·캐시·컨텍스트 점유율 계산, `markdown-it`+`DOMPurify`+`highlight.js`+`KaTeX`+`Mermaid`+`Chart.js` 오프라인 렌더러 |
+| `frontend/src/components/` | `HeaderBar`, `WorkspaceStrip`, `ChatControlTelemetryBar`, `MessageFeed`, `MessageItem`, `Composer`, `SelectionToolbar`, `VisualZoomModal`, `SkillAuthorModal`, `RemoteRepoModal`, `FilesDrawer`, `HandoffDrawer`, `SessionsDrawer`, `SettingsDrawer` |
 
 ---
 

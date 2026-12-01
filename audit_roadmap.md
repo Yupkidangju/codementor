@@ -1,6 +1,6 @@
 # CodeMentor Audit & Phase Gate Roadmap (`audit_roadmap.md`)
 
-**문서 버전:** `0.6.0`  
+**문서 버전:** `0.7.0`  
 **기준 표준:** [AI_AUDIT_DOC_STANDARD.md](AI_AUDIT_DOC_STANDARD.md), [AI_IMPLEMENTATION_DOC_STANDARD.md](AI_IMPLEMENTATION_DOC_STANDARD.md)
 
 ---
@@ -9,7 +9,7 @@
 
 ### 1.1 일관성 감사 (Consistency Audit)
 모든 Phase 게이트 통과 시 아래 4항목을 교차 검증한다.
-1. `spec.md` §11의 **8개 Wails 서비스**·`15`개 이벤트명(`74`개 공개 서비스 메서드 포함)이 `internal/app/` 및 `frontend/src/lib/bridge.ts`·`frontend/bindings/`와 1:1 일치하는가?
+1. `spec.md` §11의 **9개 Wails 서비스**·`15`개 이벤트명(`79`개 공개 서비스 메서드 포함)이 `internal/app/` 및 `frontend/src/lib/bridge.ts`·`frontend/bindings/`와 1:1 일치하는가?
 2. `designs.md` §4의 CSS 토큰 hex 값과 창 크기(`420×680`, 최소 `360×540`)가 `frontend/src/styles/tokens.css` 및 `main.go`와 일치하는가?
 3. `spec.md` §13의 토큰 추정 및 컨텍스트 예산 수식이 Go(`token_estimator.go`)와 TS(`tokens.ts`)에서 동일한 결과를 산출하는가?
 4. 코드에 하드코딩된 모델 목록이나 모델명 기반 스펙 추측 테이블이 0건인가?
@@ -133,6 +133,28 @@
   2. `internal/app/...`: `SwitchRemoteBranch` 실패 무폴백 전파(`XPF-F004`), Windows 열린 `os.Root` 핸들 교체 안전성 및 `SendMessage` 직렬화(`-race` 0건), `/skill` 단독 전송, `OpenHandoffFolder` 로컬 `createIfMissing=false`(`XPF-F005`), 구버전 원격 기록 부분 승계 시 `LegacyMigrationWarning` + `ERR_LEGACY_MIGRATION_PARTIAL` 보고 및 잠금 해제 후 재시도 일관성.
   3. 전체 게이트: `go vet ./...`, `go test -count=1 ./internal/...`, `go test -race -count=1 ./internal/...` (`CGO_ENABLED=1`), `frontend` `check`/`test`/`build`, `.\build.ps1`, WebView2 `420×680`·`360×540` 가로 스크롤 0건.
 
+### v0.7.0 Phase 1 (`v0.6.1`): 원본 비수정 정비 + Pure-Go 문서 추출 + 스마트 프리뷰 + Grep 보강
+- **목표**: 외부 Go 의존성 `0`개 추가 원칙 하에 `.pptx`/`.hwpx`/`.ipynb` 추출기, `CapExtractedDocument` 예산 연동 상한, 대용량 `CSV`/`TSV`/`JSON`/`LOG` 스마트 프리뷰, `read_file` 장문 1줄 수정, `search_text` `regex`/`path_prefix`/`context_lines`를 구현한다.
+- **검증 포인트 (Exit Gate)**:
+  1. `PPTX` 슬라이드 숫자 정렬(`slide2` < `slide10`)·표·발표자 노트 추출, `HWPX` `mimetype`/섹션/중첩 표 평탄화, `IPYNB` base64 이미지/HTML 제거 및 Zip-Bomb/스푸핑 거부 검증.
+  2. `CapExtractedDocument` `64 KiB`/저사양 40%(`>= 8 KiB`) UTF-8 절단, 대용량 `CSV`/`TSV`/`JSON`/`LOG` 프리뷰 `EstimateSingleAttachment`↔`PrepareAttachments` 일치, `read_file` 1줄 100 KiB 비-0바이트 반환, `search_text` RE2/경로 탈출 차단 검증.
+  3. 전체 게이트: `go vet ./...`, `go test -count=1 ./internal/...`, `go test -race -count=1 ./internal/...`, `frontend` `check`/`test`/`build`, `.\build.ps1`.
+
+### v0.7.0 Phase 2 (`v0.6.2`): 콘텐츠 텍스트 배율(`50%~200%`) + 2-모드/TSV 복사 + 드래그 선택 바
+- **목표**: 상단 크롬·드로어 헤더를 고정한 채 콘텐츠 텍스트 배율(`--content-scale`, `50%~200%`)을 영속 저장하고, `clipboard.ts` 기반 2-모드(서식 HTML/표 정렬 텍스트)+원문+표 `TSV` 복사 및 `SelectionToolbar`를 구현한다.
+- **검증 포인트 (Exit Gate)**:
+  1. `WindowService.SetContentScale` 10단위 정규화(`50..200`) 및 `config.json` 왕복 영속화 + `GetWindowState` 검증.
+  2. `test-clipboard.mjs` (`jsdom` + `DOMPurify`): 인라인 CSS·`<script>`/버튼 제거, `eastAsianWidth` 기반 한글/ASCII 혼용 표 `|` 정렬, Markdown 기호 제거, `extractTableTSV` 검증.
+  3. `50%`·`100%`·`200%` 배율에서 WebView2 `420×680` 및 `360×540` 가로 스크롤 0건, 팝오버/선택 바 상호 배타성, 전체 Go/Frontend/EXE 게이트 통과.
+
+### v0.7.0 Phase 3 (`v0.7.0` 릴리스): UI 전용 내보내기(`DOCX`/`PNG·JPG`/`PDF`) + 한국어 PDF 텍스트 추출
+- **목표**: LLM 도구에 미노출되는 `ExportService` 4메서드(OS `SaveFileDialog` 전용)와 스파이크 게이트 통과 Pure-Go 한국어 PDF 텍스트 추출(`pdf_extract.go`)을 완성한다.
+- **검증 포인트 (Exit Gate)**:
+  1. `ExportDOCX`: 생성 `.docx`를 `archive/zip` + `multimodal.ExtractDocx` 왕복 검증(한글·표·코드·검증된 PNG 임베드·XML 1.0 제어문자 정화).
+  2. `ExportImage`: 매직 바이트 불일치 및 `25 MiB` 초과 거부 + `AtomicWriteFile` 정상 저장 검증.
+  3. `ExportPDF`: `<script>`/`on*`/`javascript:` 제거, CSP 메타 주입, `tmp_export/` 즉시 정리, 미탐지 시 `FallbackPrintRequired: true` 및 Edge/Chrome 헤드리스 실제 PDF 생성 검증.
+  4. `AdvisorToolDefsWithOptions`에 `ExportService` 관련 도구 0건, Pure-Go PDF 추출(Chrome/Word/한컴 한국어 PDF + `ERR_PDF_SCANNED_NO_TEXT` + Zlib 폭탄 거부), 전체 Go/`-race`/Frontend/`.\build.ps1`/WebView2 게이트 통과.
+
 ---
 
 ## 3. 체크포인트 판정 정책 (Checkpoint Policy)
@@ -154,3 +176,7 @@
 | `RISK-06` | v0.4.0–v0.6.0 | 수용(External Limit) | `web_extract` 페이월·봇 차단 실패 시 명확한 오류 문자열 반환 및 타 검색 결과 우회 |
 | `RISK-07` | v0.6.0 | 완화됨 | `git`/`gh`/`glab` 버전 차이 대비 `--version` 진단·타임아웃(`5s`/`120s`) 및 자체 PAT/SSH 분기 제공 |
 | `RISK-08` | v0.6.0 | 완화됨 | `MaxRepoSizeMiB` (`100~2048 MiB`, 기본 `500 MiB`) 상한 초과 시 캐시 즉시 폐기 및 캐시 정리 UI 제공 |
+| `RISK-09` | v0.7.0 | 완화됨 | 한국어 PDF 스파이크(Chrome/Word/한컴 100%) 통과 + 스캔/암호화 PDF `ERR_PDF_SCANNED_NO_TEXT`/`ERR_PDF_ENCRYPTED` 안내 및 네이티브 PDF 모델 자동 우선 유지 |
+| `RISK-10` | v0.7.0 | 완화됨 | 2x PNG/JPG 단일 이미지 캡처 시 `16,384 px` 높이 상한 사전 검사 및 장문 `PDF`/`DOCX` 전환 안내 |
+| `RISK-11` | v0.7.0 | 완화됨 | Edge/Chrome 미설치 Windows 환경에서도 `FallbackPrintRequired`로 `#codementor-print-stage` + `window.print()` 제공 |
+| `RISK-12` | v0.8.0+ | 설계 고정 | 차기 Agent Browser 도입 시 외부 웹 SSRF 엄격 차단 vs 사용자 명시 루프백 오리진 2-모드 격리 선행 고정 |

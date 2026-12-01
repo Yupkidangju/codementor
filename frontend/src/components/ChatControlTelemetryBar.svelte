@@ -35,12 +35,14 @@
     searchCaps?: SearchCapabilities[];
     searchStatuses?: SlotStatus[];
     skills?: SkillMeta[];
+    contentScalePct?: number;
     disabled: boolean;
     onSelectModel: (provider: ProviderID, modelId: string) => void;
     onSelectReasoning: (level: ReasoningLevel) => void;
     onSelectPromptProfile?: (profileId: string) => void;
     onSelectSearchEngine?: (engineId: string) => void;
     onToggleSkill?: (name: string, enabled: boolean) => void;
+    onChangeContentScale?: (pct: number) => void;
     onOpenSkillsSettings?: () => void;
     onOpenSettings: () => void;
   }
@@ -62,12 +64,14 @@
     searchCaps = [],
     searchStatuses = [],
     skills = [],
+    contentScalePct = 100,
     disabled,
     onSelectModel,
     onSelectReasoning,
     onSelectPromptProfile,
     onSelectSearchEngine,
     onToggleSkill,
+    onChangeContentScale,
     onOpenSkillsSettings,
     onOpenSettings,
   }: Props = $props();
@@ -86,7 +90,12 @@
 
   let detailsOpen = $state(false);
   let skillsPopoverOpen = $state(false);
+  let scalePopoverOpen = $state(false);
   let enabledSkillCount = $derived(skills.filter((s) => s.enabled && s.valid).length);
+
+  function clampScale(next: number): number {
+    return Math.min(200, Math.max(50, Math.round(next / 10) * 10));
+  }
 
   function isProviderUsable(p: ProviderID): boolean {
     if (secretStatuses.some((s) => s.provider === p && s.configured)) {
@@ -279,7 +288,10 @@
         {disabled}
         onclick={() => {
           skillsPopoverOpen = !skillsPopoverOpen;
-          if (skillsPopoverOpen) detailsOpen = false;
+          if (skillsPopoverOpen) {
+            detailsOpen = false;
+            scalePopoverOpen = false;
+          }
         }}
         title="활성 전역 스킬 빠르게 켜고 끄기 (다음 턴 Layer 6 즉시 반영)"
       >
@@ -287,28 +299,50 @@
       </button>
     </div>
 
-    <button
-      type="button"
-      class="telemetry-btn mono"
-      aria-expanded={detailsOpen}
-      onclick={() => {
-        detailsOpen = !detailsOpen;
-        if (detailsOpen) skillsPopoverOpen = false;
-      }}
-      title="클릭하여 세션 토큰·캐시·웹 검색 상세 내역 보기"
-    >
-      <span class="t-ctx" class:warn={ctxPct >= 75 && ctxPct < 90} class:err={ctxPct >= 90}>
-        CTX {ctxPct}%
-      </span>
-      <span class="t-sep" aria-hidden="true">│</span>
-      <span class="t-io">
-        IN {formatTokenCount(inToks)}
-      </span>
-      <span class="t-sep" aria-hidden="true">│</span>
-      <span class="t-cache" class:hit={cacheRead > 0}>
-        CACHE {hitPct}%
-      </span>
-    </button>
+    <div class="row2-right">
+      <button
+        type="button"
+        class="telemetry-btn mono"
+        aria-expanded={detailsOpen}
+        onclick={() => {
+          detailsOpen = !detailsOpen;
+          if (detailsOpen) {
+            skillsPopoverOpen = false;
+            scalePopoverOpen = false;
+          }
+        }}
+        title="클릭하여 세션 토큰·캐시·웹 검색 상세 내역 보기"
+      >
+        <span class="t-ctx" class:warn={ctxPct >= 75 && ctxPct < 90} class:err={ctxPct >= 90}>
+          CTX {ctxPct}%
+        </span>
+        <span class="t-sep t-sep-io" aria-hidden="true">│</span>
+        <span class="t-io">
+          IN {formatTokenCount(inToks)}
+        </span>
+        <span class="t-sep" aria-hidden="true">│</span>
+        <span class="t-cache" class:hit={cacheRead > 0}>
+          CACHE {hitPct}%
+        </span>
+      </button>
+
+      <button
+        type="button"
+        class="scale-chip mono"
+        class:scale-custom={contentScalePct !== 100}
+        aria-expanded={scalePopoverOpen}
+        onclick={() => {
+          scalePopoverOpen = !scalePopoverOpen;
+          if (scalePopoverOpen) {
+            detailsOpen = false;
+            skillsPopoverOpen = false;
+          }
+        }}
+        title="본문 텍스트 크기 배율 (50% ~ 200%, 단축키 Ctrl + = / - / 0)"
+      >
+        {contentScalePct}%
+      </button>
+    </div>
   </div>
 
   <div class="ctx-gauge-track" aria-hidden="true">
@@ -399,6 +433,55 @@
           {/each}
         </ul>
       {/if}
+    </div>
+  {/if}
+
+  {#if scalePopoverOpen}
+    <div class="telemetry-popover scale-popover mono" role="dialog" aria-label="본문 텍스트 크기 배율">
+      <div class="pop-head">
+        <span>CONTENT SCALE ({contentScalePct}%)</span>
+        <div class="pop-head-actions">
+          <button
+            type="button"
+            class="pop-close"
+            disabled={contentScalePct === 100}
+            onclick={() => onChangeContentScale?.(100)}
+          >
+            100%
+          </button>
+          <button type="button" class="pop-close" onclick={() => (scalePopoverOpen = false)}>닫기</button>
+        </div>
+      </div>
+      <div class="scale-controls">
+        <button
+          type="button"
+          class="scale-step-btn"
+          disabled={contentScalePct <= 50}
+          onclick={() => onChangeContentScale?.(clampScale(contentScalePct - 10))}
+          aria-label="텍스트 배율 10% 축소"
+        >
+          -
+        </button>
+        <input
+          type="range"
+          min="50"
+          max="200"
+          step="10"
+          value={contentScalePct}
+          oninput={(ev) => onChangeContentScale?.(clampScale(Number((ev.currentTarget as HTMLInputElement).value)))}
+          aria-label="본문 텍스트 크기 배율 슬라이더"
+        />
+        <button
+          type="button"
+          class="scale-step-btn"
+          disabled={contentScalePct >= 200}
+          onclick={() => onChangeContentScale?.(clampScale(contentScalePct + 10))}
+          aria-label="텍스트 배율 10% 확대"
+        >
+          +
+        </button>
+      </div>
+      <div class="scale-hint">상단 바·드로어 헤더는 고정되며 대화·미리보기·입력창 텍스트만 비례 조절됩니다.</div>
     </div>
   {/if}
 </section>
@@ -522,9 +605,42 @@
 
   @media (max-width: 390px) {
     .t-io,
-    .t-sep:first-of-type {
+    .t-sep-io {
       display: none;
     }
+  }
+
+  .row2-right {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 4px;
+    flex: 1;
+    min-width: 0;
+  }
+
+  .scale-chip {
+    height: 20px;
+    padding: 0 5px;
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--radius-xs);
+    background: var(--bg-surface);
+    font-size: 10px;
+    font-weight: 700;
+    color: var(--ink-secondary);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .scale-chip:hover {
+    border-color: var(--border-strong);
+    color: var(--ink-primary);
+  }
+
+  .scale-chip.scale-custom {
+    border-color: var(--accent-primary);
+    background: var(--accent-tint);
+    color: var(--accent-primary);
   }
 
   .search-select.search-on {
@@ -722,5 +838,41 @@
     background: var(--status-warn-bg);
     color: var(--status-warn-ink);
     flex-shrink: 0;
+  }
+
+  .scale-controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .scale-controls input[type='range'] {
+    flex: 1;
+    min-width: 0;
+    accent-color: var(--accent-primary);
+  }
+
+  .scale-step-btn {
+    width: 24px;
+    height: 22px;
+    padding: 0;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-canvas);
+    color: var(--ink-primary);
+    font-weight: 700;
+    font-size: 13px;
+    flex-shrink: 0;
+  }
+
+  .scale-step-btn:hover:not(:disabled) {
+    border-color: var(--accent-primary);
+    color: var(--accent-primary);
+  }
+
+  .scale-hint {
+    margin-top: 6px;
+    font-size: 10px;
+    color: var(--ink-secondary);
+    line-height: 1.4;
   }
 </style>

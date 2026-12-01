@@ -8,10 +8,10 @@ info:
   companyName: "CodeMentor" # The name of the company
   productName: "CodeMentor" # The name of the application
   productIdentifier: "dev.codementor.app" # The unique product identifier
-  description: "Read-Only Local Workspace AI Advisor" # The application description
+  description: "Zero-Edit Workspace AI Advisor" # The application description
   copyright: "(c) 2026, CodeMentor" # Copyright text
-  comments: "Read-Only Local Workspace AI Advisor" # Comments
-  version: "0.6.0" # The application version
+  comments: "Zero-Edit Workspace AI Advisor" # Comments
+  version: "0.7.0" # The application version
   # cfBundleIconName: "appicon" # The macOS icon name in Assets.car icon bundles (optional)
   #                               # Should match the name of your .icon file without the extension
   #                               # If not set and Assets.car exists, defaults to "appicon"

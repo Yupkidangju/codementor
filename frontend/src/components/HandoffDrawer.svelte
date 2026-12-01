@@ -2,8 +2,14 @@
   import type { HandoffDocMeta } from '../../bindings/codementor/internal/handoff/models.js';
   import type { HandoffDraft } from '../../bindings/codementor/internal/app/index.js';
   import { bridge, extractErrorMessage } from '../lib/bridge.js';
+  import {
+    copyMarkdownRaw,
+    copyPlainTextPreservingTables,
+    copyRichHTML,
+  } from '../lib/clipboard.js';
+  import type { ExportFormat } from '../lib/exportCapture.js';
   import { renderMarkdown } from '../lib/markdown.js';
-  import { enhanceRichMarkdown, type VisualZoomPayload } from '../lib/richRender.js';
+  import { enhanceRichMarkdown, type BlockExportPayload, type VisualZoomPayload } from '../lib/richRender.js';
 
   interface Props {
     open: boolean;
@@ -16,6 +22,8 @@
     onClearDraft: () => void;
     onClearOpenDocId?: () => void;
     onZoomVisual?: (payload: VisualZoomPayload) => void;
+    onExportContent?: (format: ExportFormat, source: ParentNode, title: string) => void;
+    onExportBlock?: (payload: BlockExportPayload) => void;
     onClose: () => void;
   }
 
@@ -30,6 +38,8 @@
     onClearDraft,
     onClearOpenDocId,
     onZoomVisual,
+    onExportContent,
+    onExportBlock,
     onClose,
   }: Props = $props();
 
@@ -43,6 +53,59 @@
   let selectedRelPath = $state('');
   let expectedSha = $state('');
   let savedContent = $state('');
+  let previewEl: HTMLDivElement | null = $state(null);
+  let copyMenuOpen = $state(false);
+  let saveMenuOpen = $state(false);
+  let copied = $state(false);
+  let copyTimer: ReturnType<typeof setTimeout> | null = null;
+
+  $effect(() => {
+    if (!copyMenuOpen && !saveMenuOpen) return;
+    const onDocClick = () => {
+      copyMenuOpen = false;
+      saveMenuOpen = false;
+    };
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        copyMenuOpen = false;
+        saveMenuOpen = false;
+      }
+    };
+    document.addEventListener('click', onDocClick);
+    window.addEventListener('keydown', onEsc);
+    return () => {
+      document.removeEventListener('click', onDocClick);
+      window.removeEventListener('keydown', onEsc);
+    };
+  });
+
+  function renderHandoffSourceContainer(): HTMLElement {
+    if (previewMode && previewEl) return previewEl;
+    const tmp = document.createElement('div');
+    tmp.innerHTML = renderMarkdown(content);
+    return tmp;
+  }
+
+  async function copyHandoffMode(kind: 'rich' | 'plain' | 'raw') {
+    copyMenuOpen = false;
+    if (!content) return;
+    try {
+      if (kind === 'raw') {
+        await copyMarkdownRaw(content);
+      } else if (kind === 'plain') {
+        await copyPlainTextPreservingTables(renderHandoffSourceContainer(), content);
+      } else {
+        await copyRichHTML(renderHandoffSourceContainer(), content);
+      }
+      copied = true;
+      if (copyTimer) clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => {
+        copied = false;
+      }, 800);
+    } catch {
+      // Ignore transient clipboard rejection
+    }
+  }
   let savedTitle = $state('');
   let externalDrift = $state(false);
   let previewMode = $state(false);
@@ -366,6 +429,95 @@
             >
               미리보기
             </button>
+            <div class="copy-menu-wrap">
+              <button
+                type="button"
+                class="sm-btn"
+                disabled={!content}
+                aria-expanded={copyMenuOpen}
+                onclick={(e) => {
+                  e.stopPropagation();
+                  saveMenuOpen = false;
+                  copyMenuOpen = !copyMenuOpen;
+                }}
+              >
+                {copied ? '복사됨' : '복사 ▾'}
+              </button>
+              {#if copyMenuOpen}
+                <div class="copy-menu" role="menu">
+                  <button type="button" role="menuitem" onclick={() => void copyHandoffMode('rich')}>
+                    서식 복사 (Word·Notion)
+                  </button>
+                  <button type="button" role="menuitem" onclick={() => void copyHandoffMode('plain')}>
+                    텍스트 복사 (표 정렬)
+                  </button>
+                  <button type="button" role="menuitem" onclick={() => void copyHandoffMode('raw')}>
+                    Markdown 원문
+                  </button>
+                </div>
+              {/if}
+            </div>
+            {#if onExportContent}
+              <div class="copy-menu-wrap">
+                <button
+                  type="button"
+                  class="sm-btn"
+                  disabled={!content}
+                  aria-expanded={saveMenuOpen}
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    copyMenuOpen = false;
+                    saveMenuOpen = !saveMenuOpen;
+                  }}
+                >
+                  저장 ▾
+                </button>
+                {#if saveMenuOpen}
+                  <div class="copy-menu" role="menu">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onclick={() => {
+                        saveMenuOpen = false;
+                        onExportContent('docx', renderHandoffSourceContainer(), title || slug || 'handoff');
+                      }}
+                    >
+                      Word 문서 (.docx)
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onclick={() => {
+                        saveMenuOpen = false;
+                        onExportContent('pdf', renderHandoffSourceContainer(), title || slug || 'handoff');
+                      }}
+                    >
+                      PDF 문서 (.pdf)
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onclick={() => {
+                        saveMenuOpen = false;
+                        onExportContent('png', renderHandoffSourceContainer(), title || slug || 'handoff');
+                      }}
+                    >
+                      PNG 이미지 (.png)
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onclick={() => {
+                        saveMenuOpen = false;
+                        onExportContent('jpg', renderHandoffSourceContainer(), title || slug || 'handoff');
+                      }}
+                    >
+                      JPG 이미지 (.jpg)
+                    </button>
+                  </div>
+                {/if}
+              </div>
+            {/if}
           </div>
           {#if mode === 'new'}
             <button
@@ -400,8 +552,10 @@
 
         {#if previewMode}
           <div
+            bind:this={previewEl}
             class="preview-pane md-body"
-            use:enhanceRichMarkdown={{ contentKey: content, isStreaming: false, onZoom: onZoomVisual }}
+            data-selectable-content="true"
+            use:enhanceRichMarkdown={{ contentKey: content, isStreaming: false, onZoom: onZoomVisual, onExportBlock }}
           >
             <!-- eslint-disable-next-line svelte/no-at-html-tags -->
             {@html renderMarkdown(content)}
@@ -749,13 +903,54 @@
 
   .editor-toolbar {
     display: flex;
+    flex-wrap: wrap;
     justify-content: space-between;
     align-items: center;
+    gap: 6px;
   }
 
   .tab-pair {
     display: flex;
+    flex-wrap: wrap;
+    align-items: center;
     gap: 4px;
+  }
+
+  .copy-menu-wrap {
+    position: relative;
+  }
+
+  .copy-menu {
+    position: absolute;
+    top: calc(100% + 4px);
+    left: 0;
+    z-index: 20;
+    min-width: 158px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-strong);
+    box-shadow: var(--shadow-elevated);
+    display: flex;
+    flex-direction: column;
+  }
+
+  .copy-menu button {
+    border: 0;
+    border-bottom: 1px solid var(--border-hairline);
+    background: transparent;
+    padding: 5px 8px;
+    text-align: left;
+    font-size: 11px;
+    color: var(--ink-primary);
+    white-space: nowrap;
+  }
+
+  .copy-menu button:last-child {
+    border-bottom: 0;
+  }
+
+  .copy-menu button:hover {
+    background: var(--accent-tint);
+    color: var(--accent-primary);
   }
 
   .md-editor {
@@ -766,7 +961,7 @@
     padding: 8px;
     border: 1px solid var(--border-hairline);
     background: var(--bg-canvas);
-    font-size: 12px;
+    font-size: calc(12px * var(--content-scale, 1));
     line-height: 1.5;
   }
 

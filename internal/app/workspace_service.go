@@ -65,7 +65,7 @@ func (s *WorkspaceService) SelectWorkspace() (workspace.WorkspaceSummary, error)
 	}
 
 	dlg := a.Dialog.OpenFile().
-		SetTitle("대상 프로젝트 폴더 선택 (Read-Only)").
+		SetTitle("대상 프로젝트 폴더 선택 (원본 비수정)").
 		CanChooseDirectories(true).
 		CanChooseFiles(false)
 	if win := s.rt.window(); win != nil {

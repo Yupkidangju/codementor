@@ -1,14 +1,24 @@
 import DOMPurify from 'dompurify';
+import { extractTableTSV } from './clipboard.ts';
 
 export interface VisualZoomPayload {
   kind: 'mermaid' | 'chart';
   code: string;
 }
 
+export interface BlockExportPayload {
+  kind: 'code' | 'visual';
+  element: HTMLElement;
+  suggestedTitle: string;
+  clientX: number;
+  clientY: number;
+}
+
 export interface RichMarkdownActionOptions {
   contentKey: string;
   isStreaming?: boolean;
   onZoom?: (payload: VisualZoomPayload) => void;
+  onExportBlock?: (payload: BlockExportPayload) => void;
 }
 
 interface ChartLikeInstance {
@@ -274,6 +284,41 @@ export function enhanceRichMarkdown(node: HTMLElement, initialOpts: RichMarkdown
       setTimeout(() => {
         if (copyBtn.isConnected) copyBtn.textContent = '복사';
       }, 800);
+      return;
+    }
+
+    const tsvBtn = target.closest<HTMLButtonElement>('button[data-copy-action="table-tsv"]');
+    if (tsvBtn) {
+      const table = tsvBtn.closest('.md-table-wrap')?.querySelector<HTMLTableElement>('table');
+      if (table) {
+        const tsv = extractTableTSV(table);
+        navigator.clipboard?.writeText(tsv).catch(() => {});
+        tsvBtn.textContent = '복사됨';
+        setTimeout(() => {
+          if (tsvBtn.isConnected) tsvBtn.textContent = 'TSV';
+        }, 800);
+      }
+      return;
+    }
+
+    const exportBtn = target.closest<HTMLButtonElement>('button[data-export-block]');
+    if (exportBtn && opts.onExportBlock) {
+      const kind = exportBtn.getAttribute('data-export-block') === 'visual' ? 'visual' : 'code';
+      const blk = exportBtn.closest<HTMLElement>(kind === 'visual' ? '.md-visual-block' : '.md-code-block');
+      if (blk) {
+        const rect = exportBtn.getBoundingClientRect();
+        const label =
+          kind === 'visual'
+            ? blk.getAttribute('data-visual-kind') || 'diagram'
+            : blk.querySelector('.md-code-head span')?.textContent?.trim() || 'code';
+        opts.onExportBlock({
+          kind,
+          element: blk,
+          suggestedTitle: `codementor_${label}`,
+          clientX: Math.round(rect.right),
+          clientY: Math.round(rect.bottom + 4),
+        });
+      }
       return;
     }
 

@@ -2,23 +2,28 @@ package workspace
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"path"
+	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"codementor/internal/session"
 )
 
 const (
-	MaxReadLines       = 300
-	MaxReadBytes       = 64 * 1024
-	MaxSearchMatches   = 50
-	MaxSearchFileBytes = 1024 * 1024
+	MaxReadLines          = 300
+	MaxReadBytes          = 64 * 1024
+	MaxSearchMatches      = 50
+	MaxSearchFileBytes    = 1024 * 1024
+	MaxSearchRegexRunes   = 200
+	MaxSearchContextLines = 2
 )
 
 var (
@@ -39,15 +44,76 @@ type ReadFileResult struct {
 	Content    string `json:"content"`
 }
 
-// TextMatch represents a single line hit from SearchText.
+// TextMatch represents a single line hit from SearchText / SearchTextWithOptions.
 type TextMatch struct {
-	RelPath    string `json:"relPath"`
-	LineNumber int    `json:"lineNumber"`
-	Snippet    string `json:"snippet"`
+	RelPath       string   `json:"relPath"`
+	LineNumber    int      `json:"lineNumber"`
+	Snippet       string   `json:"snippet"`
+	ContextBefore []string `json:"contextBefore,omitempty"`
+	ContextAfter  []string `json:"contextAfter,omitempty"`
+}
+
+// SearchTextOptions configures SearchTextWithOptions behavior.
+type SearchTextOptions struct {
+	Query        string `json:"query"`
+	GlobFilter   string `json:"glob_filter,omitempty"`
+	Regex        bool   `json:"regex,omitempty"`
+	PathPrefix   string `json:"path_prefix,omitempty"`
+	ContextLines int    `json:"context_lines,omitempty"`
+}
+
+// readLinePrefix reads one logical line from r, storing up to maxKeep bytes (excluding trailing CR/LF)
+// without failing on arbitrarily long single lines, while counting the full line byte length.
+func readLinePrefix(r *bufio.Reader, maxKeep int) (prefix []byte, fullLen int, eof bool, err error) {
+	var buf []byte
+	for {
+		frag, rerr := r.ReadSlice('\n')
+		if len(frag) > 0 {
+			fullLen += len(frag)
+			if len(buf) < maxKeep+2 {
+				need := (maxKeep + 2) - len(buf)
+				if len(frag) > need {
+					buf = append(buf, frag[:need]...)
+				} else {
+					buf = append(buf, frag...)
+				}
+			}
+		}
+		if rerr == bufio.ErrBufferFull {
+			continue
+		}
+		if rerr != nil && !errors.Is(rerr, io.EOF) {
+			return nil, fullLen, false, rerr
+		}
+		if errors.Is(rerr, io.EOF) && fullLen == 0 {
+			return nil, 0, true, nil
+		}
+		break
+	}
+	if fullLen > 0 && len(buf) > 0 {
+		if buf[len(buf)-1] == '\n' {
+			buf = buf[:len(buf)-1]
+			fullLen--
+		}
+		if len(buf) > 0 && buf[len(buf)-1] == '\r' {
+			buf = buf[:len(buf)-1]
+			fullLen--
+		}
+	}
+	return buf, fullLen, false, nil
+}
+
+func clipSnippetUTF8(raw string, maxBytes int) string {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) <= maxBytes {
+		return trimmed
+	}
+	return string(TrimTrailingPartialUTF8([]byte(trimmed[:maxBytes]))) + "..."
 }
 
 // ReadFileLines reads a bounded 1-based line range from relPath via verified os.Root regular-file checks.
 // Enforces Hard Denylist, .gitignore, link/reparse block, binary detection, MaxReadLines (300), and MaxReadBytes (64 KiB).
+// Single lines exceeding MaxReadBytes return a UTF-8 safe prefix + notice instead of empty 0-byte output.
 func (w *Workspace) ReadFileLines(relPath string, startLine, endLine int) (ReadFileResult, error) {
 	if startLine <= 0 {
 		startLine = 1
@@ -78,29 +144,53 @@ func (w *Workspace) ReadFileLines(relPath string, startLine, endLine int) (ReadF
 		return ReadFileResult{}, fmt.Errorf("seek %s: %w", norm, err)
 	}
 
-	scanner := bufio.NewScanner(f)
-	// Allow long minified lines up to MaxSearchFileBytes before failing.
-	scanner.Buffer(make([]byte, 16*1024), MaxSearchFileBytes)
+	reader := bufio.NewReaderSize(f, 32*1024)
+	const singleLineNotice = "\n[single line truncated at 64 KiB]\n"
 
 	var out strings.Builder
 	lineNo := 0
 	actualStart := 0
 	actualEnd := 0
 	truncated := false
+	stopAppending := false
 
-	for scanner.Scan() {
+	for {
+		lineBytes, fullLineLen, eof, rerr := readLinePrefix(reader, MaxReadBytes)
+		if rerr != nil {
+			return ReadFileResult{}, fmt.Errorf("scan %s: %w", norm, rerr)
+		}
+		if eof {
+			break
+		}
 		lineNo++
 		if lineNo < startLine {
 			continue
 		}
-		if lineNo > endLine {
+		if stopAppending || lineNo > endLine {
 			truncated = true
 			continue
 		}
 
-		lineText := scanner.Text()
-		addLen := len(lineText) + 1
-		if out.Len()+addLen > MaxReadBytes {
+		addLen := fullLineLen + 1
+		if fullLineLen > MaxReadBytes || out.Len()+addLen > MaxReadBytes {
+			if out.Len() == 0 {
+				maxPrefix := MaxReadBytes - len(singleLineNotice)
+				if maxPrefix < 0 {
+					maxPrefix = MaxReadBytes
+				}
+				cut := lineBytes
+				if len(cut) > maxPrefix {
+					cut = cut[:maxPrefix]
+				}
+				cut = TrimTrailingPartialUTF8(cut)
+				actualStart = lineNo
+				actualEnd = lineNo
+				out.Write(cut)
+				out.WriteString(singleLineNotice)
+				truncated = true
+				stopAppending = true
+				continue
+			}
 			truncated = true
 			break
 		}
@@ -108,11 +198,8 @@ func (w *Workspace) ReadFileLines(relPath string, startLine, endLine int) (ReadF
 			actualStart = lineNo
 		}
 		actualEnd = lineNo
-		out.WriteString(lineText)
+		out.Write(lineBytes)
 		out.WriteByte('\n')
-	}
-	if err := scanner.Err(); err != nil {
-		return ReadFileResult{}, fmt.Errorf("scan %s: %w", norm, err)
 	}
 
 	return ReadFileResult{
@@ -129,11 +216,58 @@ func (w *Workspace) ReadFileLines(relPath string, startLine, endLine int) (ReadF
 // SearchText performs case-insensitive literal substring search across eligible text files.
 // Enforces Hard Denylist, .gitignore, 1 MiB/file cap, 50-match cap, and ctx deadline/cancellation.
 func (w *Workspace) SearchText(ctx context.Context, query string, globFilter string) ([]TextMatch, bool, error) {
-	q := strings.TrimSpace(query)
+	return w.SearchTextWithOptions(ctx, SearchTextOptions{
+		Query:      query,
+		GlobFilter: globFilter,
+	})
+}
+
+// SearchTextWithOptions performs case-insensitive literal or Go RE2 regex search across eligible text files
+// with optional path_prefix scoping and context_lines (0..2).
+func (w *Workspace) SearchTextWithOptions(ctx context.Context, opts SearchTextOptions) ([]TextMatch, bool, error) {
+	q := strings.TrimSpace(opts.Query)
 	if q == "" {
 		return nil, false, errors.New("search query must not be empty")
 	}
-	qLower := strings.ToLower(q)
+
+	var re *regexp.Regexp
+	qLower := ""
+	if opts.Regex {
+		if utf8.RuneCountInString(q) > MaxSearchRegexRunes {
+			return nil, false, fmt.Errorf("regex query exceeds max %d characters", MaxSearchRegexRunes)
+		}
+		var err error
+		re, err = regexp.Compile("(?i)" + q)
+		if err != nil {
+			return nil, false, fmt.Errorf("invalid regex pattern: %w", err)
+		}
+	} else {
+		qLower = strings.ToLower(q)
+	}
+
+	normPrefix := ""
+	if trimmedPref := strings.TrimSpace(opts.PathPrefix); trimmedPref != "" {
+		slashPref := strings.TrimPrefix(strings.ReplaceAll(trimmedPref, `\`, `/`), "./")
+		slashPref = strings.TrimRight(slashPref, "/")
+		if slashPref != "" && slashPref != "." {
+			validated, perr := NormalizeRelPath(slashPref)
+			if perr != nil {
+				return nil, false, perr
+			}
+			if IsHardDenied(validated) || w.isIgnored(validated, true) {
+				return nil, false, fmt.Errorf("%w: %s", ErrDeniedPath, validated)
+			}
+			normPrefix = validated
+		}
+	}
+
+	ctxLines := opts.ContextLines
+	if ctxLines < 0 {
+		ctxLines = 0
+	}
+	if ctxLines > MaxSearchContextLines {
+		ctxLines = MaxSearchContextLines
+	}
 
 	var matches []TextMatch
 	truncated := false
@@ -153,15 +287,18 @@ func (w *Workspace) SearchText(ctx context.Context, query string, globFilter str
 		if f.Kind != session.KindText || f.SizeBytes > MaxSearchFileBytes {
 			continue
 		}
-		if globFilter != "" {
-			okBase, _ := path.Match(globFilter, path.Base(f.RelPath))
-			okFull, _ := path.Match(globFilter, f.RelPath)
+		if normPrefix != "" && f.RelPath != normPrefix && !strings.HasPrefix(f.RelPath, normPrefix+"/") {
+			continue
+		}
+		if opts.GlobFilter != "" {
+			okBase, _ := path.Match(opts.GlobFilter, path.Base(f.RelPath))
+			okFull, _ := path.Match(opts.GlobFilter, f.RelPath)
 			if !okBase && !okFull {
 				continue
 			}
 		}
 
-		fileMatches, err := w.searchOneFile(ctx, f.RelPath, qLower, MaxSearchMatches-len(matches))
+		fileMatches, err := w.searchOneFileWithOptions(ctx, f.RelPath, qLower, re, ctxLines, MaxSearchMatches-len(matches))
 		if err != nil {
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				return matches, true, err
@@ -179,7 +316,14 @@ func (w *Workspace) SearchText(ctx context.Context, query string, globFilter str
 	return matches, truncated, nil
 }
 
-func (w *Workspace) searchOneFile(ctx context.Context, relPath string, qLower string, remaining int) ([]TextMatch, error) {
+func (w *Workspace) searchOneFileWithOptions(
+	ctx context.Context,
+	relPath string,
+	qLower string,
+	re *regexp.Regexp,
+	ctxLines int,
+	remaining int,
+) ([]TextMatch, error) {
 	if remaining <= 0 {
 		return nil, nil
 	}
@@ -203,12 +347,25 @@ func (w *Workspace) searchOneFile(ctx context.Context, relPath string, qLower st
 		return nil, err
 	}
 
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 16*1024), MaxSearchFileBytes)
-
+	reader := bufio.NewReaderSize(f, 32*1024)
 	var out []TextMatch
+	var beforeRing []string
+	type pendingMatch struct {
+		idx       int
+		remaining int
+	}
+	var pending []pendingMatch
 	lineNo := 0
-	for scanner.Scan() {
+	reachedCap := false
+
+	for {
+		lineBytes, _, eof, rerr := readLinePrefix(reader, MaxSearchFileBytes)
+		if rerr != nil {
+			return out, rerr
+		}
+		if eof {
+			break
+		}
 		lineNo++
 		if lineNo%200 == 0 {
 			select {
@@ -217,23 +374,66 @@ func (w *Workspace) searchOneFile(ctx context.Context, relPath string, qLower st
 			default:
 			}
 		}
-		line := scanner.Text()
-		if strings.Contains(strings.ToLower(line), qLower) {
-			snippet := strings.TrimSpace(line)
-			if len(snippet) > 200 {
-				snippet = string(TrimTrailingPartialUTF8([]byte(snippet[:200]))) + "..."
+
+		line := string(bytes.ToValidUTF8(lineBytes, []byte("")))
+		clipped := clipSnippetUTF8(line, 200)
+
+		if len(pending) > 0 {
+			nextPending := pending[:0]
+			for _, pm := range pending {
+				out[pm.idx].ContextAfter = append(out[pm.idx].ContextAfter, clipped)
+				pm.remaining--
+				if pm.remaining > 0 {
+					nextPending = append(nextPending, pm)
+				}
 			}
-			out = append(out, TextMatch{
+			pending = nextPending
+		}
+
+		if reachedCap {
+			if len(pending) == 0 {
+				break
+			}
+			continue
+		}
+
+		matched := false
+		if re != nil {
+			matched = re.MatchString(line)
+		} else {
+			matched = strings.Contains(strings.ToLower(line), qLower)
+		}
+		if matched {
+			m := TextMatch{
 				RelPath:    relPath,
 				LineNumber: lineNo,
-				Snippet:    snippet,
-			})
+				Snippet:    clipped,
+			}
+			if ctxLines > 0 && len(beforeRing) > 0 {
+				m.ContextBefore = append([]string(nil), beforeRing...)
+			}
+			out = append(out, m)
+			if ctxLines > 0 {
+				pending = append(pending, pendingMatch{idx: len(out) - 1, remaining: ctxLines})
+			}
 			if len(out) >= remaining {
-				break
+				reachedCap = true
+				if len(pending) == 0 {
+					break
+				}
+			}
+		}
+
+		if ctxLines > 0 {
+			if len(beforeRing) >= ctxLines {
+				copy(beforeRing, beforeRing[1:])
+				beforeRing[len(beforeRing)-1] = clipped
+			} else {
+				beforeRing = append(beforeRing, clipped)
 			}
 		}
 	}
-	return out, scanner.Err()
+	return out, nil
 }
 
 // InspectAttachment safely opens relPath via os.Root regular-file checks, reads the live

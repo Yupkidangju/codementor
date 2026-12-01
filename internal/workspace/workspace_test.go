@@ -694,3 +694,175 @@ func TestComputeRemoteWorkspaceHashForURLPortIsolation(t *testing.T) {
 		t.Fatalf("expected default HTTPS :443 unified with canonical github.com URL, got %q vs %q", hDefault, hCanonical)
 	}
 }
+
+func TestReadFileSingleLongLineUTF8SafeNonZero(t *testing.T) {
+	dir := t.TempDir()
+	// 100 KiB single-line minified JSON containing multi-byte Hangul UTF-8 runes across the 64 KiB boundary.
+	unit := `{"msg":"한글데이터검사",`
+	var line strings.Builder
+	line.WriteByte('{')
+	for line.Len() < 100*1024 {
+		line.WriteString(unit[1:])
+	}
+	line.WriteString(`"end":true}`)
+
+	if err := os.WriteFile(filepath.Join(dir, "minified.json"), []byte(line.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ws, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+
+	res, err := ws.ReadFileLines("minified.json", 1, 100)
+	if err != nil {
+		t.Fatalf("ReadFileLines: %v", err)
+	}
+	if res.BytesRead == 0 || len(res.Content) == 0 {
+		t.Fatalf("expected non-zero prefix for >64 KiB single-line file, got BytesRead=0")
+	}
+	if res.BytesRead > MaxReadBytes || !res.Truncated || res.StartLine != 1 || res.EndLine != 1 || res.TotalLines != 1 {
+		t.Fatalf("unexpected ReadFileResult bounds: Start=%d End=%d Total=%d Trunc=%v Bytes=%d",
+			res.StartLine, res.EndLine, res.TotalLines, res.Truncated, res.BytesRead)
+	}
+	if !utf8.ValidString(res.Content) {
+		t.Fatalf("expected valid UTF-8 truncated single line")
+	}
+	if !strings.Contains(res.Content, "[single line truncated at 64 KiB]") {
+		t.Fatalf("expected truncation notice, got tail: %q", res.Content[max(0, len(res.Content)-80):])
+	}
+}
+
+func TestStructuredPreviewThresholdsAndFormats(t *testing.T) {
+	dir := t.TempDir()
+
+	// 1. Small CSV (below 16 KiB and <= 150 lines) must NOT trigger smart preview.
+	smallCSV := "a,b\n1,2\n3,4\n"
+	_ = os.WriteFile(filepath.Join(dir, "small.csv"), []byte(smallCSV), 0o644)
+
+	// 2. Large CSV (>150 lines) triggers smart preview.
+	var bigCSV strings.Builder
+	bigCSV.WriteString("id,name,score,ok\n")
+	for i := 1; i <= 200; i++ {
+		fmt.Fprintf(&bigCSV, "%d,item_%d,%.1f,%v\n", i, i, float64(i)*0.5, i%2 == 0)
+	}
+	_ = os.WriteFile(filepath.Join(dir, "large.csv"), []byte(bigCSV.String()), 0o644)
+
+	// 3. Single-line 100 KiB minified JSON array triggers smart preview.
+	var jsonArr strings.Builder
+	jsonArr.WriteByte('[')
+	for i := 0; i < 2000; i++ {
+		if i > 0 {
+			jsonArr.WriteByte(',')
+		}
+		fmt.Fprintf(&jsonArr, `{"id":%d,"profile":{"role":"dev","active":true},"tags":["go"]}`, i)
+	}
+	jsonArr.WriteByte(']')
+	_ = os.WriteFile(filepath.Join(dir, "big.json"), []byte(jsonArr.String()), 0o644)
+
+	// 4. Large >2.2 MiB LOG triggers head+tail+error summary using EOF seek.
+	_ = os.WriteFile(filepath.Join(dir, ".gitignore"), []byte(""), 0o644)
+	var logBuf strings.Builder
+	logBuf.WriteString("INFO startup complete\n")
+	pad := strings.Repeat("X", 200)
+	for i := 0; i < 11500; i++ {
+		if i == 10 {
+			logBuf.WriteString("WARN early cache miss\n")
+		} else if i == 50 {
+			logBuf.WriteString("ERROR failed connecting to db timeout\n")
+		} else {
+			fmt.Fprintf(&logBuf, "INFO req=%d %s\n", i, pad)
+		}
+	}
+	logBuf.WriteString("FATAL unrecoverable shutdown marker\n")
+	_ = os.WriteFile(filepath.Join(dir, "app.log"), []byte(logBuf.String()), 0o644)
+
+	ws, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+
+	if _, used, err := ws.BuildStructuredPreview("small.csv"); err != nil || used {
+		t.Fatalf("expected small CSV not to use structured preview, got used=%v err=%v", used, err)
+	}
+
+	csvPrev, used, err := ws.BuildStructuredPreview("large.csv")
+	if err != nil || !used || !strings.Contains(csvPrev, "| 1 | id | number |") || !strings.Contains(csvPrev, "Data Rows: 200") {
+		t.Fatalf("unexpected large CSV preview (used=%v err=%v):\n%s", used, err, csvPrev)
+	}
+
+	jsonPrev, used, err := ws.BuildStructuredPreview("big.json")
+	if err != nil || !used || !strings.Contains(jsonPrev, "Top-Level: array") || !strings.Contains(jsonPrev, "Array Items: 2000") || !strings.Contains(jsonPrev, "- profile: object") {
+		t.Fatalf("unexpected large JSON preview (used=%v err=%v):\n%s", used, err, jsonPrev)
+	}
+
+	logPrev, used, err := ws.BuildStructuredPreview("app.log")
+	if err != nil || !used || !strings.Contains(logPrev, "FATAL unrecoverable shutdown marker") || !strings.Contains(logPrev, "INFO startup complete") || !strings.Contains(logPrev, "ERROR=1") {
+		t.Fatalf("unexpected >2MiB LOG preview (used=%v err=%v):\n%s", used, err, logPrev)
+	}
+}
+
+func TestSearchTextRegexPathPrefixContextAndValidation(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(dir, "internal/app"), 0o755)
+	_ = os.MkdirAll(filepath.Join(dir, "other"), 0o755)
+	_ = os.WriteFile(filepath.Join(dir, "internal/app/svc.go"), []byte("line1\nline2\nfunc HandleAuth123() {}\nline4\nline5\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "other/skip.go"), []byte("func HandleAuth999() {}\n"), 0o644)
+
+	ws, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+
+	// Regex + path_prefix + context_lines
+	matches, _, err := ws.SearchTextWithOptions(context.Background(), SearchTextOptions{
+		Query:        `handleauth[0-9]{3}`,
+		Regex:        true,
+		PathPrefix:   "internal/app",
+		ContextLines: 2,
+	})
+	if err != nil {
+		t.Fatalf("SearchTextWithOptions: %v", err)
+	}
+	if len(matches) != 1 || matches[0].RelPath != "internal/app/svc.go" || matches[0].LineNumber != 3 {
+		t.Fatalf("unexpected scoped regex matches: %+v", matches)
+	}
+	if len(matches[0].ContextBefore) != 2 || matches[0].ContextBefore[0] != "line1" || len(matches[0].ContextAfter) != 2 || matches[0].ContextAfter[1] != "line5" {
+		t.Fatalf("unexpected context lines: before=%+v after=%+v", matches[0].ContextBefore, matches[0].ContextAfter)
+	}
+
+	// Invalid regex returns clear error.
+	if _, _, err := ws.SearchTextWithOptions(context.Background(), SearchTextOptions{Query: `[unclosed`, Regex: true}); err == nil {
+		t.Fatal("expected error for invalid regex syntax")
+	}
+
+	// PathPrefix traversal & denied dir blocked.
+	if _, _, err := ws.SearchTextWithOptions(context.Background(), SearchTextOptions{Query: "a", PathPrefix: "../escape"}); !errors.Is(err, ErrPathEscape) {
+		t.Fatalf("expected ErrPathEscape for escaping path_prefix, got %v", err)
+	}
+	if _, _, err := ws.SearchTextWithOptions(context.Background(), SearchTextOptions{Query: "a", PathPrefix: ".git"}); !errors.Is(err, ErrDeniedPath) {
+		t.Fatalf("expected ErrDeniedPath for .git path_prefix, got %v", err)
+	}
+}
+
+func TestClassifyNewFormatsAndSpoofChecks(t *testing.T) {
+	if kind, _, ok := ClassifyFile("slides.pptx", []byte("PK\x03\x04...")); !ok || kind != session.KindOfficePptx {
+		t.Fatalf("expected KindOfficePptx, got kind=%s ok=%v", kind, ok)
+	}
+	if _, _, ok := ClassifyFile("spoof.pptx", []byte("plain text")); ok {
+		t.Fatal("expected spoofed pptx without ZIP magic to fail")
+	}
+	if kind, _, ok := ClassifyFile("doc.hwpx", []byte("PK\x03\x04...")); !ok || kind != session.KindOfficeHwpx {
+		t.Fatalf("expected KindOfficeHwpx, got kind=%s ok=%v", kind, ok)
+	}
+	if kind, _, ok := ClassifyFile("nb.ipynb", []byte(`{"cells":[],"nbformat":4}`)); !ok || kind != session.KindNotebookIpynb {
+		t.Fatalf("expected KindNotebookIpynb, got kind=%s ok=%v", kind, ok)
+	}
+	if _, _, ok := ClassifyFile("bad.ipynb", []byte("PNG\x00\x01binary")); ok {
+		t.Fatal("expected binary spoofed ipynb to fail")
+	}
+}

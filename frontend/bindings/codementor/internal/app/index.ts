@@ -3,6 +3,7 @@
 
 import * as ChatService from "./chatservice.js";
 import * as ConfigSecretService from "./configsecretservice.js";
+import * as ExportService from "./exportservice.js";
 import * as GitService from "./gitservice.js";
 import * as HandoffService from "./handoffservice.js";
 import * as SearchService from "./searchservice.js";
@@ -12,6 +13,7 @@ import * as WorkspaceService from "./workspaceservice.js";
 export {
     ChatService,
     ConfigSecretService,
+    ExportService,
     GitService,
     HandoffService,
     SearchService,

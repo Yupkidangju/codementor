@@ -2,6 +2,7 @@ import { Events } from '@wailsio/runtime';
 import {
   ChatService,
   ConfigSecretService,
+  ExportService,
   GitService,
   HandoffService,
   SearchService,
@@ -49,6 +50,7 @@ export type DrawerID = 'none' | 'files' | 'handoff' | 'sessions' | 'settings';
 export const bridge = {
   chat: ChatService,
   config: ConfigSecretService,
+  export: ExportService,
   git: GitService,
   handoff: HandoffService,
   search: SearchService,

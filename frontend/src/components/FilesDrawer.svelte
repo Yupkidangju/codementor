@@ -51,6 +51,12 @@
         return 'DOCX';
       case AttachmentKind.KindOfficeXlsx:
         return 'XLSX';
+      case AttachmentKind.KindOfficePptx:
+        return 'PPTX';
+      case AttachmentKind.KindOfficeHwpx:
+        return 'HWPX';
+      case AttachmentKind.KindNotebookIpynb:
+        return 'IPYNB';
       case AttachmentKind.KindAudio:
         return 'AUD';
       case AttachmentKind.KindVideo:
@@ -93,7 +99,7 @@
     <header class="drawer-head">
       <div class="head-title">
         <span class="title-main">Files</span>
-        <span class="ro-chip mono">READ-ONLY</span>
+        <span class="ro-chip mono" title="원본 코드·로컬 데이터 비수정 (Read-Only 탐색)">비수정 · RO</span>
       </div>
       <div class="head-actions">
         <button type="button" class="sm-btn" onclick={onRescan}>새로고침</button>

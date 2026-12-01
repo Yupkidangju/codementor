@@ -205,7 +205,7 @@
         </div>
       {:else}
         <p class="small-note">
-          GitHub·GitLab·사내 호스트 저장소를 <code>--depth 1</code> 얕은 미러로 가져와 <strong>Read-Only</strong>로 분석합니다(원본 수정·커밋 불가).
+          GitHub·GitLab·사내 호스트 저장소를 <code>--depth 1</code> 얕은 미러로 가져와 <strong>원본 비수정(Read-Only 탐색)</strong> 상태로 분석합니다(원본 수정·커밋 불가).
         </p>
 
         <label class="field">

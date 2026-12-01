@@ -41,7 +41,16 @@
     type SSHHostKeyPrompt,
   } from './lib/bridge.js';
   import { estimateTextTokens, resolveClientBudget } from './lib/tokens.js';
-  import type { VisualZoomPayload } from './lib/richRender.js';
+  import {
+    buildPrintableHTML,
+    captureElementToDataURL,
+    domToExportBlocks,
+    suggestExportTitle,
+    triggerIsolatedPrint,
+    type ExportFormat,
+  } from './lib/exportCapture.js';
+  import type { ImageFormat } from '../bindings/codementor/internal/export/models.js';
+  import type { BlockExportPayload, VisualZoomPayload } from './lib/richRender.js';
   import HeaderBar from './components/HeaderBar.svelte';
   import WorkspaceStrip from './components/WorkspaceStrip.svelte';
   import ChatControlTelemetryBar from './components/ChatControlTelemetryBar.svelte';
@@ -53,6 +62,7 @@
   import SettingsDrawer, { type SettingsTab } from './components/SettingsDrawer.svelte';
   import SkillAuthorModal from './components/SkillAuthorModal.svelte';
   import RemoteRepoModal from './components/RemoteRepoModal.svelte';
+  import SelectionToolbar from './components/SelectionToolbar.svelte';
   import VisualZoomModal from './components/VisualZoomModal.svelte';
 
   const defaultConfig: AppConfig = {
@@ -68,7 +78,7 @@
       [ProviderID.ProviderOpenAICompat]: 'https://api.openai.com',
     },
     modelProfiles: {},
-    window: { width: 420, height: 680, alwaysOnTop: false },
+    window: { width: 420, height: 680, alwaysOnTop: false, contentScalePct: 100 },
     media: {
       maxUploadMiB: 200,
       inlineThresholdMiB: 15,
@@ -108,6 +118,17 @@
   let skillDraftsByMsg = $state<Record<string, SkillDraft[]>>({});
   let vaultCorruptError = $state('');
   let alwaysOnTop = $state(false);
+  let contentScalePct = $state(100);
+  let scaleSaveSeq = 0;
+  let exportNotice = $state('');
+  let exportNoticeTimer: ReturnType<typeof setTimeout> | null = null;
+  let pendingBlockExport = $state<BlockExportPayload | null>(null);
+
+  function normalizeContentScale(pct: number): number {
+    if (!Number.isFinite(pct) || pct === 0) return 100;
+    const clamped = Math.min(200, Math.max(50, Math.round(pct / 10) * 10));
+    return clamped;
+  }
 
   let workspace = $state<WorkspaceSummary | null>(null);
   let fileTree = $state<FileEntry[]>([]);
@@ -524,7 +545,28 @@
     });
 
     const onKeyDown = (ev: KeyboardEvent) => {
+      if ((ev.ctrlKey || ev.metaKey) && !ev.altKey) {
+        if (ev.key === '=' || ev.key === '+') {
+          ev.preventDefault();
+          void changeContentScale(contentScalePct + 10);
+          return;
+        }
+        if (ev.key === '-' || ev.key === '_') {
+          ev.preventDefault();
+          void changeContentScale(contentScalePct - 10);
+          return;
+        }
+        if (ev.key === '0') {
+          ev.preventDefault();
+          void changeContentScale(100);
+          return;
+        }
+      }
       if (ev.key === 'Escape') {
+        if (pendingBlockExport) {
+          pendingBlockExport = null;
+          return;
+        }
         if (zoomVisual) return;
         if (remoteModalOpen) {
           if (!remoteModalBusy) {
@@ -579,6 +621,7 @@
       config = cfg;
       modelCache = cache ?? {};
       alwaysOnTop = winState.alwaysOnTop;
+      contentScalePct = normalizeContentScale(winState.contentScalePct || cfg.window?.contentScalePct || 100);
       promptProfiles = profiles ?? [];
       searchCaps = sCaps ?? [];
       applySkillsSnapshot(skillList ?? []);
@@ -597,6 +640,7 @@
       try {
         const cfg = await bridge.config.GetConfig();
         config = cfg;
+        contentScalePct = normalizeContentScale(cfg.window?.contentScalePct || 100);
         syncTurnControlsFromConfig(cfg);
       } catch {
         // Keep defaultConfig if GetConfig itself failed.
@@ -1050,6 +1094,27 @@
     }
   }
 
+  async function changeContentScale(pct: number) {
+    const target = normalizeContentScale(pct);
+    contentScalePct = target;
+    config = {
+      ...config,
+      window: {
+        ...config.window,
+        contentScalePct: target,
+      },
+    };
+    const seq = ++scaleSaveSeq;
+    try {
+      const persisted = await bridge.window.SetContentScale(target);
+      if (seq === scaleSaveSeq) {
+        contentScalePct = normalizeContentScale(persisted);
+      }
+    } catch (err) {
+      errorBanner = extractErrorMessage(err);
+    }
+  }
+
   function toggleDrawer(drawer: DrawerID) {
     if (drawer === 'settings' && activeDrawer !== 'settings') {
       settingsInitialTab = 'model';
@@ -1374,13 +1439,72 @@
     }
   }
 
+  function showExportNotice(msg: string) {
+    exportNotice = msg;
+    if (exportNoticeTimer) clearTimeout(exportNoticeTimer);
+    exportNoticeTimer = setTimeout(() => {
+      exportNotice = '';
+    }, 4500);
+  }
+
+  async function handleExportContent(format: ExportFormat, source: ParentNode, titleHint: string) {
+    pendingBlockExport = null;
+    try {
+      const cleanTitle = suggestExportTitle(titleHint, 'codementor_export');
+      if (format === 'docx') {
+        const blocks = await domToExportBlocks(source);
+        const res = await bridge.export.ExportDOCX({
+          title: cleanTitle.replace(/_/g, ' '),
+          suggestedName: `${cleanTitle}.docx`,
+          blocks,
+        });
+        if (!res.canceled && res.savedPath) {
+          showExportNotice(`${res.message || 'DOCX 저장 완료'} (${res.savedPath})`);
+        }
+        return;
+      }
+
+      if (format === 'png' || format === 'jpg') {
+        const captured = await captureElementToDataURL(source, format);
+        const res = await bridge.export.ExportImage({
+          format: format as ImageFormat,
+          dataBase64: captured.dataUrl,
+          suggestedName: `${cleanTitle}.${format}`,
+        });
+        if (!res.canceled && res.savedPath) {
+          showExportNotice(`${res.message || '이미지 저장 완료'} (${res.savedPath})`);
+        }
+        return;
+      }
+
+      const bodyHtml = await buildPrintableHTML(source);
+      const res = await bridge.export.ExportPDF({
+        title: cleanTitle.replace(/_/g, ' '),
+        bodyHtml,
+        suggestedName: `${cleanTitle}.pdf`,
+      });
+      if (res.fallbackPrintRequired) {
+        if (res.message) showExportNotice(res.message);
+        triggerIsolatedPrint(bodyHtml, cleanTitle.replace(/_/g, ' '));
+      } else if (!res.canceled && res.savedPath) {
+        showExportNotice(`${res.message || 'PDF 저장 완료'} (${res.savedPath})`);
+      }
+    } catch (err) {
+      errorBanner = extractErrorMessage(err);
+    }
+  }
+
+  function handleBlockExportTrigger(payload: BlockExportPayload) {
+    pendingBlockExport = payload;
+  }
+
   function openHandoffDoc(docId: string) {
     handoffOpenDocId = docId;
     activeDrawer = 'handoff';
   }
 </script>
 
-<main class="shell">
+<main class="shell" style={`--content-scale: ${contentScalePct / 100};`}>
   <HeaderBar
     {activeDrawer}
     {alwaysOnTop}
@@ -1422,6 +1546,7 @@
     {searchCaps}
     {searchStatuses}
     {skills}
+    {contentScalePct}
     disabled={isBusy}
     onSelectModel={(prov, mid) => {
       turnProvider = prov;
@@ -1433,6 +1558,7 @@
     onSelectPromptProfile={selectPromptProfile}
     onSelectSearchEngine={selectSearchEngine}
     onToggleSkill={toggleSkillGlobal}
+    onChangeContentScale={changeContentScale}
     onOpenSkillsSettings={() => openSettingsTab('skills')}
     onOpenSettings={() => openSettingsTab('model')}
   />
@@ -1470,6 +1596,8 @@
     onApproveSkillDraft={approveSkillDraftCard}
     onOpenHandoffDoc={openHandoffDoc}
     onZoomVisual={(v) => (zoomVisual = v)}
+    onExportContent={(fmt, src, titleHint) => void handleExportContent(fmt, src, titleHint)}
+    onExportBlock={handleBlockExportTrigger}
   />
 
   <Composer
@@ -1512,6 +1640,8 @@
     onClearDraft={() => (handoffDraft = null)}
     onClearOpenDocId={() => (handoffOpenDocId = '')}
     onZoomVisual={(v) => (zoomVisual = v)}
+    onExportContent={(fmt, src, titleHint) => void handleExportContent(fmt, src, titleHint)}
+    onExportBlock={handleBlockExportTrigger}
     onClose={() => (activeDrawer = 'none')}
   />
 
@@ -1542,6 +1672,8 @@
     {skillsCatalogBytes}
     {skillsExceedsRecommended}
     {vaultCorruptError}
+    {contentScalePct}
+    onChangeContentScale={changeContentScale}
     onConfigUpdated={(cfg) => {
       const prevAutoRules = config.autoLoadWorkspaceRules;
       const activeChanged =
@@ -1550,6 +1682,9 @@
         cfg.activeProvider !== config.activeProvider;
       const profileChanged = cfg.activePromptProfileId !== config.activePromptProfileId;
       config = cfg;
+      if (cfg.window?.contentScalePct) {
+        contentScalePct = normalizeContentScale(cfg.window.contentScalePct);
+      }
       if (activeChanged) {
         syncTurnControlsFromConfig(cfg);
       } else if (profileChanged) {
@@ -1616,8 +1751,49 @@
     }}
   />
 
+  <SelectionToolbar
+    zIndex={activeDrawer !== 'none' ? 56 : 30}
+    onExportFragment={(fmt, frag, plain) => void handleExportContent(fmt, frag, plain || 'selection_export')}
+  />
+
+  {#if pendingBlockExport}
+    {@const blk = pendingBlockExport}
+    <div
+      class="block-export-backdrop"
+      role="presentation"
+      onclick={() => (pendingBlockExport = null)}
+    ></div>
+    <div
+      class="block-export-menu"
+      role="menu"
+      style={`top: ${Math.min(Math.max(8, blk.clientY), Math.max(8, (typeof window !== 'undefined' ? window.innerHeight : 680) - 130))}px; left: ${Math.min(Math.max(8, blk.clientX - 132), Math.max(8, (typeof window !== 'undefined' ? window.innerWidth : 420) - 146))}px;`}
+    >
+      <button type="button" role="menuitem" onclick={() => void handleExportContent('docx', blk.element, blk.suggestedTitle)}>
+        Word 문서 (.docx)
+      </button>
+      <button type="button" role="menuitem" onclick={() => void handleExportContent('pdf', blk.element, blk.suggestedTitle)}>
+        PDF 문서 (.pdf)
+      </button>
+      <button type="button" role="menuitem" onclick={() => void handleExportContent('png', blk.element, blk.suggestedTitle)}>
+        PNG 이미지 (.png)
+      </button>
+      <button type="button" role="menuitem" onclick={() => void handleExportContent('jpg', blk.element, blk.suggestedTitle)}>
+        JPG 이미지 (.jpg)
+      </button>
+    </div>
+  {/if}
+
+  {#if exportNotice}
+    <div class="export-toast mono" role="status">
+      <span>{exportNotice}</span>
+      <button type="button" onclick={() => (exportNotice = '')} aria-label="알림 닫기">×</button>
+    </div>
+  {/if}
+
   <VisualZoomModal visual={zoomVisual} onClose={() => (zoomVisual = null)} />
 </main>
+
+<div id="codementor-print-stage" aria-hidden="true"></div>
 
 <style>
   .shell {
@@ -1628,5 +1804,70 @@
     overflow: hidden;
     background: var(--bg-canvas);
     color: var(--ink-primary);
+  }
+
+  .block-export-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 64;
+    background: transparent;
+  }
+
+  .block-export-menu {
+    position: fixed;
+    z-index: 65;
+    width: 138px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-strong);
+    box-shadow: var(--shadow-elevated);
+    display: flex;
+    flex-direction: column;
+  }
+
+  .block-export-menu button {
+    border: 0;
+    border-bottom: 1px solid var(--border-hairline);
+    background: transparent;
+    padding: 5px 8px;
+    text-align: left;
+    font-size: 11px;
+    color: var(--ink-primary);
+  }
+
+  .block-export-menu button:last-child {
+    border-bottom: 0;
+  }
+
+  .block-export-menu button:hover {
+    background: var(--accent-tint);
+    color: var(--accent-primary);
+  }
+
+  .export-toast {
+    position: fixed;
+    left: 12px;
+    right: 12px;
+    bottom: 84px;
+    z-index: 66;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 10px;
+    background: var(--bg-surface);
+    border: 1px solid var(--accent-primary);
+    box-shadow: var(--shadow-elevated);
+    font-size: 11px;
+    color: var(--ink-primary);
+    word-break: break-all;
+  }
+
+  .export-toast button {
+    border: 0;
+    background: transparent;
+    color: var(--ink-secondary);
+    font-size: 14px;
+    padding: 0 4px;
+    flex-shrink: 0;
   }
 </style>

@@ -50,7 +50,7 @@
       class:is-active={activeDrawer === 'files'}
       disabled={!hasWorkspace}
       onclick={() => onToggleDrawer('files')}
-      title="로컬 폴더 파일 트리 (Read-Only)"
+      title="프로젝트 파일 트리 (원본 비수정 · Read-Only)"
     >
       Files
     </button>
