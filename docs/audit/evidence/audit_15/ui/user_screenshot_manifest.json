@@ -1,0 +1,13 @@
+{
+  "evidence_kind": "user-provided screenshot, not an auditor-run UI session",
+  "filename": "user_original.webp",
+  "sha256": "c0ab99d2d9d0aff1406ddb3343cc5850470c0d5b965eb5a72a4d0f94ab299905",
+  "pixels": [
+    320,
+    531
+  ],
+  "reported_problem": "상단 메뉴·모델명 잘림; 상단 리디자인 요청",
+  "viewport_css": "unknown",
+  "dpi": "unknown",
+  "candidate_screenshot": false
+}

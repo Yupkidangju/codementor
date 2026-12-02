@@ -96,7 +96,26 @@ func RefineDraft(
 	ub.WriteString(curValid.RawMarkdown)
 	ub.WriteString("\n\n[사용자 수정 요청]\n")
 	ub.WriteString(cleanInst)
-	return callDraftLLM(ctx, prov, model, ub.String())
+	refined, err := callDraftLLM(ctx, prov, model, ub.String())
+	if err != nil {
+		return SkillDraft{}, err
+	}
+	// Preserve untouched existing/in-memory resources during AI refinement (A15-DBG-001).
+	if len(curValid.Resources) > 0 {
+		mergedRes := make(map[string]string, len(curValid.Resources)+len(refined.Resources))
+		for k, v := range curValid.Resources {
+			mergedRes[k] = v
+		}
+		for k, v := range refined.Resources {
+			mergedRes[k] = v
+		}
+		refined.Resources = mergedRes
+	}
+	if len(curValid.DeleteResources) > 0 {
+		refined.DeleteResources = append([]string(nil), curValid.DeleteResources...)
+	}
+	refined.ReplaceAllResources = curValid.ReplaceAllResources
+	return ValidateSkillDraft(refined), nil
 }
 
 // DraftFromMessage extracts a reusable SKILL.md draft from an assistant chat message without writing to disk.

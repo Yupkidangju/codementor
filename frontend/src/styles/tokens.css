@@ -229,12 +229,15 @@ button:disabled {
 
 .md-body .md-table-wrap {
   margin: 8px 0;
+  max-width: 100%;
   overflow-x: auto;
   border: 1px solid var(--border-hairline);
   background: var(--bg-surface);
 }
 
 .md-body .md-table-bar {
+  position: sticky;
+  left: 0;
   display: flex;
   align-items: center;
   justify-content: flex-end;
@@ -247,17 +250,30 @@ button:disabled {
 }
 
 .md-body table {
-  width: 100%;
+  width: max-content;
+  min-width: 100%;
   border-collapse: collapse;
   font-size: calc(12px * var(--content-scale, 1));
 }
 
 .md-body th,
 .md-body td {
+  min-width: 84px;
+  max-width: 280px;
   padding: 5px 8px;
   border-bottom: 1px solid var(--border-hairline);
   border-right: 1px solid var(--border-hairline);
   text-align: left;
+  vertical-align: top;
+  word-break: keep-all;
+  overflow-wrap: break-word;
+}
+
+.md-body th code.md-inline-code,
+.md-body td code.md-inline-code {
+  white-space: nowrap;
+  word-break: normal;
+  overflow-wrap: normal;
 }
 
 .md-body th {

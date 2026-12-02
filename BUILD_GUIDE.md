@@ -1,20 +1,20 @@
 # CodeMentor Build & Scaffolding Guide (`BUILD_GUIDE.md`)
 
-**문서 버전:** `0.8.0`  
+**문서 버전:** `0.8.2`  
 **타깃 플랫폼:** Windows 10 / 11 (`windows/amd64`, `windows/arm64`)
 
 ---
 
 ## 1. 사전 요구사항 (Prerequisites)
 
-2026-11-29 로컬 환경 점검 결과 및 필수 도구 목록:
+2026-12-02 로컬 환경 점검 결과 및 필수 도구 목록:
 
 | 도구 | 최소 요구 버전 | 현재 로컬 상태 | 설치 / 확인 방법 |
 | --- | --- | --- | --- |
 | **Go** | `1.26+` | `go1.27.1 windows/amd64` (충족) | `go version` |
-| **Node.js & npm** | `Node 20+` | `v24.22.1` (충족) | `node -v` |
+| **Node.js & npm** | `^22.22.2 \|\| ^24.15.0 \|\| >=26.0.0` (권장 `24.15.0+`) | `v24.22.1` (충족) | `node -v` |
 | **Edge WebView2 Runtime** | Evergreen Runtime | Windows 11 기본 내장 | `wails3 doctor`로 확인 |
-| **Wails v3 CLI (`wails3`)** | `v3.0.0+` | `v3.1.0` 설치됨 | `go install github.com/wailsapp/wails/v3/cmd/wails3@latest` |
+| **Wails v3 CLI (`wails3`)** | `v3.1.0` | `v3.1.0` 고정 (`go.mod`/CI 일치) | `go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0` |
 | **Git for Windows (`git.exe` / `ssh-keyscan.exe`)** | `2.40+` (원격 레포 사용 시) | 시스템 PATH 또는 `C:\Program Files\Git\` | `git --version` (미설치 시에도 로컬 폴더 분석·검색·스킬은 정상 동작) |
 | **GitHub/GitLab CLI (`gh`/`glab`, 선택)** | 최신 권장 | 선택 사항 | `gh auth status` / `glab auth status` (미설치 시 Vault PAT·SSH 키 분기) |
 | **Edge / Chrome (PDF 저장 & Agent Browser, 선택)** | Chromium 112+ | 시스템 설치 자동 탐지 (공용) | 미설치 시에도 Pure-Go `.docx`/`.png`/`.jpg` 및 `#codementor-print-stage` 인쇄 PDF 폴백 동작; `Settings > 브라우저`에서 커스텀 경로 공유 가능 |
@@ -22,7 +22,7 @@
 
 ### `wails3` 설치 및 PATH 검증 (PowerShell)
 ```powershell
-go install github.com/wailsapp/wails/v3/cmd/wails3@latest
+go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
 $env:PATH -split ';' | Where-Object { $_ -like '*\go\bin' }
 wails3 doctor
 ```
@@ -162,7 +162,7 @@ info:
   description: "Zero-Edit Workspace AI Advisor"
   copyright: "(c) 2026, CodeMentor"
   comments: "Zero-Edit Workspace AI Advisor"
-  version: "0.8.0"
+  version: "0.8.2"
 ```
 
 ```yaml
@@ -187,7 +187,10 @@ tasks:
 {
   "name": "frontend",
   "private": true,
-  "version": "0.8.0",
+  "version": "0.8.2",
+  "engines": {
+    "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
+  },
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -195,7 +198,7 @@ tasks:
     "build": "vite build --mode production",
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.json",
-    "test": "node --experimental-strip-types ./scripts/test-markdown.mjs && node --experimental-strip-types ./scripts/test-skill-markdown.mjs && node --experimental-strip-types ./scripts/test-clipboard.mjs && node --experimental-strip-types ./scripts/test-export.mjs && node --experimental-strip-types ./scripts/test-browser-ui.mjs"
+    "test": "node --experimental-strip-types ./scripts/test-markdown.mjs && node --experimental-strip-types ./scripts/test-skill-markdown.mjs && node --experimental-strip-types ./scripts/test-clipboard.mjs && node --experimental-strip-types ./scripts/test-export.mjs && node --experimental-strip-types ./scripts/test-browser-ui.mjs && node --experimental-strip-types ./scripts/test-mermaid-repair.mjs && node --experimental-strip-types ./scripts/test-async-state.mjs"
   }
 }
 ```
@@ -349,8 +352,8 @@ wails3 build
 - `CodeMentor.exe`를 프로젝트 루트와 무관한 별도 폴더로 복사해 단독 실행해도 WebView2 UI가 정상 렌더링되는가?
 
 ### 6.2 배포 전 체크리스트
-- [x] `.\build.ps1 -Clean` (`npm run check`, `npm test`, `npm run build`, `go vet ./...`, `go test -count=1 ./internal/...`, `wails3 build`) 및 `CGO_ENABLED=1 go test -race -count=1 ./internal/...` 전체 통과 (`v0.8.0`)
-- [x] `frontend/npm run check`, `npm test`(5종 단위·보안 검증) 및 `npm run build` 오류 0건
+- [x] `.\build.ps1 -Clean` (`npm run check`, `npm test`, `npm run build`, `go vet ./...`, `go test -count=1 ./internal/...`, `wails3 build`) 및 `CGO_ENABLED=1 go test -race -count=1 ./internal/...` 전체 통과 (`2026-12-01` · `v0.8.0` / `v0.8.1` 기준 이력)
+- [x] `frontend/npm run check`, `npm test` 및 `npm run build` 오류 0건 (`2026-12-01` · `v0.8.0`/`v0.8.1` 기준; `v0.8.1` + 감사 15 시정분 재검증 결과는 `docs/audit/remediation_15.md` 참조)
 - [x] 코드베이스 내 정적 모델 목록 배열(Zero-Hardcoding 위반) 0건 확인
 - [x] 프로덕션 코드베이스 내 `?key=` 쿼리 스트링 인증 패턴 0건 확인 (`redactor`/테스트 제외)
 - [x] 테스트 후 생성된 임시 폴더(`_codementor_reaudit_tmp`, `_mingw_download_tmp`) 정리 완료 확인

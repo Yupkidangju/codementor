@@ -1,0 +1,72 @@
+package main
+
+import (
+ "context"
+ "encoding/json"
+ "fmt"
+ "os"
+ "os/exec"
+ "path/filepath"
+ "strings"
+
+ "codementor/internal/workspace"
+)
+
+type result struct {
+ Case string `json:"case"`
+ Path string `json:"path"`
+ GitIgnored bool `json:"gitIgnored"`
+ ReadAllowed bool `json:"readAllowed"`
+ AttachmentAllowed bool `json:"attachmentAllowed"`
+ SearchListed bool `json:"searchListed"`
+ Indexed bool `json:"indexed"`
+ Truncated bool `json:"truncated"`
+ ReadContent string `json:"readContent"`
+ Error string `json:"error,omitempty"`
+}
+
+func put(root, rel, contents string) {
+ p:=filepath.Join(root, filepath.FromSlash(rel))
+ if err:=os.MkdirAll(filepath.Dir(p),0700); err!=nil {panic(err)}
+ if err:=os.WriteFile(p,[]byte(contents),0600); err!=nil {panic(err)}
+}
+
+func check(label, root, rel string) result {
+ ws, err:=workspace.Open(root); if err!=nil {panic(err)}; defer ws.Close()
+ rd, er:=ws.ReadFileLines(rel,1,10)
+ _, ea:=ws.InspectAttachment(rel)
+ hits,_,es:=ws.SearchText(context.Background(),"AUDIT_SYNTHETIC_MARKER",""); if es!=nil {panic(es)}
+ _, indexed:=ws.FindEntry(rel)
+ listed:=false; for _,h:=range hits {if h.RelPath==rel {listed=true}}
+ git:=exec.Command("git","-C",root,"check-ignore","--no-index","--quiet","--",rel)
+ out:=result{Case:label,Path:rel,GitIgnored:git.Run()==nil,ReadAllowed:er==nil,AttachmentAllowed:ea==nil,SearchListed:listed,Indexed:indexed,Truncated:ws.Summary().Truncated,ReadContent:rd.Content}
+ if er!=nil {out.Error=er.Error()}
+ return out
+}
+
+func main(){
+ var out []result
+ for _, label:=range []string{"globstar","scope_limit","parser_long_comment"}{
+  root,err:=os.MkdirTemp("","cm-audit-backend-"); if err!=nil {panic(err)}
+  func(){
+   defer os.RemoveAll(root)
+   init:=exec.Command("git","-C",root,"init","--quiet"); if err:=init.Run();err!=nil{panic(err)}
+   switch label {
+   case "globstar":
+    put(root,".gitignore","private/**/hidden.txt\n")
+    for _,rel:=range []string{"private/hidden.txt","private/a/hidden.txt","private/a/b/hidden.txt"}{put(root,rel,"AUDIT_SYNTHETIC_MARKER\n")}
+    for _,rel:=range []string{"private/hidden.txt","private/a/hidden.txt","private/a/b/hidden.txt"}{out=append(out,check(label,root,rel))}
+   case "scope_limit":
+    for i:=0;i<257;i++ {put(root,fmt.Sprintf("p%03d/.gitignore",i),"hidden.txt\n")}
+    put(root,"p255/hidden.txt","AUDIT_SYNTHETIC_MARKER\n")
+    put(root,"p256/hidden.txt","AUDIT_SYNTHETIC_MARKER\n")
+    out=append(out,check(label,root,"p255/hidden.txt"),check(label,root,"p256/hidden.txt"))
+   case "parser_long_comment":
+    put(root,".gitignore","#"+strings.Repeat("X",70000)+"\nhidden.txt\n")
+    put(root,"hidden.txt","AUDIT_SYNTHETIC_MARKER\n")
+    out=append(out,check(label,root,"hidden.txt"))
+   }
+  }()
+ }
+ b,_:=json.MarshalIndent(out,"","  "); fmt.Println(string(b))
+}

@@ -1,8 +1,8 @@
 # CodeMentor Master Specification (`spec.md`)
 
-**문서 버전:** `0.8.1`  
+**문서 버전:** `0.8.2`  
 **기준일:** 2026-12-02  
-**상태:** v0.8.1 Release Specification (`Agent Browser` + 14차·멀티 감사 1회 무결성·AI 계약·내보내기 보강 반영)
+**상태:** v0.8.2 Release Specification (`Agent Browser` + 14~16차 감사 무결성·AI 계약·UI 제안 B 보강 반영)
 
 ---
 
@@ -20,7 +20,7 @@
 | 항목 | 확정 값 |
 | --- | --- |
 | **프로젝트명** | `CodeMentor` |
-| **기준 버전** | `0.8.1` |
+| **기준 버전** | `0.8.2` |
 | **제품 성격** | 원본 코드·로컬 데이터 비수정(Zero-Edit) 워크스페이스 기반 AI 코드·산출물 리뷰/설계 조언자 데스크톱 앱 |
 | **실행 형태** | 단일 GUI 데스크톱 애플리케이션 (Windows 10/11 우선 지원) |
 | **대상 사용자** | IDE나 작업창 옆에 작은 창을 띄워 독립된 제3자의 코드 리뷰, 설계 트레이드오프 검토, 산출물 평가, Hand-off 문서 초안 작성을 받고 싶은 개발자/기획자 |
@@ -84,7 +84,7 @@
 ## 6. 기술 스택 및 아키텍처 원칙 (Technology Stack & Architectural Principles)
 
 ### 6.1 기술 스택
-- **언어 및 런타임**: Go `1.26+` (현재 검증 환경: `go1.27.1 windows/amd64`), Node.js `20+` (현재 검증 환경: `v24.22.1`)
+- **언어 및 런타임**: Go `1.26+` (현재 검증 환경: `go1.27.1 windows/amd64`), Node.js `^22.22.2 || ^24.15.0 || >=26.0.0` (권장 `24.15.0+`, 현재 검증 환경: `v24.22.1`)
 - **데스크톱 셸**: Wails v3 (`github.com/wailsapp/wails/v3/pkg/application`), Edge WebView2 Runtime
 - **프론트엔드**: TypeScript + Svelte 5 + Vite + `yaml` (YAML 1.2) + Pure CSS Custom Properties (`tokens.css`)
 - **Go 외부 주요 의존성**: `golang.org/x/sys/windows` (Windows DPAPI/`CryptProtectData`, `RtlSecureZeroMemory`, Registry `HKCU`), `gopkg.in/yaml.v3` (`SKILL.md` Frontmatter Pure-Go 파싱)
@@ -103,7 +103,7 @@
 ## 7. 런타임 및 빌드 파이프라인 (Runtime & Build Pipeline)
 
 1. **개발 모드**: `wails3 dev` 실행 → `Taskfile.yml`이 Vite 개발 서버(`frontend/`)를 기동하고 Go 백엔드를 핫 리로드로 연결한다.
-2. **바인딩 생성**: `wails3 generate bindings` 실행 → `internal/app`에 등록된 9개 Wails 서비스(`WorkspaceService`, `ConfigSecretService`, `SearchService`, `SkillService`, `ChatService`, `HandoffService`, `WindowService`, `GitService`, `ExportService`)의 TypeScript 클라이언트 바인딩(`79` 메서드, `15` 이벤트)을 `frontend/bindings/`에 자동 생성한다. (`ExportService`는 UI 클릭/`SaveFileDialog` 전용이며 LLM 도구 스키마에 등록하지 않는다.)
+2. **바인딩 생성**: `wails3 generate bindings` 실행 → `internal/app`에 등록된 10개 Wails 서비스(`WorkspaceService`, `ConfigSecretService`, `SearchService`, `SkillService`, `GitService`, `ChatService`, `HandoffService`, `WindowService`, `ExportService`, `BrowserService`)의 TypeScript 클라이언트 바인딩(`85` 메서드, `17` 이벤트)을 `frontend/bindings/`에 자동 생성한다. (`ExportService` 및 `BrowserService`는 UI 클릭/`SaveFileDialog`/설정 전용이며 LLM 도구 스키마에 등록하지 않는다.)
 3. **프로덕션 빌드**: `frontend` 번들(`vite build`)을 `go:embed`로 Go 바이너리에 내장해 단일 실행 파일 `bin/CodeMentor.exe`를 산출한다.
 4. **단일 인스턴스/종료·세션 삭제 수명주기**:
    - 앱 종료(`WindowClose` 또는 `AppShutdown`) 시 진행 중인 LLM 스트리밍·미디어 폴링 `context.Context`를 취소하고 열린 워크스페이스 핸들을 닫는다(앱 종료 자체는 원격 파일을 자동 삭제하지 않는다).
@@ -129,7 +129,7 @@ CodeMentor/
 ├── audit_roadmap.md
 ├── go.mod
 ├── go.sum
-├── main.go                              # Wails v3 엔트리포인트 (420x680 창, 9 서비스 등록, ASKPASS 조기 종료 분기)
+├── main.go                              # Wails v3 엔트리포인트 (420x680 창, 10 서비스 등록, ASKPASS 조기 종료 분기)
 ├── build.ps1                            # 바인딩·프론트엔드·Windows 리소스 통합 빌드 스크립트
 ├── build/
 │   ├── config.yml                       # Wails v3 프로젝트 설정
@@ -316,6 +316,8 @@ streaming ◀──▶ tool_reading (턴당 최대 8회 도구 호출)
   - 시스템/의존성/빌드 폴더: `.git/`, `node_modules/`, `vendor/`, `dist/`, `build/`, `.next/`, `.nuxt/`, `target/`, `__pycache__/`, `.venv/`, `venv/`, `bin/`, `obj/`
   - 실행 바이너리: `*.exe`, `*.dll`, `*.so`, `*.dylib`, `*.class`, `*.pyc`, `*.o`, `*.a`
   - 루트 `.gitignore`뿐 아니라 작업 트리 탐색 중 발견되는 하위 디렉터리의 `.gitignore`도 동일하게 적재하여, 상위 디렉터리 규칙이 해당 폴더를 제외하지 않는 한 더 깊은 `.gitignore`(부정 규칙 `!` 포함)가 얕은 규칙을 우선 재정의하며 인덱싱·`list_dir`·`read_file`·`search_text`·첨부 읽기 전체가 동일 `.gitignore` 매처를 일관 적용한다(`FIN-F016`, Hard Denylist는 항상 최우선).
+  - `.gitignore` 패턴 해석은 Git 규칙에 따라 선두 `**/`·후행 `/**`·중간 `/**/`(`0`개 이상의 중간 디렉터리 일치)를 모두 지원하며, 긴 주석 행(`#`으로 시작하는 `64 KiB` 이상 줄 포함) 때문에 이후 규칙 파싱이 중단되어서는 안 된다(`A15-SEC-001`, `A15-SEC-002`).
+  - **불완전 제외 정책 Fail-Closed (`A15-SEC-002`)**: `.gitignore` 파일 단일 상한(`512 KiB`)·디렉터리당 패턴 행(`64 KiB` 초과 비주석 줄)·스캔당 `.gitignore` 총 개수(`256`개)·누적 크기(`2 MiB`)를 초과하거나 읽기/파싱/리파스 검사에 실패한 scope는 미검증(`unverified`) 상태로 표시한다. 미검증 scope 하위 트리는 인덱싱에서 제외하고(`WorkspaceSummary.GitIgnoreWarning`으로 사유 노출), 직접 `read_file`·첨부 읽기·`search_text`도 Fail-Closed로 차단하며 조기 인덱싱 중단(`MaxIndexedFiles`) 시에도 직접 읽기 경로의 조상 `.gitignore`를 온디맨드 검증한다.
   - **Self-Isolation 예외 규칙**: `_codementor_handoff/` 디렉터리 내부는 사용자가 생성한 Hand-off 산출물 조회를 위해 읽기는 허용하나, 쓰기는 오직 `internal/handoff`만 수행한다.
 - **인덱싱 및 읽기 제한**:
   - 최대 인덱싱 엔트리 수: `10,000`개 (초과 시 `truncated: true` 플래그 및 경고 배지 표시)
@@ -433,7 +435,8 @@ Gemini 모델이 다양한 파일을 인식하는 API 메커니즘을 기준으�
    - **진입점 A (`Settings > 스킬` → `[+ AI로 스킬 만들기]`)**: `GenerateSkillDraft(prompt, includeProjectMap)`(`includeProjectMap == true`일 때도 2,000토큰 요약 맵만 전달하며 원시 소스 미전송) 및 `RefineSkillDraft(current, instruction)`로 `SKILL.md` JSON 초안을 생성/개선한다.
    - **진입점 B (채팅 중 생성)**: AI 도구 `propose_skill_draft`가 `ValidateSkillDraft` 검증 후 `codementor:chat:skill_draft` 이벤트로 채팅창에 **`Skill 초안 승인 카드`**를 표시하거나, 조언자 답변 하단 **`[스킬 초안 ↗]`**(`DraftSkillFromMessage`)으로 모달에 프리필한다.
    - **원문/폼 무손실 편집 및 모달 닫힘 보장 (`DBG-F014`, `DBG-F019`)**: `SkillAuthorModal`은 `yaml` 패키지 기반 YAML 1.2 파서/직렬화기(`skillMarkdown.ts`)로 블록 스칼라·플로우 맵(`metadata: {k: v}`)·추가 `allowed-tools`를 무손실 보존하며, `raw -> form` 전환 시 중첩 `metadata` 객체나 미지원 최상위 키(예: `x-workflow-owner`)를 fail-closed로 거부한다. 확장 키가 포함된 기존 스킬을 편집할 때는 처음부터 `'raw'` 모드로 열어 기존 확장 필드를 보호하며, 폼 미변경 시 `form -> raw` 전환도 원문을 덮어쓰지 않는다. 백엔드 `ParseSkillMarkdown`은 `yaml.Node`로 중복 키를 거부하고 `ParseDraftFromRawMarkdown` / `ValidateSkillDraft`는 검증된 원문 Frontmatter·확장 필드를 `RenderSkillMarkdown`으로 재직렬화해 손실시키지 않고 그대로 저장한다. `SkillAuthorModal` 및 `RemoteRepoModal`은 저장·열기 완료 시 `finally`에서 `busy` 가드를 먼저 해제한 뒤 `onSaved`/`onOpened`와 `onClose()`를 호출한다.
-   - **엄격한 디스크 무작성 게이트**: AI 생성·다듬기·`propose_skill_draft` 호출 자체는 디스크에 어떤 파일도 쓰지 않는다. 오직 사용자가 `[저장]` 또는 `[저장 후 켜기]` 버튼을 클릭해 `SaveSkillDraft(draft, overwrite, enableAfterSave)`를 호출할 때만 `os.OpenRoot(skillsDir)` 및 `O_CREATE | os.O_EXCL`(덮어쓰기 비허용 시 `ERR_SKILL_EXISTS`)로 저장하며, 덮어쓰기·리소스 저장 시에는 숨김 스테이징 디렉터리(`.stage-*`)에 전체 파일·경로를 선검증·기록한 뒤 원자적으로 교체(실패 시 기존 활성 버전과 설정 원형 보존)한다(`FIN-F003`).
+   - **엄격한 디스크 무작성 게이트 및 기존 리소스 보존 (`FIN-F003`, `A15-DBG-001`)**: AI 생성·다듬기·`propose_skill_draft` 호출 자체는 디스크에 어떤 파일도 쓰지 않는다. 오직 사용자가 `[저장]` 또는 `[저장 후 켜기]` 버튼을 클릭해 `SaveSkillDraft(draft, overwrite, enableAfterSave)`를 호출할 때만 `os.OpenRoot(skillsDir)` 및 `O_CREATE | os.O_EXCL`(덮어쓰기 비허용 시 `ERR_SKILL_EXISTS`)로 저장하며, 덮어쓰기·리소스 저장 시에는 숨김 스테이징 디렉터리(`.stage-*`)에 전체 파일·경로를 선검증·기록한 뒤 원자적으로 교체(실패 시 기존 활성 버전과 설정 원형 보존)한다(`FIN-F003`).
+   - **기존 스킬 편집·다듬기 리소스 보존 계약 (`A15-DBG-001`)**: 기존 스킬 덮어쓰기(`overwrite == true`, `ReplaceAllResources == false`)에서 `Draft.Resources`에 포함되지 않은 기존 검증 리소스(`references/`, `assets/`, 읽기 전용 `scripts/`)는 스테이징 시 자동 보존되며, `Draft.Resources`는 추가/덮어쓰기, `Draft.DeleteResources`는 명시적 삭제 대상만 제거한다. AI 다듬기(`RefineDraft`) 역시 기존 리소스 맵을 유지하며, 전체 폴더 재가져오기(`ImportFromPath`)만 `ReplaceAllResources = true`를 사용한다.
 
 ### 10.7 GitHub / GitLab 원격 레포 패시브 그라운딩 (`internal/gitremote`, `v0.6.0`)
 1. **비파괴 환경 진단 및 3단 인증 분기 (`DiagnoseGitEnv`)**:
@@ -558,6 +561,7 @@ type WorkspaceSummary struct {
     HandoffDir             string                  `json:"handoffDir"`             // "<rootPath>/_codementor_handoff"
     HandoffCount           int                     `json:"handoffCount"`           // 현재 소유 Hand-off 문서 수
     Grounding              GroundingContext        `json:"grounding"`              // 현재 그라운딩 대상 및 규칙 요약
+    GitIgnoreWarning       string                  `json:"gitIgnoreWarning,omitempty"` // .gitignore 한도/파싱 오류 Fail-Closed 경고 (A15-SEC-002)
     LegacyMigrationWarning *LegacyMigrationWarning `json:"legacyMigrationWarning,omitempty"` // 구버전 원격 기록 부분 승계 경고
 }
 
@@ -761,9 +765,11 @@ type SkillDraft struct {
     Compatibility    string            `json:"compatibility,omitempty"`
     Metadata         map[string]string `json:"metadata,omitempty"`
     AllowedTools     []string          `json:"allowedTools,omitempty"`
-    Body             string            `json:"body"`
-    Resources        map[string]string `json:"resources,omitempty"`
-    RawMarkdown      string            `json:"rawMarkdown"`
+    Body                string            `json:"body"`
+    Resources           map[string]string `json:"resources,omitempty"`
+    DeleteResources     []string          `json:"deleteResources,omitempty"`
+    ReplaceAllResources bool              `json:"replaceAllResources,omitempty"`
+    RawMarkdown         string            `json:"rawMarkdown"`
     Valid            bool              `json:"valid"`
     ValidationErrors []string          `json:"validationErrors,omitempty"`
 }
@@ -926,14 +932,14 @@ type BrowserReadRecord struct {
 | `codementor:chat:skill_draft` | `SkillDraftEvent` | `{ sessionId, runId, messageId, draft: SkillDraft }` — 채팅 중 `propose_skill_draft` 호출 시 승인 카드 표시(디스크 미기록) |
 | `codementor:chat:browser_read` | `BrowserReadEvent` | `{ sessionId, runId, messageId, record: BrowserReadRecord }` — `browser_open`/`snapshot`/`screenshot`/`console_network`/`interact` 실행 직후 (메타데이터 전용) |
 | `codementor:chat:handoff_action` | `HandoffActionEvent` | `{ sessionId, runId, messageId, action: HandoffActionRecord }` — AI가 `_codementor_handoff/` 문서 자동 생성/갱신 직후 |
-| `codementor:chat:done` | `ChatDoneEvent` | `{ sessionId, runId, messageId, finishReason, usage: TokenUsage, handoffEligible }` |
+| `codementor:chat:done` | `ChatDoneEvent` | `{ sessionId, runId, messageId, status?, finishReason, usage: TokenUsage, handoffEligible }` |
 | `codementor:chat:error` | `ChatErrorEvent` | `{ sessionId, runId, code, message, retryable }` (Redactor 통과 필수) |
 | `codementor:media:status` | `MediaStatusEvent` | `{ sessionId, runId, relPath, remoteName, state: RemoteFileState, progressPct, message }` |
 | `codementor:workspace:updated` | `WorkspaceUpdatedEvent` | `{ summary: WorkspaceSummary }` — 폴더/원격 레포 열기/동기화/재스캔 완료 시 |
 | `codementor:handoff:updated` | `HandoffUpdatedEvent` | `{ workspaceHash, docs: []HandoffDocMeta }` — 생성/수정/삭제 직후 |
 | `codementor:skills:updated` | `SkillsUpdatedEvent` | `{ skills: []SkillMeta, catalogBytes, exceedsRecommended }` — 스킬 저장·삭제·토글·가져오기 직후 |
 | `codementor:git:progress` | `GitProgressEvent` | `{ stage: "diagnosing" \| "cloning" \| "syncing" \| "scanning", message, percent }` — 원격 Git 작업 진행 중 |
-| `codementor:browser:status` | `BrowserStatusEvent` | `{ mode, connected, running, approvedOrigin, currentUrl, pageTitle, viewport, browserName, browserPath, diagnostics, error }` — 브라우저 모드 전환·연결 해제·유휴 종료·설정 저장 시 |
+| `codementor:browser:status` | `BrowserStatusEvent` | `{ mode, connected, running, approvedOrigin, currentUrl, pageTitle, viewport, captureEpoch?, browserName, browserPath, diagnostics, error }` — 브라우저 모드 전환·연결 해제·유휴 종료·설정 저장·캡처 무효화 시 |
 
 ---
 
@@ -1334,8 +1340,12 @@ source_files:
        - 헤드리스 PDF 렌더링은 `30s` 타임아웃, Windows Job Object(`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) 자식 프로세스 정리 및 재시도 삭제, Edge 백그라운드 기능 비활성 플래그, `profile-1`/`profile-2` 1회 재시도, 사용자 지정 경로 미사용(`customBrowserPath == ""`) 시 보조 Chromium 브라우저 폴백(`LocateAllSystemBrowsers`), 앱 시작 시 잔존 `tmp_export/pdf-*` 자동 스윕(`CleanupStaleExportTemp`)을 적용하며 엄격한 CSP 메타(`default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:;`)는 그대로 유지한다. 또한 작업 디렉터리(`tmp_export/pdf-*`) 생성 전에 형제 OS 배타 잠금 파일(`pdf-*.lock`)을 선행 획득하고 프로세스 내 활성 작업 맵으로 보호해 동시 인스턴스 기동 중 `CleanupStaleExportTemp`가 실행 중인 작업의 `doc.html`/디렉터리를 삭제하지 않도록 차단하며, 비정상 종료 잔여물만 정리한다(`DBG-F025`).
        - 4개 포맷(`DOCX`·`PDF`·`PNG`·`JPG`) 모두 사이드바 폭(`420px`) 제약을 벗어난 전체 내용 표시 문서 레이아웃을 공통 적용한다: SVG 시각물은 자연 `viewBox` 치수 기반 2x 래스터화, `PNG`/`JPG`는 문서 제목 헤더를 포함한 `920~1280 px` 자동 확장 캔버스(`16,384 px` 높이 상한 내 `2x`/`1x` 적응형), `PDF`/`DOCX`는 `5`열 이상 광폭 표 시 자동 A4 가로 방향(`landscape`) 전환·반복 헤더(`thead` / `<w:tblHeader/>`)·행 분할 방지·비율 열 너비를 적용한다.
        - Hand-off **편집·미리보기 탭** 모두 4종 내보내기·서식 복사 전 오프스크린/라이브 시각물 렌더링(`Chart.js`/`Mermaid`) 완료를 대기해 동일한 차트·다이어그램 출력을 보장하며, 구문 오류 제어군(`.md-visual-error`)의 오류 제목과 원문 코드는 그대로 유지한다(`IMP-F022`). `PNG`/`JPG` 2D 캔버스 폴백(`renderBlocksCanvasFallback`)은 인라인화된 `image_png` 차트·다이어그램 비트맵을 함께 그리고 측정(`probeCtx`)·그리기(`ctx`) 폰트를 일치시켜 오른쪽 텍스트 잘림 없이 래핑(`right <= pixelWidth`)하며, 텍스트+이미지 합산 높이가 `16,384 px` 초과 시 절단 저장 대신 오류를 반환한다(`DBG-F024`). 인쇄 폴백(`triggerIsolatedPrint` / `#codementor-print-stage`) 역시 `5`열 이상 표에 대해 `@page { size: A4 landscape; margin: 14mm; }`를 동적 주입하고 `table`/`pre`의 `break-inside: avoid`를 해제해 1페이지 제목 직후 1행부터 출력하며 `thead` 반복 헤더와 `tr` 행 분할 방지를 직접 PDF와 통일한다(`IMP-F023`).
-       - 4종 내보내기 의미·완전성 보강(`FIN-F011`~`FIN-F013`, `FIN-F017`): `blockquote`·`list` 내부의 중첩 차트·이미지도 문서 순서·색상을 보존해 `DOCX`·`2D` 폴백에 누락 없이 포함하고, KaTeX 수식은 `data-math-tex`를 보존해 `DOCX` 네이티브 `<m:oMath>`·`PDF`/인쇄/`PNG`/`JPG` 단일 MathML(`400em` `.katex-html` SVG 제거)·`2D` 폴백/텍스트 복사 Unicode 수식(`r/s`, `x²+7`, `√(n²+z²)`)으로 중복·연산자 손실 없이 변환한다. `<foreignObject>` `PNG`/`JPG` 높이 측정은 Shadow DOM CSS 격리 호스트를 사용해 실제 SVG 렌더링과 일치시키며, 본문 첫 줄이 파생 제목과 일치하는 Markdown 헤딩이면 `resolveDisplayExportTitle`로 중복 제목 헤더를 생략한다.
+       - 4종 내보내기 의미·완전성 보강(`FIN-F011`~`FIN-F013`, `FIN-F017`): `blockquote`·`list` 내부의 중첩 차트·이미지도 문서 순서·색상을 보존해 `DOCX`·`2D` 폴백에 누락 없이 포함하고, KaTeX 수식은 `data-math-tex`를 보존해 `DOCX` 네이티브 `<m:oMath>`·`PDF`/인쇄/`PNG`/`JPG` 단일 MathML(`400em` `.katex-html` SVG 제거)·`2D` 폴백/텍스트 복사 Unicode 수식(`r/s`, `x²+7`, `√(n²+z²)`)으로 중복·연산자 손실 없이 변환한다. 특히 `\hat`/`\widehat`/`\bar`/`\overline`/`\vec`/`\tilde`/`\widetilde`/`\dot`/`\ddot`/`\underline` 등 의미 장식 기호는 `DOCX`에서 `<m:acc>`/`<m:bar>`(`ExtractDocx` 왕복 복원 포함)로, 평문·2D 폴백에서는 `hat(x)`/`bar(x)`/`overline(x)`/`vec(x)` 등 명시 표기로 보존하며 미지원 명령은 `\` 접두사를 유지해 조용히 소실되지 않도록 한다(`FIN-F012 — Re-audit #1`). `<foreignObject>` `PNG`/`JPG` 높이 측정은 Shadow DOM CSS 격리 호스트를 사용해 실제 SVG 렌더링과 일치시키며, 본문 첫 줄이 파생 제목과 일치하는 Markdown 헤딩이면 `resolveDisplayExportTitle`로 중복 제목 헤더를 생략한다.
        - PDF 텍스트 추출 폴백(`pdf_extract.go`)은 글꼴 `/Widths`·`/DW`·`/W`와 텍스트 행렬 좌표를 추적해 영단어 내부 허위 공백 삽입을 방지하며(`FIN-F014`), 비공백 40자 미만 거부 메시지는 스캔 이미지 또는 매우 짧은 텍스트 PDF 가능성을 함께 안내한다(`A04-F004`).
+     - **CDP 동시 이벤트 큐 분리, 비동기 선택/초안 소유권 및 IME 조합 보호 (`A15-DBG-002`~`A15-DBG-005`)**:
+       - `internal/browser/cdp.go`의 `readLoop`는 `Fetch.requestPaused` 등 동시 제어 이벤트를 유한 버퍼(`256`) 채널과 고정 워커 풀(`16`)로 비차단 전달하여 `Call()` 응답 수신과 세마포어 대기 간 데드락을 방지하며, 큐 포화 시 조용히 유실하거나 무제한 goroutine을 생성하지 않고 Fail-Closed(`ErrCDPEventQueueOverflow` + 연결 취소)로 중단한다(`A15-DBG-005`).
+       - 프론트엔드 비동기 작업(첨부 미리보기 추가/제거, 세션 로드/새로고침, `SettingsDrawer` 제공자별 모델 조회, `HandoffDrawer` 생성/수정/삭제)은 순번(`seq`/`generation`) 및 작업공간·세션·제공자 식별자 소유권을 검증해 늦게 도착한 응답이 최신 선택이나 미저장 초안을 덮어쓰지 않도록 보장하며, `HandoffDrawer`는 저장 중 이동 차단 및 미저장(`isDirty`) 전환 확인 가드를 제공한다(`A15-DBG-002`, `A15-DBG-003`).
+       - `Composer` 키 입력 핸들러는 `compositionstart`/`compositionend` 추적, `KeyboardEvent.isComposing`, `ev.key === 'Process'`, `keyCode === 229` 상태에서 `Enter` 전송 및 자동완성 선택을 무시해 한국어 IME 조합 중 의도치 않은 메시지 전송을 방지한다(`A15-DBG-004`).
 
 ---
 

@@ -25,7 +25,7 @@
   import type { HandoffDocMeta } from '../bindings/codementor/internal/handoff/models.js';
   import type { SearchCapabilities } from '../bindings/codementor/internal/search/models.js';
   import type { SecretStatus, SlotStatus } from '../bindings/codementor/internal/secret/models.js';
-  import type { SkillDraft, SkillMeta } from '../bindings/codementor/internal/skills/models.js';
+  import type { SkillDraft, SkillMeta, SkillResourceMeta } from '../bindings/codementor/internal/skills/models.js';
   import type { BudgetCheckResult } from '../bindings/codementor/internal/llm/multimodal/models.js';
   import type {
     GitProgressEvent,
@@ -42,6 +42,7 @@
     type SSHHostKeyPrompt,
   } from './lib/bridge.js';
   import { expireImageZoomPayload, shouldInvalidateCapturePreviews } from './lib/browserUi.js';
+  import { isSessionOpCurrent } from './lib/asyncGuard.js';
   import { estimateTextTokens, resolveClientBudget } from './lib/tokens.js';
   import {
     buildPrintableHTML,
@@ -155,10 +156,15 @@
   let turnPromptProfileId = $state<string>('builtin_default');
 
   let activeDrawer = $state<DrawerID>('none');
+  let handoffDrawerRef = $state<{
+    requestLeave: (actionFn: () => void) => void;
+    handleEscape: (onAllowClose: () => void) => void;
+  } | null>(null);
   let settingsInitialTab = $state<SettingsTab>('model');
   let skillAuthorOpen = $state(false);
   let skillAuthorDraft = $state<SkillDraft | null>(null);
   let skillAuthorEditingExisting = $state(false);
+  let skillAuthorExistingResources = $state<SkillResourceMeta[]>([]);
   let skillAuthorBusy = $state(false);
   let remoteModalOpen = $state(false);
   let remoteModalInitUrl = $state('');
@@ -238,11 +244,16 @@
   let budgetReqSeq = 0;
   let previewReqSeq = 0;
   let workspaceOpSeq = 0;
+  let sessionOpSeq = 0;
+  let attachmentOpSeq = 0;
   let inManualWorkspaceTransition = false;
   let lastManualSync: { hash: string; at: number } | null = null;
   let budgetRefreshTick = $state(0);
 
   function clearWorkspaceUIState() {
+    sessionOpSeq++;
+    attachmentOpSeq++;
+    previewReqSeq++;
     workspace = null;
     legacyMigrationWarning = null;
     legacyMigrationBusy = false;
@@ -557,14 +568,22 @@
         mediaStatus = null;
         runState = ChatRunState.RunStateIdle;
         runDetail = '';
-        if (workspace) {
-          await refreshSessionAndList(workspace.workspaceHash, ev.sessionId);
+        const wsHash = workspace?.workspaceHash ?? '';
+        const wsSeq = workspaceOpSeq;
+        const sessSeq = sessionOpSeq;
+        if (workspace && wsHash) {
+          await refreshSessionAndList(wsHash, ev.sessionId);
         }
         try {
           const [latestCfg, latestBrowserSt] = await Promise.all([
             bridge.config.GetConfig(),
             bridge.browser.GetStatus(),
           ]);
+          if (wsSeq !== workspaceOpSeq || sessSeq !== sessionOpSeq) {
+            config = latestCfg;
+            applyBrowserStatus(latestBrowserSt);
+            return;
+          }
           config = latestCfg;
           applyBrowserStatus(latestBrowserSt);
         } catch {
@@ -668,6 +687,14 @@
         }
         if (activeDrawer !== 'none') {
           if (activeDrawer === 'settings' && settingsBusy) {
+            return;
+          }
+          if (activeDrawer === 'handoff') {
+            if (handoffDrawerRef) {
+              handoffDrawerRef.handleEscape(() => {
+                activeDrawer = 'none';
+              });
+            }
             return;
           }
           activeDrawer = 'none';
@@ -805,15 +832,42 @@
   }
 
   async function refreshSessionAndList(wsHash: string, sessId: string) {
+    const wsSeq = workspaceOpSeq;
+    const sessSeq = sessionOpSeq;
     try {
       const [loaded, list] = await Promise.all([
         bridge.chat.LoadSession(wsHash, sessId),
         bridge.chat.ListSessions(wsHash),
       ]);
-      activeSession = loaded;
+      if (
+        !isSessionOpCurrent({
+          wsSeq,
+          currentWsSeq: workspaceOpSeq,
+          wsHash,
+          currentWsHash: workspace?.workspaceHash ?? '',
+          sessSeq,
+          currentSessSeq: sessionOpSeq,
+        })
+      ) {
+        return;
+      }
       sessions = list ?? [];
+      if (!activeSession || activeSession.sessionId === sessId) {
+        activeSession = loaded;
+      }
     } catch (err) {
-      errorBanner = extractErrorMessage(err);
+      if (
+        isSessionOpCurrent({
+          wsSeq,
+          currentWsSeq: workspaceOpSeq,
+          wsHash,
+          currentWsHash: workspace?.workspaceHash ?? '',
+          sessSeq,
+          currentSessSeq: sessionOpSeq,
+        })
+      ) {
+        errorBanner = extractErrorMessage(err);
+      }
     }
   }
 
@@ -1058,6 +1112,8 @@
   }
 
   async function applyOpenedWorkspace(sum: WorkspaceSummary, opSeq?: number) {
+    sessionOpSeq++;
+    attachmentOpSeq++;
     workspace = sum;
     legacyMigrationWarning = sum.legacyMigrationWarning ?? null;
     attachedPaths = [];
@@ -1093,14 +1149,21 @@
     } else {
       const created = await bridge.chat.CreateSession(sum.workspaceHash, AdvisorModeID.ModeReview);
       if (opSeq !== undefined && opSeq !== workspaceOpSeq) return;
+      const list = (await bridge.chat.ListSessions(sum.workspaceHash)) ?? [];
+      if (opSeq !== undefined && opSeq !== workspaceOpSeq) return;
       activeSession = created;
-      sessions = (await bridge.chat.ListSessions(sum.workspaceHash)) ?? [];
+      sessions = list;
       syncTurnControlsFromSession(created, config);
     }
   }
 
   async function refreshPreviewMeta(paths: string[]) {
     const seq = ++previewReqSeq;
+    const attachSeq = attachmentOpSeq;
+    const wsSeq = workspaceOpSeq;
+    const wsHash = workspace?.workspaceHash ?? '';
+    const sessSeq = sessionOpSeq;
+    const targetSessId = activeSession?.sessionId ?? '';
     const staleErr = previewAttachmentError;
     if (!workspace || paths.length === 0) {
       plannedAttachments = [];
@@ -1119,7 +1182,22 @@
         effectiveModel,
         paths
       );
-      if (seq !== previewReqSeq) return;
+      if (
+        seq !== previewReqSeq ||
+        attachSeq !== attachmentOpSeq ||
+        !isSessionOpCurrent({
+          wsSeq,
+          currentWsSeq: workspaceOpSeq,
+          wsHash,
+          currentWsHash: workspace?.workspaceHash ?? '',
+          sessSeq,
+          currentSessSeq: sessionOpSeq,
+          expectedSessionId: targetSessId,
+          currentSessionId: activeSession?.sessionId ?? '',
+        })
+      ) {
+        return;
+      }
       plannedAttachments = res.attachments ?? [];
       attachmentBudget = res.budget;
       previewAttachmentError = '';
@@ -1127,7 +1205,22 @@
         errorBanner = '';
       }
     } catch (err) {
-      if (seq !== previewReqSeq) return;
+      if (
+        seq !== previewReqSeq ||
+        attachSeq !== attachmentOpSeq ||
+        !isSessionOpCurrent({
+          wsSeq,
+          currentWsSeq: workspaceOpSeq,
+          wsHash,
+          currentWsHash: workspace?.workspaceHash ?? '',
+          sessSeq,
+          currentSessSeq: sessionOpSeq,
+          expectedSessionId: targetSessId,
+          currentSessionId: activeSession?.sessionId ?? '',
+        })
+      ) {
+        return;
+      }
       const msg = extractErrorMessage(err);
       plannedAttachments = [];
       previewAttachmentError = msg;
@@ -1137,7 +1230,15 @@
 
   async function addAttachment(relPath: string) {
     if (attachedPaths.includes(relPath) || !workspace) return;
+    const wsSeq = workspaceOpSeq;
+    const wsHash = workspace.workspaceHash;
+    const sessSeq = sessionOpSeq;
+    const targetSessId = activeSession?.sessionId ?? '';
+    const attachSeq = ++attachmentOpSeq;
+    const prevSeq = ++previewReqSeq;
     const next = [...attachedPaths, relPath];
+    attachedPaths = next;
+    serverBudget = null;
     const effectiveProv = turnProvider || config.activeProvider;
     const effectiveModel = turnModelId || turnSpec?.id || '';
     try {
@@ -1146,18 +1247,59 @@
         effectiveModel,
         next
       );
-      attachedPaths = next;
+      if (
+        attachSeq !== attachmentOpSeq ||
+        prevSeq !== previewReqSeq ||
+        !isSessionOpCurrent({
+          wsSeq,
+          currentWsSeq: workspaceOpSeq,
+          wsHash,
+          currentWsHash: workspace?.workspaceHash ?? '',
+          sessSeq,
+          currentSessSeq: sessionOpSeq,
+          expectedSessionId: targetSessId,
+          currentSessionId: activeSession?.sessionId ?? '',
+        })
+      ) {
+        return;
+      }
       plannedAttachments = res.attachments ?? [];
       attachmentBudget = res.budget;
       previewAttachmentError = '';
       serverBudget = null;
       errorBanner = '';
     } catch (err) {
-      errorBanner = extractErrorMessage(err);
+      if (
+        attachSeq === attachmentOpSeq &&
+        prevSeq === previewReqSeq &&
+        isSessionOpCurrent({
+          wsSeq,
+          currentWsSeq: workspaceOpSeq,
+          wsHash,
+          currentWsHash: workspace?.workspaceHash ?? '',
+          sessSeq,
+          currentSessSeq: sessionOpSeq,
+          expectedSessionId: targetSessId,
+          currentSessionId: activeSession?.sessionId ?? '',
+        })
+      ) {
+        const msg = extractErrorMessage(err);
+        const rolledBack = attachedPaths.filter((p) => p !== relPath);
+        attachedPaths = rolledBack;
+        plannedAttachments = plannedAttachments.filter((a) => a.relPath !== relPath);
+        errorBanner = msg;
+        if (rolledBack.length > 0) {
+          void refreshPreviewMeta(rolledBack);
+        } else {
+          previewAttachmentError = '';
+          attachmentBudget = resolveClientBudget(turnSpec, 0);
+        }
+      }
     }
   }
 
   async function removeAttachment(relPath: string) {
+    attachmentOpSeq++;
     const next = attachedPaths.filter((p) => p !== relPath);
     attachedPaths = next;
     serverBudget = null;
@@ -1203,16 +1345,36 @@
     }
   }
 
-  function toggleDrawer(drawer: DrawerID) {
-    if (drawer === 'settings' && activeDrawer !== 'settings') {
-      settingsInitialTab = 'model';
+  function navigateDrawer(next: DrawerID, beforeOpen?: () => void) {
+    const apply = () => {
+      beforeOpen?.();
+      activeDrawer = next;
+    };
+    if (activeDrawer === 'settings' && next !== 'settings' && settingsBusy) {
+      return;
     }
-    activeDrawer = activeDrawer === drawer ? 'none' : drawer;
+    if (activeDrawer === 'handoff' && next !== 'handoff') {
+      if (handoffDrawerRef) {
+        handoffDrawerRef.requestLeave(apply);
+      }
+      return;
+    }
+    apply();
+  }
+
+  function toggleDrawer(drawer: DrawerID) {
+    const target: DrawerID = activeDrawer === drawer ? 'none' : drawer;
+    navigateDrawer(target, () => {
+      if (target === 'settings' && activeDrawer !== 'settings') {
+        settingsInitialTab = 'model';
+      }
+    });
   }
 
   function openSettingsTab(tab: SettingsTab) {
-    settingsInitialTab = tab;
-    activeDrawer = 'settings';
+    navigateDrawer('settings', () => {
+      settingsInitialTab = tab;
+    });
   }
 
   function applySkillsSnapshot(list: SkillMeta[], bytes?: number, exceeds?: boolean) {
@@ -1244,9 +1406,14 @@
     }
   }
 
-  function openSkillAuthor(draft: SkillDraft | null, editingExisting = false) {
+  function openSkillAuthor(
+    draft: SkillDraft | null,
+    editingExisting = false,
+    existingResources: SkillResourceMeta[] = []
+  ) {
     skillAuthorDraft = draft;
     skillAuthorEditingExisting = editingExisting;
+    skillAuthorExistingResources = editingExisting ? existingResources : [];
     skillAuthorOpen = true;
   }
 
@@ -1269,30 +1436,86 @@
 
   async function createNewSession() {
     if (!workspace || isBusy) return;
+    const wsHash = workspace.workspaceHash;
+    const wsSeq = workspaceOpSeq;
+    const sessSeq = ++sessionOpSeq;
+    attachmentOpSeq++;
     errorBanner = '';
     streamingMessage = null;
     skillDraftsByMsg = {};
     try {
-      const created = await bridge.chat.CreateSession(workspace.workspaceHash, AdvisorModeID.ModeReview);
+      const created = await bridge.chat.CreateSession(wsHash, AdvisorModeID.ModeReview);
+      if (
+        !isSessionOpCurrent({
+          wsSeq,
+          currentWsSeq: workspaceOpSeq,
+          wsHash,
+          currentWsHash: workspace?.workspaceHash ?? '',
+          sessSeq,
+          currentSessSeq: sessionOpSeq,
+        })
+      ) {
+        return;
+      }
       activeSession = created;
       attachedPaths = [];
       plannedAttachments = [];
       previewAttachmentError = '';
       serverBudget = null;
-      sessions = (await bridge.chat.ListSessions(workspace.workspaceHash)) ?? [];
       syncTurnControlsFromSession(created, config);
+      const list = (await bridge.chat.ListSessions(wsHash)) ?? [];
+      if (
+        !isSessionOpCurrent({
+          wsSeq,
+          currentWsSeq: workspaceOpSeq,
+          wsHash,
+          currentWsHash: workspace?.workspaceHash ?? '',
+          sessSeq,
+          currentSessSeq: sessionOpSeq,
+        })
+      ) {
+        return;
+      }
+      sessions = list;
     } catch (err) {
-      errorBanner = extractErrorMessage(err);
+      if (
+        isSessionOpCurrent({
+          wsSeq,
+          currentWsSeq: workspaceOpSeq,
+          wsHash,
+          currentWsHash: workspace?.workspaceHash ?? '',
+          sessSeq,
+          currentSessSeq: sessionOpSeq,
+        })
+      ) {
+        errorBanner = extractErrorMessage(err);
+      }
     }
   }
 
   async function loadSession(sessionId: string) {
     if (!workspace || isBusy) return;
+    const wsHash = workspace.workspaceHash;
+    const wsSeq = workspaceOpSeq;
+    const sessSeq = ++sessionOpSeq;
+    attachmentOpSeq++;
     errorBanner = '';
     streamingMessage = null;
     skillDraftsByMsg = {};
     try {
-      const loaded = await bridge.chat.LoadSession(workspace.workspaceHash, sessionId);
+      const loaded = await bridge.chat.LoadSession(wsHash, sessionId);
+      if (
+        !isSessionOpCurrent({
+          wsSeq,
+          currentWsSeq: workspaceOpSeq,
+          wsHash,
+          currentWsHash: workspace?.workspaceHash ?? '',
+          sessSeq,
+          currentSessSeq: sessionOpSeq,
+        })
+      ) {
+        return;
+      }
       activeSession = loaded;
       attachedPaths = [];
       plannedAttachments = [];
@@ -1300,33 +1523,95 @@
       serverBudget = null;
       syncTurnControlsFromSession(loaded, config);
     } catch (err) {
-      errorBanner = extractErrorMessage(err);
+      if (
+        isSessionOpCurrent({
+          wsSeq,
+          currentWsSeq: workspaceOpSeq,
+          wsHash,
+          currentWsHash: workspace?.workspaceHash ?? '',
+          sessSeq,
+          currentSessSeq: sessionOpSeq,
+        })
+      ) {
+        errorBanner = extractErrorMessage(err);
+      }
     }
   }
 
   async function renameSession(sessionId: string, title: string) {
     if (!workspace || isBusy) return;
-    const updated = await bridge.chat.RenameSession(workspace.workspaceHash, sessionId, title);
-    if (activeSession && activeSession.sessionId === sessionId) {
+    const wsHash = workspace.workspaceHash;
+    const wsSeq = workspaceOpSeq;
+    const sessSeq = sessionOpSeq;
+    const updated = await bridge.chat.RenameSession(wsHash, sessionId, title);
+    if (
+      wsSeq !== workspaceOpSeq ||
+      (workspace?.workspaceHash ?? '') !== wsHash
+    ) {
+      return;
+    }
+    if (sessSeq === sessionOpSeq && activeSession && activeSession.sessionId === sessionId) {
       activeSession = updated;
     }
-    sessions = (await bridge.chat.ListSessions(workspace.workspaceHash)) ?? [];
+    const list = (await bridge.chat.ListSessions(wsHash)) ?? [];
+    if (wsSeq === workspaceOpSeq && (workspace?.workspaceHash ?? '') === wsHash) {
+      sessions = list;
+    }
   }
 
   async function deleteSession(sessionId: string) {
     if (!workspace || isBusy) return;
+    const wsHash = workspace.workspaceHash;
+    const wsSeq = workspaceOpSeq;
+    const sessSeq = ++sessionOpSeq;
+    attachmentOpSeq++;
     try {
-      await bridge.chat.DeleteSession(workspace.workspaceHash, sessionId);
+      await bridge.chat.DeleteSession(wsHash, sessionId);
     } catch (err) {
-      if (activeSession && activeSession.sessionId === sessionId) {
-        await refreshSessionAndList(workspace.workspaceHash, sessionId);
-      } else {
-        sessions = (await bridge.chat.ListSessions(workspace.workspaceHash)) ?? [];
+      if (
+        isSessionOpCurrent({
+          wsSeq,
+          currentWsSeq: workspaceOpSeq,
+          wsHash,
+          currentWsHash: workspace?.workspaceHash ?? '',
+          sessSeq,
+          currentSessSeq: sessionOpSeq,
+        })
+      ) {
+        if (activeSession && activeSession.sessionId === sessionId) {
+          await refreshSessionAndList(wsHash, sessionId);
+        } else {
+          sessions = (await bridge.chat.ListSessions(wsHash)) ?? [];
+        }
+        errorBanner = extractErrorMessage(err);
       }
-      errorBanner = extractErrorMessage(err);
       throw err;
     }
-    const nextList = (await bridge.chat.ListSessions(workspace.workspaceHash)) ?? [];
+    if (
+      !isSessionOpCurrent({
+        wsSeq,
+        currentWsSeq: workspaceOpSeq,
+        wsHash,
+        currentWsHash: workspace?.workspaceHash ?? '',
+        sessSeq,
+        currentSessSeq: sessionOpSeq,
+      })
+    ) {
+      return;
+    }
+    const nextList = (await bridge.chat.ListSessions(wsHash)) ?? [];
+    if (
+      !isSessionOpCurrent({
+        wsSeq,
+        currentWsSeq: workspaceOpSeq,
+        wsHash,
+        currentWsHash: workspace?.workspaceHash ?? '',
+        sessSeq,
+        currentSessSeq: sessionOpSeq,
+      })
+    ) {
+      return;
+    }
     sessions = nextList;
     if (activeSession && activeSession.sessionId === sessionId) {
       streamingMessage = null;
@@ -1335,16 +1620,53 @@
       previewAttachmentError = '';
       serverBudget = null;
       if (nextList.length > 0) {
-        const loaded = await bridge.chat.LoadSession(workspace.workspaceHash, nextList[0].sessionId);
+        const loaded = await bridge.chat.LoadSession(wsHash, nextList[0].sessionId);
+        if (
+          !isSessionOpCurrent({
+            wsSeq,
+            currentWsSeq: workspaceOpSeq,
+            wsHash,
+            currentWsHash: workspace?.workspaceHash ?? '',
+            sessSeq,
+            currentSessSeq: sessionOpSeq,
+          })
+        ) {
+          return;
+        }
         activeSession = loaded;
         syncTurnControlsFromSession(loaded, config);
       } else {
         const created = await bridge.chat.CreateSession(
-          workspace.workspaceHash,
+          wsHash,
           AdvisorModeID.ModeReview
         );
+        if (
+          !isSessionOpCurrent({
+            wsSeq,
+            currentWsSeq: workspaceOpSeq,
+            wsHash,
+            currentWsHash: workspace?.workspaceHash ?? '',
+            sessSeq,
+            currentSessSeq: sessionOpSeq,
+          })
+        ) {
+          return;
+        }
         activeSession = created;
-        sessions = (await bridge.chat.ListSessions(workspace.workspaceHash)) ?? [];
+        const createdList = (await bridge.chat.ListSessions(wsHash)) ?? [];
+        if (
+          !isSessionOpCurrent({
+            wsSeq,
+            currentWsSeq: workspaceOpSeq,
+            wsHash,
+            currentWsHash: workspace?.workspaceHash ?? '',
+            sessSeq,
+            currentSessSeq: sessionOpSeq,
+          })
+        ) {
+          return;
+        }
+        sessions = createdList;
         syncTurnControlsFromSession(created, config);
       }
     }
@@ -1713,6 +2035,7 @@
       turnProvider = prov;
       turnModelId = mid;
       serverBudget = null;
+      attachmentOpSeq++;
       void refreshPreviewMeta(attachedPaths);
     }}
     onSelectReasoning={(lvl) => (turnReasoning = lvl)}
@@ -1783,7 +2106,7 @@
     {activeRemoteCount}
     onAddAttachment={addAttachment}
     onRemoveAttachment={removeAttachment}
-    onOpenFilesDrawer={() => (activeDrawer = 'files')}
+    onOpenFilesDrawer={() => navigateDrawer('files')}
     onNewSession={createNewSession}
     onCleanupRemoteFiles={cleanupRemoteFiles}
     onSend={sendMessage}
@@ -1801,6 +2124,7 @@
   />
 
   <HandoffDrawer
+    bind:this={handoffDrawerRef}
     open={activeDrawer === 'handoff'}
     workspaceHash={workspace?.workspaceHash ?? ''}
     isRemote={isRemoteWorkspace}
@@ -1867,6 +2191,7 @@
       }
       serverBudget = null;
       budgetRefreshTick += 1;
+      attachmentOpSeq++;
       void refreshPreviewMeta(attachedPaths);
     }}
     onBrowserStatusUpdated={(st) => applyBrowserStatus(st)}
@@ -1875,7 +2200,7 @@
     onStatusesUpdated={(st) => (secretStatuses = st)}
     onSearchStatusesUpdated={(st) => (searchStatuses = st)}
     onSkillsUpdated={(list) => applySkillsSnapshot(list)}
-    onOpenSkillAuthor={(draft, editingExisting) => openSkillAuthor(draft, editingExisting)}
+    onOpenSkillAuthor={openSkillAuthor}
     onWorkspaceDisconnected={handleWorkspaceMaybeDisconnected}
     onBusyChange={(b) => (settingsBusy = b)}
     onVaultCleared={() => (vaultCorruptError = '')}
@@ -1908,6 +2233,7 @@
     open={skillAuthorOpen}
     initialDraft={skillAuthorDraft}
     editingExisting={skillAuthorEditingExisting}
+    existingResources={skillAuthorExistingResources}
     hasWorkspace={workspace !== null}
     hasActiveModel={turnSpec !== null || turnModelId !== ''}
     onSaved={async () => {

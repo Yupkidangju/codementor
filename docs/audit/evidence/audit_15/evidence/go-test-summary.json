@@ -1,0 +1,24 @@
+{
+    "packages":  [
+                     "codementor/internal/advisor",
+                     "codementor/internal/app",
+                     "codementor/internal/browser",
+                     "codementor/internal/export",
+                     "codementor/internal/gitremote",
+                     "codementor/internal/handoff",
+                     "codementor/internal/llm",
+                     "codementor/internal/llm/catalog",
+                     "codementor/internal/llm/multimodal",
+                     "codementor/internal/llm/providers",
+                     "codementor/internal/search",
+                     "codementor/internal/secret",
+                     "codementor/internal/session",
+                     "codementor/internal/skills",
+                     "codementor/internal/workspace"
+                 ],
+    "topLevelPass":  158,
+    "allTestPass":  229,
+    "skips":  0,
+    "fails":  0
+}
+

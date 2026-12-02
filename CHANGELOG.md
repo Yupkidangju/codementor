@@ -3,6 +3,44 @@
 All notable changes to **CodeMentor** will be documented in this file.  
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.2] - 2026-12-02 (Audit #15–16 Hardening & Header UI Redesign Release)
+
+### Fixed (16차 감사 `audit_report_16.md` 시정)
+- **`.gitignore` 베이스명 `**` 와일드카드 하위 폴더 누락 수정 (`A16-SEC-001`, `internal/workspace/filter.go`)**:
+  - `matchRulePath`에서 `!r.hasSlash && !r.anchored` 규칙을 DP 세그먼트 분기보다 먼저 평가하고 `collapseDoubleStarsInSeg(pat)`로 정규화해 `report**.txt`가 루트뿐 아니라 모든 하위 디렉터리(`deep/report-child.txt`)에서도 Git과 동일하게 차단되도록 수정
+- **Hand-off 생성 중 타이핑 보존 및 전역 `Escape`/드로어 전환 가드 통합 (`A15-DBG-003`, `HandoffDrawer.svelte`, `App.svelte`)**:
+  - `createDoc`/`saveEdit`/`deleteDoc`에 `editorGen` 소유권 검사 및 제출 시점 `title`/`content` 스냅샷 비교를 적용해 생성 중 추가 입력과 `isDirty` 상태를 보존(생성 중 slug 입력 잠금)
+  - 전역 `Escape` 및 상위 드로어 전환(`toggleDrawer`/`openSettingsTab`/`onOpenFilesDrawer`)을 `HandoffDrawer`의 `requestLeave`/`handleEscape`(`saving` 중 차단·`isDirty` 확인 바) 경로로 통합
+- **연속 파일 첨부 비동기 선택 상태 분리 (`A15-DBG-002`, `App.svelte`)**:
+  - `addAttachment`에서 사용자 선택 상태(`attachedPaths`)를 즉시 갱신하고 `PreviewFileMetaForModel`은 최신 선택/예산만 반영하며 실패 시 해당 파일만 롤백하도록 분리해 빠른 연속 체크(`A`→`B`)가 응답 완료 순서와 무관하게 `[A, B]`를 유지하도록 수정
+- **기존 스킬 편집 모달 기존 리소스 전달 복구 (`A16-IMP-001`, `App.svelte`)**:
+  - `SettingsDrawer` `onOpenSkillAuthor` 콜백이 3번째 인자 `existingResources`를 `openSkillAuthor`까지 전달하도록 수정해 `SkillAuthorModal`에서 기존 `references/`·`assets/`·`scripts/` 목록과 삭제 토글이 정상 노출되도록 복구
+- **Node.js 지원 범위 정합 및 Markdown 표 가독성 보완 (`A15-IMP-002`, `A16-IMP-002`, `spec.md`, `frontend/package.json`, `frontend/package-lock.json`, `README.md`, `BUILD_GUIDE.md`, `build.ps1`, `tokens.css`)**:
+  - `spec.md`·`BUILD_GUIDE.md`·`README.md`·`build.ps1`·`package.json`·`package-lock.json` 루트 `engines`를 잠금 의존성(`jsdom@31.0.1` 등) 기준 `^22.22.2 || ^24.15.0 || >=26.0.0`(권장 `24.15.0+`)으로 통일
+  - 화면 전용 `.md-body .md-table-wrap` 내부 표에 `width: max-content; min-width: 100%`, 셀 최소 폭/단어 줄바꿈(`min-width: 84px; max-width: 280px; word-break: keep-all`), 셀 내부 인라인 코드 `white-space: nowrap`을 적용해 식별자·숫자 세로 분절을 방지(페이지 가로 스크롤 `0` 및 인쇄/PDF 스타일 비변경)
+
+### Fixed (15차 감사 `audit_report_15.md` 시정)
+- **기존 스킬 편집/다듬기 리소스 파일 보존 (`A15-DBG-001`, `internal/skills/`, `SettingsDrawer.svelte`, `SkillAuthorModal.svelte`)**:
+  - `SkillDraft`에 `DeleteResources`·`ReplaceAllResources`를 도입하고 기존 스킬 덮어쓰기 시 미지정 `references/`·`assets/`·읽기 전용 `scripts/` 파일을 스테이징(`.stage-*`)에 자동 보존해 무변경/설명/원문 편집·`RefineDraft`에서 리소스가 소실되지 않도록 수정(명시적 삭제 토글·전체 폴더 재가져오기만 제거/전체 교체, `FIN-F003` 실패 원자성 유지)
+- **`.gitignore` 재귀 `/**/` 해석 및 불완전 정책 Fail-Closed (`A15-SEC-001`, `A15-SEC-002`, `internal/workspace/`, `FilesDrawer.svelte`)**:
+  - `filter.go` `matchRulePath`에 Git 의미의 중간 `/**/`(`0`개 이상 디렉터리) 매칭을 구현하고, `bufio.Scanner` `64 KiB` 행 길이 제한 대신 스트리밍 줄 판독을 도입해 `70,000`자 이상 긴 주석 뒤 규칙이 누락되지 않도록 수정
+  - `512 KiB`/`256`파일/`2 MiB` 한도 또는 파싱 오류로 검증하지 못한 `.gitignore` scope는 인덱싱 제외·직접 `read_file`/첨부/`search_text` Fail-Closed 차단 및 `WorkspaceSummary.GitIgnoreWarning` 노출(조기 중단 시 조상 `.gitignore` 온디맨드 검증 포함)
+- **비동기 선택 소유권 및 Hand-off 초안 보호 (`A15-DBG-002`, `A15-DBG-003`, `App.svelte`, `SettingsDrawer.svelte`, `HandoffDrawer.svelte`)**:
+  - `App.svelte` 첨부 낙관적 추가·제거 순번 가드 및 `sessionOpSeq`/작업공간 소유권 검증으로 지연 응답이 최신 첨부·세션을 덮어쓰는 경합 제거
+  - `SettingsDrawer.svelte` `modelFetchSeq`·제공자 일치 검사로 탭 전환 후 이전 제공자 모델 목록이 현재 선택/override를 덮지 않도록 수정(캐시 백그라운드 갱신은 유지)
+  - `HandoffDrawer.svelte` `editorGen`·저장 중 이동 비활성화·`isDirty` 미저장 전환 확인으로 저장 응답이 새 초안 B를 덮어쓰지 않도록 보호
+- **수식 의미 장식 기호 보존 (`FIN-F012 — Re-audit #1`, `internal/export/docx_math.go`, `internal/llm/multimodal/office_extract.go`, `frontend/src/lib/mathFormat.ts`)**:
+  - `\hat`/`\widehat`/`\bar`/`\overline`/`\vec`/`\tilde`/`\widetilde`/`\dot`/`\ddot`/`\underline`를 DOCX `<m:acc>`/`<m:bar>`(`ExtractDocx` 왕복 디코드 포함) 및 평문·2D 폴백 명시 표기(`hat(x)`, `bar(x)`, `overline(x)`, `vec(x)` 등)로 보존하고 미지원 명령 `\` 접두사 유지
+- **CDP 동시 이벤트 큐 분리 및 한국어 IME 조합 보호 (`A15-DBG-005`, `A15-DBG-004`, `internal/browser/cdp.go`, `Composer.svelte`)**:
+  - `cdp.go` `readLoop`와 `Fetch.requestPaused` 워커 풀(`16`, 버퍼 `256`)을 비차단 분리(포화 시 Fail-Closed `ErrCDPEventQueueOverflow`)해 `17`건 이상 동시 이벤트에서 `Call()` 응답 수신 정체 제거
+  - `Composer.svelte`에 `compositionstart`/`compositionend`, `isComposing`, `Process`, `keyCode 229` 가드를 추가해 한국어 IME 조합 중 Enter가 전송/자동완성으로 처리되지 않도록 수정
+- **문서·환경·계약 정합성 동기화 (`A15-IMP-002`, `spec.md`, `BUILD_GUIDE.md`, `README.md`, `IMPLEMENTATION_SUMMARY.md`, `build.ps1`, `frontend/package.json`)**:
+  - `Node >= 22.22.2` (`24+` 권장)·`wails3@v3.1.0`·`0.8.1` 기준, `10`서비스/`85`메서드/`17`이벤트 요약(`GitService` 2개 legacy 메서드 포함), `ChatDoneEvent.status`·`BrowserStatusEvent.captureEpoch` 반영
+
+### Changed (상단 UI 리디자인 제안 B `A15-IMP-001`)
+- **`HeaderBar` · `WorkspaceStrip` · `ChatControlTelemetryBar` · `SettingsDrawer` 재구성 (`ui_improvement_proposal_15.md` 제안 B)**:
+  - 상단 주 메뉴 한국어 라벨(`파일`/`문서`/`대화`/`설정` + 우측 핀 아이콘), 작업공간 경로+`정보 ▾`(전체 경로·branch/규칙/파일수 접힘), 독립 전체 폭 모델 행+`ID ▾`(전체 이름·ID 선택 복사), `대화 옵션 ▾` 오버레이(`프롬프트`/`추론`/`검색`/`스킬`/`브라우저`)+현재 선택 요약+`문맥 n%`/`본문 n%`, 설정 창 `min(480px, calc(100vw-16px))` 및 `400px` 이하 `3×2` 탭 배치·전체 모델 ID 표시 적용 (`designs.md` 선행 반영)
+
 ## [0.8.1] - 2026-12-02 (Audit #14 & Multi-Audit #1 Hardening Release)
 
 ### Fixed (멀티 감사 1회 `final_audit_report_1.md` 시정)

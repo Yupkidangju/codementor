@@ -23,6 +23,8 @@ export interface SkillDraft {
     "allowedTools"?: string[] | null;
     "body": string;
     "resources"?: { [_ in string]?: string } | null;
+    "deleteResources"?: string[] | null;
+    "replaceAllResources"?: boolean;
     "rawMarkdown": string;
     "valid": boolean;
     "validationErrors"?: string[] | null;

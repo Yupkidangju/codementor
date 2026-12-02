@@ -121,6 +121,9 @@
             {showDenyInfo ? '차단 규칙 숨기기' : '차단 규칙'}
           </button>
         </div>
+        {#if workspace.gitIgnoreWarning}
+          <div class="gitignore-warn mono">{workspace.gitIgnoreWarning}</div>
+        {/if}
       {/if}
       {#if showDenyInfo}
         <div class="deny-box mono">
@@ -302,6 +305,16 @@
     font-size: 10.5px;
     color: var(--ink-secondary);
     line-height: 1.4;
+  }
+
+  .gitignore-warn {
+    padding: 6px 8px;
+    background: var(--status-warn-bg);
+    color: var(--status-warn-ink);
+    border: 1px solid #f0d7a8;
+    font-size: 10.5px;
+    line-height: 1.4;
+    word-break: break-word;
   }
 
   .tree-scroll {

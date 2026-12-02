@@ -51,17 +51,19 @@ type SkillDetail struct {
 
 // SkillDraft holds an in-memory validated skill candidate before explicit user save approval.
 type SkillDraft struct {
-	Name             string            `json:"name"`
-	Description      string            `json:"description"`
-	License          string            `json:"license,omitempty"`
-	Compatibility    string            `json:"compatibility,omitempty"`
-	Metadata         map[string]string `json:"metadata,omitempty"`
-	AllowedTools     []string          `json:"allowedTools,omitempty"`
-	Body             string            `json:"body"`
-	Resources        map[string]string `json:"resources,omitempty"`
-	RawMarkdown      string            `json:"rawMarkdown"`
-	Valid            bool              `json:"valid"`
-	ValidationErrors []string          `json:"validationErrors,omitempty"`
+	Name                string            `json:"name"`
+	Description         string            `json:"description"`
+	License             string            `json:"license,omitempty"`
+	Compatibility       string            `json:"compatibility,omitempty"`
+	Metadata            map[string]string `json:"metadata,omitempty"`
+	AllowedTools        []string          `json:"allowedTools,omitempty"`
+	Body                string            `json:"body"`
+	Resources           map[string]string `json:"resources,omitempty"`
+	DeleteResources     []string          `json:"deleteResources,omitempty"`
+	ReplaceAllResources bool              `json:"replaceAllResources,omitempty"`
+	RawMarkdown         string            `json:"rawMarkdown"`
+	Valid               bool              `json:"valid"`
+	ValidationErrors    []string          `json:"validationErrors,omitempty"`
 }
 
 // SkillCatalogResult represents Stage 1 discovery text injected into system prompt Layer 6.

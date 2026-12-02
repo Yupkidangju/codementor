@@ -11,6 +11,15 @@ import (
 	"github.com/coder/websocket"
 )
 
+const (
+	cdpOrderedQueueCap    = 256
+	cdpConcurrentQueueCap = 256
+	cdpConcurrentWorkers  = 16
+)
+
+// ErrCDPEventQueueOverflow indicates the bounded CDP concurrent event queue saturated and failed closed.
+var ErrCDPEventQueueOverflow = errors.New("ERR_BROWSER_CDP_EVENT_QUEUE_OVERFLOW")
+
 type cdpEnvelope struct {
 	ID        int64           `json:"id,omitempty"`
 	Method    string          `json:"method,omitempty"`
@@ -49,14 +58,15 @@ type cdpClient struct {
 	writeMu   sync.Mutex
 	pendingMu sync.Mutex
 	pending   map[int64]chan cdpReply
+	closeErr  error
 
-	handlerMu     sync.RWMutex
-	onOrderedEv   CDPEventHandler
-	onConcurrent  CDPEventHandler
-	orderedCh     chan cdpEnvelope
-	concurrentSem chan struct{}
-	wg            sync.WaitGroup
-	closeOnce     sync.Once
+	handlerMu    sync.RWMutex
+	onOrderedEv  CDPEventHandler
+	onConcurrent CDPEventHandler
+	orderedCh    chan cdpEnvelope
+	concurrentCh chan cdpEnvelope
+	wg           sync.WaitGroup
+	closeOnce    sync.Once
 }
 
 func dialCDP(ctx context.Context, wsURL string) (*cdpClient, error) {
@@ -69,16 +79,19 @@ func dialCDP(ctx context.Context, wsURL string) (*cdpClient, error) {
 
 	loopCtx, cancel := context.WithCancel(context.Background())
 	c := &cdpClient{
-		conn:          conn,
-		ctx:           loopCtx,
-		cancel:        cancel,
-		pending:       map[int64]chan cdpReply{},
-		orderedCh:     make(chan cdpEnvelope, 256),
-		concurrentSem: make(chan struct{}, 16),
+		conn:         conn,
+		ctx:          loopCtx,
+		cancel:       cancel,
+		pending:      map[int64]chan cdpReply{},
+		orderedCh:    make(chan cdpEnvelope, cdpOrderedQueueCap),
+		concurrentCh: make(chan cdpEnvelope, cdpConcurrentQueueCap),
 	}
-	c.wg.Add(2)
+	c.wg.Add(2 + cdpConcurrentWorkers)
 	go c.readLoop()
 	go c.orderedEventLoop()
+	for i := 0; i < cdpConcurrentWorkers; i++ {
+		go c.concurrentEventLoop()
+	}
 	return c, nil
 }
 
@@ -87,6 +100,15 @@ func (c *cdpClient) SetEventHandlers(ordered, concurrent CDPEventHandler) {
 	c.onOrderedEv = ordered
 	c.onConcurrent = concurrent
 	c.handlerMu.Unlock()
+}
+
+func (c *cdpClient) effectiveCloseErr(fallback error) error {
+	c.pendingMu.Lock()
+	defer c.pendingMu.Unlock()
+	if c.closeErr != nil {
+		return c.closeErr
+	}
+	return fallback
 }
 
 func (c *cdpClient) Call(ctx context.Context, sessionID, method string, params any, out any) error {
@@ -98,8 +120,12 @@ func (c *cdpClient) Call(ctx context.Context, sessionID, method string, params a
 
 	c.pendingMu.Lock()
 	if c.ctx.Err() != nil {
+		err := c.closeErr
+		if err == nil {
+			err = errors.New("CDP connection closed")
+		}
 		c.pendingMu.Unlock()
-		return errors.New("CDP connection closed")
+		return err
 	}
 	c.pending[id] = ch
 	c.pendingMu.Unlock()
@@ -146,7 +172,7 @@ func (c *cdpClient) Call(ctx context.Context, sessionID, method string, params a
 	case <-ctx.Done():
 		return fmt.Errorf("%w: %v", ErrBrowserTimeout, ctx.Err())
 	case <-c.ctx.Done():
-		return errors.New("CDP connection closed")
+		return c.effectiveCloseErr(errors.New("CDP connection closed"))
 	}
 }
 
@@ -155,20 +181,32 @@ func (c *cdpClient) Close() error {
 		return nil
 	}
 	var err error
+	c.failAllPending(errors.New("CDP connection closed"))
 	c.closeOnce.Do(func() {
 		c.cancel()
 		err = c.conn.Close(websocket.StatusNormalClosure, "closing")
-		c.failAllPending(errors.New("CDP connection closed"))
 	})
 	c.wg.Wait()
 	return err
 }
 
+func (c *cdpClient) abortWithError(err error) {
+	c.failAllPending(err)
+	c.closeOnce.Do(func() {
+		c.cancel()
+		_ = c.conn.Close(websocket.StatusInternalError, "CDP client aborted")
+	})
+}
+
 func (c *cdpClient) failAllPending(err error) {
 	c.pendingMu.Lock()
+	if c.closeErr == nil {
+		c.closeErr = err
+	}
+	failErr := c.closeErr
 	for id, ch := range c.pending {
 		select {
-		case ch <- cdpReply{err: err}:
+		case ch <- cdpReply{err: failErr}:
 		default:
 		}
 		delete(c.pending, id)
@@ -180,11 +218,12 @@ func (c *cdpClient) readLoop() {
 	defer c.wg.Done()
 	defer c.cancel()
 	defer close(c.orderedCh)
+	defer close(c.concurrentCh)
 
 	for {
 		_, data, err := c.conn.Read(c.ctx)
 		if err != nil {
-			c.failAllPending(err)
+			c.failAllPending(c.effectiveCloseErr(err))
 			return
 		}
 		var env cdpEnvelope
@@ -206,10 +245,13 @@ func (c *cdpClient) readLoop() {
 			continue
 		}
 
-		// Dispatch events completely outside readLoop to eliminate Fetch.requestPaused <-> Call deadlocks.
+		// Dispatch events through bounded worker queues decoupled from readLoop so
+		// burst Fetch.requestPaused callbacks invoking Call() cannot deadlock readLoop (A15-DBG-005).
 		switch env.Method {
 		case "Fetch.requestPaused", "Page.javascriptDialogOpening", "Page.fileChooserOpened":
-			c.dispatchConcurrent(env)
+			if !c.enqueueConcurrent(env) {
+				return
+			}
 		default:
 			select {
 			case c.orderedCh <- env:
@@ -225,6 +267,9 @@ func (c *cdpClient) readLoop() {
 func (c *cdpClient) orderedEventLoop() {
 	defer c.wg.Done()
 	for env := range c.orderedCh {
+		if c.ctx.Err() != nil {
+			continue
+		}
 		c.handlerMu.RLock()
 		fn := c.onOrderedEv
 		c.handlerMu.RUnlock()
@@ -234,24 +279,36 @@ func (c *cdpClient) orderedEventLoop() {
 	}
 }
 
-func (c *cdpClient) dispatchConcurrent(env cdpEnvelope) {
+func (c *cdpClient) concurrentEventLoop() {
+	defer c.wg.Done()
+	for env := range c.concurrentCh {
+		if c.ctx.Err() != nil {
+			continue
+		}
+		c.handlerMu.RLock()
+		fn := c.onConcurrent
+		c.handlerMu.RUnlock()
+		if fn != nil {
+			fn(env.Method, env.SessionID, env.Params)
+		}
+	}
+}
+
+func (c *cdpClient) enqueueConcurrent(env cdpEnvelope) bool {
 	c.handlerMu.RLock()
-	fn := c.onConcurrent
+	hasHandler := c.onConcurrent != nil
 	c.handlerMu.RUnlock()
-	if fn == nil {
-		return
+	if !hasHandler {
+		return true
 	}
 	select {
-	case c.concurrentSem <- struct{}{}:
+	case c.concurrentCh <- env:
+		return true
 	case <-c.ctx.Done():
-		return
+		return false
+	default:
+		// Fail closed on overflow: never block readLoop or silently drop Fetch interception.
+		c.abortWithError(ErrCDPEventQueueOverflow)
+		return false
 	}
-	c.wg.Add(1)
-	go func() {
-		defer func() {
-			<-c.concurrentSem
-			c.wg.Done()
-		}()
-		fn(env.Method, env.SessionID, env.Params)
-	}()
 }

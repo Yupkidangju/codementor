@@ -6,7 +6,7 @@
 
 작업창(IDE·문서 편집기) 옆에 작은 세로 창(`420 × 680 px`, 항상 위 고정 지원)으로 띄워두고, 로컬 프로젝트 폴더와 원격 저장소의 **원본 코드·로컬 데이터를 절대 수정하지 않는(Zero-Edit / Non-Destructive)** 상태에서 Read-Only 도메인 도구로 코드 리뷰·설계 검토·산출물 평가·Hand-off 문서 정리를 받는 **Windows용 Go + Wails v3 단일 실행 파일 AI 조언자 앱**입니다.
 
-> 현재 버전: **v0.8.1** (Windows 10 / 11 `amd64` · `arm64` 타깃)
+> 현재 버전: **v0.8.2** (Windows 10 / 11 `amd64` · `arm64` 타깃)
 
 ---
 
@@ -66,7 +66,7 @@
 ### 방법 2: 소스에서 직접 빌드 및 실행
 #### 사전 준비
 - **Go `1.26+`** (`go version`)
-- **Node.js `20+` & npm** (`node -v`) — 빌드·CI 테스트 기준 `Node 24` 사용
+- **Node.js `^22.22.2 || ^24.15.0 || >=26.0.0` (권장 `24.15.0+`) & npm** (`node -v`) — `jsdom@31`·`mermaid@12`·`--experimental-strip-types` 실행 기준
 - **Wails v3 CLI `v3.1.0`**:
   ```powershell
   go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0

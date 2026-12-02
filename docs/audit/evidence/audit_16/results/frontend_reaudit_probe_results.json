@@ -1,0 +1,350 @@
+{
+  "schemaVersion": 1,
+  "runAt": "2026-12-02T04:49:15.311Z",
+  "source": "codementor_snapshot16; current working-tree file hashes, not a clean HEAD claim",
+  "method": "Exact current source function bodies with original callback guards; TypeScript type erasure and CRLF normalization only. Imported actual guard helpers. Synthetic backend replies and event shapes, in-memory state. Disabled/current ownership markup checked separately. Not native GUI/IME/OS-DPI evidence.",
+  "manifest": [
+    {
+      "file": "frontend/src/App.svelte",
+      "sha256": "36ab1de5c854cea9ab71495f74ff6de4e4ba48074d48b5bcb5b904892e964a6f"
+    },
+    {
+      "file": "frontend/src/components/SettingsDrawer.svelte",
+      "sha256": "f56fa566157de085723dc4d957c29fea945b9aa65ff045edecfad2fc739c8341"
+    },
+    {
+      "file": "frontend/src/components/HandoffDrawer.svelte",
+      "sha256": "4d9058de067d5f52b1218fe1e7a4511b5fadfa8bedc231d50aa18f87afb0da2a"
+    },
+    {
+      "file": "frontend/src/components/Composer.svelte",
+      "sha256": "382f8bd8ddf979f314980d7a241076220c48987795ea2ca759a7b3ca494187f6"
+    },
+    {
+      "file": "frontend/src/components/FilesDrawer.svelte",
+      "sha256": "efd1c6a06ed1fd739dc480c8cd115bf4681461f2aad51d131974bcba5844bf6e"
+    },
+    {
+      "file": "frontend/src/lib/asyncGuard.ts",
+      "sha256": "0b89f3b73faae86382b0f2bc179989f20bafb0902eb0b39ec70afad3d6db16b5"
+    },
+    {
+      "file": "frontend/src/lib/composerKeyGuard.ts",
+      "sha256": "208621cd53f51bd0a7d6a590549c7ea2d47865808ca5bb3f43fc107d50d4f5cf"
+    }
+  ],
+  "extracted": [
+    {
+      "file": "frontend/src/App.svelte",
+      "name": "addAttachment",
+      "line": 1213
+    },
+    {
+      "file": "frontend/src/App.svelte",
+      "name": "toggleAttachment",
+      "line": 1277
+    },
+    {
+      "file": "frontend/src/App.svelte",
+      "name": "removeAttachment",
+      "line": 1269
+    },
+    {
+      "file": "frontend/src/App.svelte",
+      "name": "refreshPreviewMeta",
+      "line": 1145
+    },
+    {
+      "file": "frontend/src/App.svelte",
+      "name": "refreshSessionAndList",
+      "line": 819
+    },
+    {
+      "file": "frontend/src/App.svelte",
+      "name": "loadSession",
+      "line": 1444
+    },
+    {
+      "file": "frontend/src/components/SettingsDrawer.svelte",
+      "name": "switchProvider",
+      "line": 341
+    },
+    {
+      "file": "frontend/src/components/SettingsDrawer.svelte",
+      "name": "fetchModelsInternal",
+      "line": 475
+    },
+    {
+      "file": "frontend/src/components/HandoffDrawer.svelte",
+      "name": "requestHandoffNav",
+      "line": 254
+    },
+    {
+      "file": "frontend/src/components/HandoffDrawer.svelte",
+      "name": "doStartNewDoc",
+      "line": 269
+    },
+    {
+      "file": "frontend/src/components/HandoffDrawer.svelte",
+      "name": "startNewDoc",
+      "line": 288
+    },
+    {
+      "file": "frontend/src/components/HandoffDrawer.svelte",
+      "name": "createDoc",
+      "line": 328
+    },
+    {
+      "file": "frontend/src/components/HandoffDrawer.svelte",
+      "name": "saveEdit",
+      "line": 364
+    },
+    {
+      "file": "frontend/src/components/HandoffDrawer.svelte",
+      "name": "doOpenExistingDoc",
+      "line": 292
+    },
+    {
+      "file": "frontend/src/App.svelte",
+      "name": "onKeyDown arrow",
+      "line": 645
+    },
+    {
+      "file": "frontend/src/components/Composer.svelte",
+      "name": "handleKeyDown",
+      "line": 264
+    }
+  ],
+  "outcomes": [
+    {
+      "case": "attachment-concurrent-add-0-1",
+      "finding": "A15-DBG-002",
+      "requests": [
+        [
+          "first.txt"
+        ],
+        [
+          "second.txt"
+        ]
+      ],
+      "replyOrder": [
+        0,
+        1
+      ],
+      "observed": [
+        "second.txt"
+      ],
+      "expected": [
+        "first.txt",
+        "second.txt"
+      ],
+      "pass": false
+    },
+    {
+      "case": "attachment-concurrent-add-1-0",
+      "finding": "A15-DBG-002",
+      "requests": [
+        [
+          "first.txt"
+        ],
+        [
+          "second.txt"
+        ]
+      ],
+      "replyOrder": [
+        1,
+        0
+      ],
+      "observed": [
+        "second.txt"
+      ],
+      "expected": [
+        "first.txt",
+        "second.txt"
+      ],
+      "pass": false
+    },
+    {
+      "case": "attachment-remove-workspace-controls",
+      "finding": "A15-DBG-002",
+      "afterRemove": [],
+      "afterWorkspaceSwitch": [],
+      "pass": true
+    },
+    {
+      "case": "session-late-old-refresh",
+      "finding": "A15-DBG-002",
+      "observed": "new",
+      "expected": "new",
+      "pass": true
+    },
+    {
+      "case": "provider-late-previous-fetch",
+      "finding": "A15-DBG-002",
+      "calls": [
+        "gemini"
+      ],
+      "observed": {
+        "selectedProvider": "anthropic",
+        "selectedModelID": "claude-current",
+        "appliedOverride": "",
+        "infoMsg": ""
+      },
+      "pass": true
+    },
+    {
+      "case": "handoff-create-typing-in-flight",
+      "finding": "A15-DBG-003",
+      "navigationBlocked": true,
+      "submitted": {
+        "slug": "first-draft",
+        "title": "A title",
+        "content": "A content"
+      },
+      "before": {
+        "title": "A title with more typing",
+        "content": "A content plus unsaved sentence"
+      },
+      "observed": {
+        "title": "A title",
+        "content": "A content",
+        "mode": "edit",
+        "dirtyAfter": false
+      },
+      "pass": false
+    },
+    {
+      "case": "handoff-existing-save-typing-control",
+      "finding": "A15-DBG-003",
+      "observed": {
+        "title": "A title with more typing",
+        "content": "A content plus unsaved sentence",
+        "dirtyAfter": true
+      },
+      "pass": true
+    },
+    {
+      "case": "handoff-late-read-dirty-navigation-control",
+      "finding": "A15-DBG-003",
+      "observed": {
+        "title": "new title",
+        "content": "new body",
+        "mode": "new",
+        "dirtyConfirmation": true
+      },
+      "pass": true
+    },
+    {
+      "case": "handoff-root-Escape-bypasses-local-navigation",
+      "finding": "A15-DBG-003",
+      "observed": "none",
+      "expected": "handoff until local saving/dirty policy allows close",
+      "pass": false
+    },
+    {
+      "case": "composer-actual-key-handler",
+      "finding": "A15-DBG-004",
+      "results": [
+        {
+          "label": "isComposing",
+          "observed": [
+            0,
+            0,
+            0
+          ],
+          "expected": [
+            0,
+            0,
+            0
+          ],
+          "pass": true
+        },
+        {
+          "label": "229",
+          "observed": [
+            0,
+            0,
+            0
+          ],
+          "expected": [
+            0,
+            0,
+            0
+          ],
+          "pass": true
+        },
+        {
+          "label": "Process",
+          "observed": [
+            0,
+            0,
+            0
+          ],
+          "expected": [
+            0,
+            0,
+            0
+          ],
+          "pass": true
+        },
+        {
+          "label": "local-composition",
+          "observed": [
+            0,
+            0,
+            0
+          ],
+          "expected": [
+            0,
+            0,
+            0
+          ],
+          "pass": true
+        },
+        {
+          "label": "normal-Enter",
+          "observed": [
+            1,
+            1,
+            0
+          ],
+          "expected": [
+            1,
+            1,
+            0
+          ],
+          "pass": true
+        },
+        {
+          "label": "Shift-Enter",
+          "observed": [
+            0,
+            0,
+            0
+          ],
+          "expected": [
+            0,
+            0,
+            0
+          ],
+          "pass": true
+        },
+        {
+          "label": "normal-mention-Enter",
+          "observed": [
+            0,
+            1,
+            1
+          ],
+          "expected": [
+            0,
+            1,
+            1
+          ],
+          "pass": true
+        }
+      ],
+      "pass": true
+    }
+  ]
+}

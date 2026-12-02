@@ -109,6 +109,8 @@
   ];
 
   let detailsOpen = $state(false);
+  let optionsOpen = $state(false);
+  let modelIdentityOpen = $state(false);
   let skillsPopoverOpen = $state(false);
   let browserPopoverOpen = $state(false);
   let scalePopoverOpen = $state(false);
@@ -175,6 +177,16 @@
     selectedProvider && selectedModelId ? `${selectedProvider}:${selectedModelId}` : ''
   );
 
+  let selectedModelDisplayName = $derived(
+    modelGroups.find((group) => group.provider === selectedProvider)
+      ?.models.find((model) => model.id === selectedModelId)?.displayName || selectedModelId
+  );
+  let selectedModelFullLabel = $derived(
+    selectedModelId
+      ? `${providerLabels[selectedProvider] ?? selectedProvider} · ${selectedModelDisplayName}${selectedModelDisplayName !== selectedModelId ? ` (${selectedModelId})` : ''}`
+      : ''
+  );
+
   let reasoningUnsupported = $derived(
     activeSpec?.reasoningParamMode === 'none' || activeSpec?.override?.supportsReasoning === false
   );
@@ -210,6 +222,10 @@
     return searchCaps.find((c) => c.engineId === activeSearchEngine)?.displayName || activeSearchEngine;
   });
 
+  let optionSummary = $derived(
+    `${promptProfiles.find((p) => p.id === selectedPromptProfileId)?.name || '기본 조언자'} · 추론 ${reasoningUnsupported ? '미지원' : (REASONING_LEVEL_OPTIONS.find((o) => o.value === selectedReasoning)?.shortLabel || selectedReasoning)} · 검색 ${activeSearchEngine ? activeSearchDisplayName : '꺼짐'} · 스킬 ${enabledSkillCount} · 브라우저 ${browserChipLabel}`
+  );
+
   function handleModelChange(ev: Event) {
     const val = (ev.currentTarget as HTMLSelectElement).value;
     const idx = val.indexOf(':');
@@ -230,6 +246,7 @@
   }
 
   function toggleBrowserPopover() {
+    optionsOpen = false;
     browserPopoverOpen = !browserPopoverOpen;
     if (browserPopoverOpen) {
       detailsOpen = false;
@@ -309,15 +326,17 @@
 <section class="ctrl-telemetry" aria-label="모델 제어 및 세션 토큰 현황">
   <div class="controls-row">
     <div class="ctrl-field model-field">
-      <span class="ctrl-prefix mono">MODEL</span>
+      <span class="ctrl-prefix mono">모델</span>
       {#if modelGroups.length === 0}
         <button type="button" class="unconfigured-btn mono" onclick={onOpenSettings}>
-          모델 미설정 · Settings 열기
+          모델 선택을 위한 설정 열기
         </button>
       {:else}
         <select
           class="ctrl-select model-select mono"
           aria-label="대화 모델 선택"
+          aria-describedby={modelIdentityOpen ? 'active-model-identity' : undefined}
+          title={selectedModelFullLabel}
           {disabled}
           value={selectedComposite}
           onchange={handleModelChange}
@@ -338,9 +357,77 @@
         </select>
       {/if}
     </div>
+    <button type="button" class="identity-toggle" disabled={!selectedModelId}
+      aria-expanded={modelIdentityOpen} aria-controls="active-model-identity"
+      title="현재 모델의 전체 이름과 ID 확인"
+      onclick={() => modelIdentityOpen = !modelIdentityOpen}>ID {modelIdentityOpen ? '▴' : '▾'}</button>
+  </div>
 
+  {#if modelIdentityOpen && selectedModelFullLabel}
+    <div id="active-model-identity" class="model-identity mono">{selectedModelFullLabel}</div>
+  {/if}
+
+  <div class="telemetry-row">
+    <button type="button" class="options-toggle" aria-expanded={optionsOpen} aria-controls="chat-options-panel"
+      onclick={() => {
+        optionsOpen = !optionsOpen;
+        detailsOpen = false;
+        skillsPopoverOpen = false;
+        browserPopoverOpen = false;
+        scalePopoverOpen = false;
+      }}>대화 옵션 {optionsOpen ? '▴' : '▾'}</button>
+    <div class="row2-right">
+      <button
+        type="button"
+        class="telemetry-btn mono"
+        aria-expanded={detailsOpen}
+        onclick={() => {
+          optionsOpen = false;
+          detailsOpen = !detailsOpen;
+          if (detailsOpen) {
+            skillsPopoverOpen = false;
+            browserPopoverOpen = false;
+            scalePopoverOpen = false;
+          }
+        }}
+        title="클릭하여 세션 토큰·캐시·웹 검색 상세 내역 보기"
+      >
+        <span class="t-ctx" class:warn={ctxPct >= 75 && ctxPct < 90} class:err={ctxPct >= 90}>
+          문맥 {ctxPct}%
+        </span>
+      </button>
+
+      <button
+        type="button"
+        class="scale-chip mono"
+        class:scale-custom={contentScalePct !== 100}
+        aria-expanded={scalePopoverOpen}
+        onclick={() => {
+          optionsOpen = false;
+          scalePopoverOpen = !scalePopoverOpen;
+          if (scalePopoverOpen) {
+            detailsOpen = false;
+            skillsPopoverOpen = false;
+            browserPopoverOpen = false;
+          }
+        }}
+        title="본문 텍스트 크기 배율 (50% ~ 200%, 단축키 Ctrl + = / - / 0)"
+      >
+        본문 {contentScalePct}%
+      </button>
+    </div>
+    <div class="option-summary">{optionSummary}</div>
+  </div>
+
+  {#if optionsOpen}
+    <div id="chat-options-panel" class="options-panel" role="region" aria-label="대화 옵션">
+      <div class="pop-head">
+        <span>대화 옵션</span>
+        <button type="button" class="pop-close" onclick={() => optionsOpen = false}>닫기</button>
+      </div>
+      <div class="options-grid">
     <div class="ctrl-field prompt-field">
-      <span class="ctrl-prefix mono">PROMPT</span>
+      <span class="ctrl-prefix mono">프롬프트</span>
       <select
         class="ctrl-select prompt-select mono"
         aria-label="마스터 프롬프트 프로파일 선택"
@@ -358,9 +445,8 @@
         {/if}
       </select>
     </div>
-
     <div class="ctrl-field reasoning-field">
-      <span class="ctrl-prefix mono">THINK</span>
+      <span class="ctrl-prefix mono">추론</span>
       <select
         class="ctrl-select reasoning-select mono"
         aria-label="추론 수준 선택"
@@ -376,12 +462,9 @@
         {/each}
       </select>
     </div>
-  </div>
 
-  <div class="telemetry-row">
-    <div class="row2-left">
       <div class="ctrl-field search-field">
-        <span class="ctrl-prefix mono">SEARCH</span>
+        <span class="ctrl-prefix mono">검색</span>
         <select
           class="ctrl-select search-select mono"
           class:search-on={activeSearchEngine !== ''}
@@ -393,7 +476,7 @@
             : '웹 검색엔진 전환 시 새 세션을 열지 않고 다음 턴 스키마/하네스에 즉시 반영됨'}
           onchange={(ev) => onSelectSearchEngine?.((ev.currentTarget as HTMLSelectElement).value)}
         >
-          <option value="">OFF</option>
+          <option value="">꺼짐</option>
           {#each configuredSearchEngines as eng (eng.engineId)}
             <option value={eng.engineId}>{eng.displayName}</option>
           {/each}
@@ -409,6 +492,7 @@
         onclick={() => {
           skillsPopoverOpen = !skillsPopoverOpen;
           if (skillsPopoverOpen) {
+            optionsOpen = false;
             detailsOpen = false;
             browserPopoverOpen = false;
             scalePopoverOpen = false;
@@ -416,7 +500,7 @@
         }}
         title="활성 전역 스킬 빠르게 켜고 끄기 (다음 턴 Layer 6 즉시 반영)"
       >
-        SKILLS {enabledSkillCount}▾
+        스킬 {enabledSkillCount} ▾
       </button>
 
       <button
@@ -426,59 +510,13 @@
         class:browser-local={browserMode === BrowserMode.ModeLocalPreview}
         aria-expanded={browserPopoverOpen}
         onclick={toggleBrowserPopover}
-        title="Agent Browser (웹페이지·로컬 UI 직접 열람 전용 · 키워드 웹 검색은 좌측 SEARCH 사용)"
+        title="Agent Browser (웹페이지·로컬 UI 직접 열람 전용 · 키워드 웹 검색은 대화 옵션의 검색 사용)"
       >
-        BROWSER {browserChipLabel}▾
+        브라우저 {browserChipLabel} ▾
       </button>
+      </div>
     </div>
-
-    <div class="row2-right">
-      <button
-        type="button"
-        class="telemetry-btn mono"
-        aria-expanded={detailsOpen}
-        onclick={() => {
-          detailsOpen = !detailsOpen;
-          if (detailsOpen) {
-            skillsPopoverOpen = false;
-            browserPopoverOpen = false;
-            scalePopoverOpen = false;
-          }
-        }}
-        title="클릭하여 세션 토큰·캐시·웹 검색 상세 내역 보기"
-      >
-        <span class="t-ctx" class:warn={ctxPct >= 75 && ctxPct < 90} class:err={ctxPct >= 90}>
-          CTX {ctxPct}%
-        </span>
-        <span class="t-sep t-sep-io" aria-hidden="true">│</span>
-        <span class="t-io">
-          IN {formatTokenCount(inToks)}
-        </span>
-        <span class="t-sep t-sep-cache" aria-hidden="true">│</span>
-        <span class="t-cache" class:hit={cacheRead > 0}>
-          CACHE {hitPct}%
-        </span>
-      </button>
-
-      <button
-        type="button"
-        class="scale-chip mono"
-        class:scale-custom={contentScalePct !== 100}
-        aria-expanded={scalePopoverOpen}
-        onclick={() => {
-          scalePopoverOpen = !scalePopoverOpen;
-          if (scalePopoverOpen) {
-            detailsOpen = false;
-            skillsPopoverOpen = false;
-            browserPopoverOpen = false;
-          }
-        }}
-        title="본문 텍스트 크기 배율 (50% ~ 200%, 단축키 Ctrl + = / - / 0)"
-      >
-        {contentScalePct}%
-      </button>
-    </div>
-  </div>
+  {/if}
 
   <div class="ctx-gauge-track" aria-hidden="true">
     <div
@@ -492,7 +530,7 @@
   {#if detailsOpen}
     <div class="telemetry-popover mono" role="dialog" aria-label="세션 토큰 및 캐시 상세">
       <div class="pop-head">
-        <span>SESSION TELEMETRY</span>
+        <span>세션 사용량</span>
         <button type="button" class="pop-close" onclick={() => (detailsOpen = false)}>닫기</button>
       </div>
       <div class="pop-grid">
@@ -539,7 +577,7 @@
   {#if browserPopoverOpen}
     <div class="telemetry-popover browser-popover mono" role="dialog" aria-label="Agent Browser 모드 선택">
       <div class="pop-head">
-        <span>AGENT BROWSER</span>
+        <span>브라우저</span>
         <div class="pop-head-actions">
           <button
             type="button"
@@ -697,7 +735,7 @@
   {#if skillsPopoverOpen}
     <div class="telemetry-popover skills-popover mono" role="dialog" aria-label="전역 스킬 빠른 토글">
       <div class="pop-head">
-        <span>ACTIVE SKILLS ({enabledSkillCount})</span>
+        <span>활성 스킬 ({enabledSkillCount})</span>
         <div class="pop-head-actions">
           <button
             type="button"
@@ -740,7 +778,7 @@
   {#if scalePopoverOpen}
     <div class="telemetry-popover scale-popover mono" role="dialog" aria-label="본문 텍스트 크기 배율">
       <div class="pop-head">
-        <span>CONTENT SCALE ({contentScalePct}%)</span>
+        <span>본문 크기 ({contentScalePct}%)</span>
         <div class="pop-head-actions">
           <button
             type="button"
@@ -796,262 +834,75 @@
   }
 
   .controls-row {
-    height: 30px;
-    padding: 0 var(--space-3);
     display: flex;
     align-items: center;
     gap: 6px;
-    border-bottom: 1px solid var(--border-hairline);
+    padding: 6px 8px;
   }
 
-  .ctrl-field {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    min-width: 0;
-  }
-
-  .model-field {
-    flex: 1;
-  }
-
-  .prompt-field,
-  .reasoning-field {
-    flex-shrink: 0;
-  }
-
-  .ctrl-prefix {
-    font-size: 9.5px;
-    font-weight: 700;
-    color: var(--ink-muted);
-    letter-spacing: 0.03em;
-    flex-shrink: 0;
-  }
-
+  .ctrl-field { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .model-field { flex: 1; }
+  .ctrl-prefix { font-size: 11px; font-weight: 600; color: var(--ink-secondary); flex-shrink: 0; }
   .ctrl-select {
-    height: 22px;
-    padding: 0 4px;
-    border: 1px solid var(--border-hairline);
-    border-radius: var(--radius-xs);
-    background: var(--bg-canvas);
-    font-size: 11px;
-    color: var(--ink-primary);
-    min-width: 0;
+    height: 30px; min-width: 0; padding: 0 6px;
+    border: 1px solid var(--border-hairline); border-radius: var(--radius-xs);
+    background: var(--bg-surface); color: var(--ink-primary); font-size: 12px;
   }
-
-  .ctrl-select:focus {
-    outline: none;
-    border-color: var(--accent-primary);
-  }
-
   .model-select {
+    flex: 1;
     width: 100%;
+    overflow: hidden;
     text-overflow: ellipsis;
+    white-space: nowrap;
   }
-
-  .prompt-select {
-    width: 78px;
-    text-overflow: ellipsis;
+  .model-identity {
+    padding: 0 8px 7px; font-size: 11px; line-height: 1.45;
+    color: var(--ink-secondary); overflow-wrap: anywhere; user-select: text;
   }
-
-  .reasoning-select {
-    width: 66px;
+  .identity-toggle, .options-toggle, .scale-chip, .skills-chip {
+    min-height: 28px; padding: 3px 7px; border: 1px solid var(--border-hairline);
+    border-radius: var(--radius-xs); background: var(--bg-surface);
+    color: var(--ink-secondary); font-size: 11.5px; white-space: nowrap;
   }
-
+  .identity-toggle { padding: 3px 5px; flex-shrink: 0; }
+  .options-toggle { font-weight: 600; }
   .telemetry-row {
-    min-height: 26px;
-    padding: 2px var(--space-3);
-    background: var(--bg-canvas);
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    row-gap: 3px;
-    column-gap: 6px;
+    padding: 3px 8px 6px; display: flex; align-items: center;
+    flex-wrap: wrap; gap: 4px 6px; background: var(--bg-canvas);
   }
-
-  .row2-left {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 4px;
-    flex-shrink: 1;
-    min-width: 0;
+  .row2-right { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex: 1; min-width: 0; }
+  .option-summary {
+    flex: 0 0 100%; min-width: 0; font-size: 11px; line-height: 1.45;
+    color: var(--ink-secondary); overflow-wrap: anywhere;
   }
-
-  .search-field {
-    flex-shrink: 0;
-  }
-
-  .search-select {
-    width: 56px;
-    text-overflow: ellipsis;
-  }
-
-  .skills-chip {
-    height: 22px;
-    padding: 0 4px;
-    border: 1px solid var(--border-hairline);
-    border-radius: var(--radius-xs);
-    background: var(--bg-surface);
-    font-size: 9.5px;
-    font-weight: 700;
-    color: var(--ink-secondary);
-    white-space: nowrap;
-    flex-shrink: 0;
-  }
-
-  .skills-chip.skills-on,
-  .skills-chip.browser-web {
-    border-color: var(--accent-primary);
-    background: var(--accent-tint);
-    color: var(--accent-primary);
-  }
-
-  .skills-chip.browser-local {
-    border-color: var(--status-warn-ink);
-    background: var(--status-warn-bg);
-    color: var(--status-warn-ink);
-  }
-
-  @media (max-width: 440px) {
-    .t-io,
-    .t-sep-io,
-    .t-cache,
-    .t-sep-cache {
-      display: none;
-    }
-  }
-
-  .row2-right {
-    display: flex;
-    align-items: center;
-    justify-content: flex-end;
-    gap: 4px;
-    flex: 1;
-    min-width: 0;
-  }
-
-  .scale-chip {
-    height: 20px;
-    padding: 0 5px;
-    border: 1px solid var(--border-hairline);
-    border-radius: var(--radius-xs);
-    background: var(--bg-surface);
-    font-size: 10px;
-    font-weight: 700;
-    color: var(--ink-secondary);
-    white-space: nowrap;
-    flex-shrink: 0;
-  }
-
-  .scale-chip:hover {
-    border-color: var(--border-strong);
-    color: var(--ink-primary);
-  }
-
-  .scale-chip.scale-custom {
-    border-color: var(--accent-primary);
-    background: var(--accent-tint);
-    color: var(--accent-primary);
-  }
-
-  .search-select.search-on {
-    border-color: var(--accent-primary);
-    background: var(--accent-tint);
-    color: var(--accent-primary);
-    font-weight: 700;
-  }
-
-  .unconfigured-btn {
-    height: 22px;
-    padding: 0 7px;
-    border: 1px solid #f3d4a5;
-    background: var(--status-warn-bg);
-    color: var(--status-warn-ink);
-    font-size: 10.5px;
-    font-weight: 600;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
   .telemetry-btn {
-    flex: 1;
-    min-width: 0;
-    height: 24px;
-    padding: 0 2px;
-    border: 0;
-    border-radius: 0;
-    background: transparent;
-    display: flex;
-    align-items: center;
-    justify-content: flex-end;
-    gap: 5px;
-    font-size: 10.5px;
-    color: var(--ink-secondary);
-    text-align: right;
+    min-height: 28px; padding: 3px 4px; border: 0; background: transparent;
+    color: var(--ink-secondary); font-size: 11.5px; white-space: nowrap;
   }
-
-  .telemetry-btn:hover {
-    background: var(--bg-subtle);
-    color: var(--ink-primary);
+  .telemetry-btn:hover { color: var(--ink-primary); background: var(--bg-subtle); }
+  .t-ctx.warn { color: var(--status-warn-ink); font-weight: 600; }
+  .t-ctx.err { color: var(--status-err-ink); font-weight: 700; }
+  .scale-chip.scale-custom, .skills-chip.skills-on, .skills-chip.browser-web,
+  .search-select.search-on { border-color: var(--accent-primary); background: var(--accent-tint); color: var(--accent-primary); }
+  .skills-chip.browser-local { border-color: var(--status-warn-ink); background: var(--status-warn-bg); color: var(--status-warn-ink); }
+  .unconfigured-btn { min-height: 30px; padding: 4px 7px; border: 1px solid var(--border-hairline); color: var(--status-warn-ink); background: var(--status-warn-bg); font-size: 12px; }
+  .options-panel {
+    position: absolute; top: 100%; left: 8px; right: 8px; z-index: 25;
+    padding: 10px; background: var(--bg-surface); border: 1px solid var(--border-strong);
+    box-shadow: var(--shadow-elevated); max-height: 50vh; overflow-y: auto;
   }
-
-  .t-ctx,
-  .t-io {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  .options-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+  .prompt-field { grid-column: 1 / -1; }
+  .prompt-select, .reasoning-select, .search-select { flex: 1; width: 100%; }
+  .skills-chip { white-space: normal; overflow-wrap: anywhere; }
+  .ctrl-select:focus-visible, .identity-toggle:focus-visible, .options-toggle:focus-visible,
+  .telemetry-btn:focus-visible, .scale-chip:focus-visible, .skills-chip:focus-visible {
+    outline: 2px solid var(--accent-primary); outline-offset: 1px;
   }
-
-  .t-ctx.warn {
-    color: var(--status-warn-ink);
-    font-weight: 600;
-  }
-
-  .t-ctx.err {
-    color: var(--status-err-ink);
-    font-weight: 700;
-  }
-
-  .t-sep {
-    color: var(--border-strong);
-    flex-shrink: 0;
-  }
-
-  .t-cache {
-    flex-shrink: 0;
-    padding: 0 4px;
-    font-size: 10px;
-    border-radius: var(--radius-xs);
-  }
-
-  .t-cache.hit {
-    background: var(--status-ro-bg);
-    color: var(--status-ro-ink);
-    font-weight: 700;
-  }
-
-  .ctx-gauge-track {
-    height: 2px;
-    width: 100%;
-    background: var(--bg-subtle);
-  }
-
-  .ctx-gauge-fill {
-    height: 100%;
-    background: var(--accent-primary);
-    transition: width 120ms linear;
-  }
-
-  .ctx-gauge-fill.warn {
-    background: var(--status-warn-ink);
-  }
-
-  .ctx-gauge-fill.err {
-    background: var(--status-err-ink);
-  }
+  .ctx-gauge-track { height: 2px; width: 100%; background: var(--bg-subtle); }
+  .ctx-gauge-fill { height: 100%; background: var(--accent-primary); transition: width 120ms linear; }
+  .ctx-gauge-fill.warn { background: var(--status-warn-ink); }
+  .ctx-gauge-fill.err { background: var(--status-err-ink); }
 
   .telemetry-popover {
     position: absolute;

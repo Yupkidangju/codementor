@@ -1,0 +1,22 @@
+[
+    {
+        "original":  "evidence/audit_15/probes/audit_math_docx_test.go",
+        "preservedAs":  "evidence/audit_15/probes/audit_math_docx_test.go.txt",
+        "sha256":  "2af85be79ad59577e797d0f75d305099649f7d772892b5a6d236ad8194f15c55"
+    },
+    {
+        "original":  "evidence/audit_15/probes/audit_skill_resources_test.go",
+        "preservedAs":  "evidence/audit_15/probes/audit_skill_resources_test.go.txt",
+        "sha256":  "0245656b14fc14532eba8e8a3155c446546286cc7ecf8f24c642f6f8623f97b9"
+    },
+    {
+        "original":  "evidence/audit_15/probes/backend_cdp_probe_test.go",
+        "preservedAs":  "evidence/audit_15/probes/backend_cdp_probe_test.go.txt",
+        "sha256":  "5e55307bfa75c3c60c76cae616dc1c43627938f1a8f45d6d1b3ee3e46c8eff21"
+    },
+    {
+        "original":  "evidence/audit_15/probes/backend_workspace_probe.go",
+        "preservedAs":  "evidence/audit_15/probes/backend_workspace_probe.go.txt",
+        "sha256":  "03297d632e2262417ea1245b34fd7d3769d9668f47c328b2d2958786b22b19e0"
+    }
+]

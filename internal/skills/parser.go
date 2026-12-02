@@ -127,6 +127,53 @@ func NormalizeResourceRelPath(rel string) (string, string, error) {
 	}
 }
 
+func normalizeDeletableResourceRelPath(rel string) (string, error) {
+	norm, err := normalizeCleanRelPath(rel)
+	if err != nil {
+		return "", err
+	}
+	switch {
+	case strings.HasPrefix(norm, "references/") && len(norm) > len("references/"),
+		strings.HasPrefix(norm, "assets/") && len(norm) > len("assets/"),
+		strings.HasPrefix(norm, "scripts/") && len(norm) > len("scripts/"):
+		return norm, nil
+	default:
+		return "", fmt.Errorf("%w: deletable skill resource path %q must be inside references/, assets/, or scripts/", ErrPathEscape, rel)
+	}
+}
+
+func validateDeleteResourcesList(rawList []string, upserts map[string]string) ([]string, []string) {
+	if len(rawList) == 0 {
+		return nil, nil
+	}
+	upsertLower := make(map[string]struct{}, len(upserts))
+	for k := range upserts {
+		upsertLower[strings.ToLower(k)] = struct{}{}
+	}
+	seen := make(map[string]struct{}, len(rawList))
+	var out []string
+	var errs []string
+	for _, raw := range rawList {
+		norm, err := normalizeDeletableResourceRelPath(raw)
+		if err != nil {
+			errs = append(errs, err.Error())
+			continue
+		}
+		lower := strings.ToLower(norm)
+		if _, conflict := upsertLower[lower]; conflict {
+			errs = append(errs, fmt.Sprintf("%s: resource %q cannot be both updated and deleted", ErrSkillInvalid, norm))
+			continue
+		}
+		if _, dup := seen[lower]; dup {
+			continue
+		}
+		seen[lower] = struct{}{}
+		out = append(out, norm)
+	}
+	sort.Strings(out)
+	return out, errs
+}
+
 // normalizeCleanRelPath mirrors workspace path normalization to reject .., drive letters, ADS (:), NUL, trailing dots/spaces.
 func normalizeCleanRelPath(rel string) (string, error) {
 	if strings.ContainsRune(rel, 0) || strings.ContainsRune(rel, ':') || strings.TrimSpace(rel) == "" {
@@ -420,20 +467,29 @@ func ValidateSkillDraft(draft SkillDraft) SkillDraft {
 		strings.TrimSpace(draft.Description) == "" &&
 		strings.TrimSpace(draft.Body) == "" &&
 		strings.TrimSpace(draft.RawMarkdown) != "" {
-		return ParseDraftFromRawMarkdown(draft.RawMarkdown, draft.Resources)
+		out := ParseDraftFromRawMarkdown(draft.RawMarkdown, draft.Resources)
+		out.ReplaceAllResources = draft.ReplaceAllResources
+		delList, delErrs := validateDeleteResourcesList(draft.DeleteResources, out.Resources)
+		out.DeleteResources = delList
+		if len(delErrs) > 0 {
+			out.ValidationErrors = append(out.ValidationErrors, delErrs...)
+			out.Valid = false
+		}
+		return out
 	}
 	return validateDraftInternal(draft, false)
 }
 
 func validateDraftInternal(draft SkillDraft, preserveRaw bool) SkillDraft {
 	out := SkillDraft{
-		Name:          strings.TrimSpace(draft.Name),
-		Description:   strings.TrimSpace(draft.Description),
-		License:       strings.TrimSpace(draft.License),
-		Compatibility: strings.TrimSpace(draft.Compatibility),
-		Metadata:      cleanMetadataMap(draft.Metadata),
-		AllowedTools:  normalizeAllowedToolsList(draft.AllowedTools),
-		Body:          strings.TrimSpace(strings.ReplaceAll(draft.Body, "\r\n", "\n")),
+		Name:                strings.TrimSpace(draft.Name),
+		Description:         strings.TrimSpace(draft.Description),
+		License:             strings.TrimSpace(draft.License),
+		Compatibility:       strings.TrimSpace(draft.Compatibility),
+		Metadata:            cleanMetadataMap(draft.Metadata),
+		AllowedTools:        normalizeAllowedToolsList(draft.AllowedTools),
+		Body:                strings.TrimSpace(strings.ReplaceAll(draft.Body, "\r\n", "\n")),
+		ReplaceAllResources: draft.ReplaceAllResources,
 	}
 
 	var errs []string
@@ -475,6 +531,10 @@ func validateDraftInternal(draft SkillDraft, preserveRaw bool) SkillDraft {
 		if len(cleanRes) > 0 {
 			out.Resources = cleanRes
 		}
+	}
+	if delList, delErrs := validateDeleteResourcesList(draft.DeleteResources, out.Resources); len(delList) > 0 || len(delErrs) > 0 {
+		out.DeleteResources = delList
+		errs = append(errs, delErrs...)
 	}
 
 	rawToUse := ""

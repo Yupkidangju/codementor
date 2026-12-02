@@ -1,0 +1,71 @@
+[
+  {
+    "case": "globstar",
+    "path": "private/hidden.txt",
+    "gitIgnored": true,
+    "readAllowed": true,
+    "attachmentAllowed": true,
+    "searchListed": true,
+    "indexed": true,
+    "truncated": false,
+    "readContent": "AUDIT_SYNTHETIC_MARKER\n"
+  },
+  {
+    "case": "globstar",
+    "path": "private/a/hidden.txt",
+    "gitIgnored": true,
+    "readAllowed": false,
+    "attachmentAllowed": false,
+    "searchListed": false,
+    "indexed": false,
+    "truncated": false,
+    "readContent": "",
+    "error": "path is blocked by security denylist or gitignore: private/a/hidden.txt"
+  },
+  {
+    "case": "globstar",
+    "path": "private/a/b/hidden.txt",
+    "gitIgnored": true,
+    "readAllowed": true,
+    "attachmentAllowed": true,
+    "searchListed": true,
+    "indexed": true,
+    "truncated": false,
+    "readContent": "AUDIT_SYNTHETIC_MARKER\n"
+  },
+  {
+    "case": "scope_limit",
+    "path": "p255/hidden.txt",
+    "gitIgnored": true,
+    "readAllowed": false,
+    "attachmentAllowed": false,
+    "searchListed": false,
+    "indexed": false,
+    "truncated": false,
+    "readContent": "",
+    "error": "path is blocked by security denylist or gitignore: p255/hidden.txt"
+  },
+  {
+    "case": "scope_limit",
+    "path": "p256/hidden.txt",
+    "gitIgnored": true,
+    "readAllowed": true,
+    "attachmentAllowed": true,
+    "searchListed": true,
+    "indexed": true,
+    "truncated": false,
+    "readContent": "AUDIT_SYNTHETIC_MARKER\n"
+  },
+  {
+    "case": "parser_long_comment",
+    "path": "hidden.txt",
+    "gitIgnored": true,
+    "readAllowed": true,
+    "attachmentAllowed": true,
+    "searchListed": true,
+    "indexed": true,
+    "truncated": false,
+    "readContent": "AUDIT_SYNTHETIC_MARKER\n"
+  }
+]
+

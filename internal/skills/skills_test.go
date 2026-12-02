@@ -522,3 +522,171 @@ func TestSaveDraftAtomicOverwritePreservesPriorLiveSkillOnResourceCollision(t *t
 		}
 	}
 }
+
+func TestSaveDraftPreservesExistingResourcesAndSupportsExplicitDelete(t *testing.T) {
+	skillsDir := filepath.Join(t.TempDir(), "skills")
+	store := NewStore(skillsDir)
+
+	initialDraft := ValidateSkillDraft(SkillDraft{
+		Name:        "preserve-skill",
+		Description: "Initial skill with multiple resources",
+		Body:        "# Body v1",
+		Resources: map[string]string{
+			"references/guide.md": "guide v1",
+			"references/extra.md": "extra v1",
+			"assets/diagram.txt":  "diagram v1",
+		},
+	})
+	if !initialDraft.Valid {
+		t.Fatalf("initialDraft invalid: %v", initialDraft.ValidationErrors)
+	}
+	metaV1, err := store.SaveDraft(initialDraft, false)
+	if err != nil {
+		t.Fatalf("SaveDraft v1: %v", err)
+	}
+	if metaV1.ResourceCount != 3 {
+		t.Fatalf("expected 3 initial resources, got %d", metaV1.ResourceCount)
+	}
+
+	// Simulate an existing read-only scripts/ payload (like an imported skill with scripts).
+	scriptsDir := filepath.Join(skillsDir, "preserve-skill", "scripts")
+	if err := os.MkdirAll(scriptsDir, 0o700); err != nil {
+		t.Fatalf("mkdir scripts: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(scriptsDir, "helper.py"), []byte("print('ok')\n"), 0o600); err != nil {
+		t.Fatalf("write script helper: %v", err)
+	}
+
+	// 1. Metadata/body edit with Resources == nil must preserve all existing resources and scripts/.
+	metaV2, err := store.SaveDraft(SkillDraft{
+		Name:        "preserve-skill",
+		Description: "Updated description v2",
+		Body:        "# Body v2",
+		Resources:   nil,
+	}, true)
+	if err != nil {
+		t.Fatalf("SaveDraft v2 (nil resources): %v", err)
+	}
+	if !metaV2.HasScripts || metaV2.ResourceCount != 3 {
+		t.Fatalf("A15-DBG-001: expected 3 resources + HasScripts=true preserved, got count=%d hasScripts=%v", metaV2.ResourceCount, metaV2.HasScripts)
+	}
+	for _, tc := range []struct {
+		rel  string
+		want string
+	}{
+		{"references/guide.md", "guide v1"},
+		{"references/extra.md", "extra v1"},
+		{"assets/diagram.txt", "diagram v1"},
+		{"scripts/helper.py", "print('ok')\n"},
+	} {
+		raw, rerr := os.ReadFile(filepath.Join(skillsDir, "preserve-skill", filepath.FromSlash(tc.rel)))
+		if rerr != nil || string(raw) != tc.want {
+			t.Fatalf("A15-DBG-001: %s lost or corrupted after metadata edit: err=%v got=%q", tc.rel, rerr, string(raw))
+		}
+	}
+
+	// 2. Updating one resource and deleting one must keep untouched resources + scripts/.
+	metaV3, err := store.SaveDraft(SkillDraft{
+		Name:        "preserve-skill",
+		Description: "Updated description v3",
+		Body:        "# Body v3",
+		Resources: map[string]string{
+			"references/guide.md": "guide v3 updated",
+		},
+		DeleteResources: []string{"references/extra.md"},
+	}, true)
+	if err != nil {
+		t.Fatalf("SaveDraft v3 partial update+delete: %v", err)
+	}
+	if !metaV3.HasScripts || metaV3.ResourceCount != 2 {
+		t.Fatalf("expected 2 resources + HasScripts=true after 1 delete, got count=%d hasScripts=%v", metaV3.ResourceCount, metaV3.HasScripts)
+	}
+	if _, err := os.Stat(filepath.Join(skillsDir, "preserve-skill", "references", "extra.md")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected references/extra.md to be deleted, stat=%v", err)
+	}
+	gotGuide, err := os.ReadFile(filepath.Join(skillsDir, "preserve-skill", "references", "guide.md"))
+	if err != nil || string(gotGuide) != "guide v3 updated" {
+		t.Fatalf("expected updated guide.md, got err=%v content=%q", err, string(gotGuide))
+	}
+	gotDiagram, err := os.ReadFile(filepath.Join(skillsDir, "preserve-skill", "assets", "diagram.txt"))
+	if err != nil || string(gotDiagram) != "diagram v1" {
+		t.Fatalf("expected untouched diagram.txt preserved, got err=%v content=%q", err, string(gotDiagram))
+	}
+	if gotScript, serr := os.ReadFile(filepath.Join(skillsDir, "preserve-skill", "scripts", "helper.py")); serr != nil || string(gotScript) != "print('ok')\n" {
+		t.Fatalf("expected untouched scripts/helper.py preserved after partial resource update, err=%v got=%q", serr, string(gotScript))
+	}
+
+	// 3. Cross-generation file-vs-directory collision against preserved resource fails BEFORE swap (FIN-F003).
+	if _, err := store.SaveDraft(SkillDraft{
+		Name:        "preserve-skill",
+		Description: "Should fail collision",
+		Body:        "# Broken v4",
+		Resources: map[string]string{
+			"references/GUIDE.md/nested.md": "collides with existing references/guide.md",
+		},
+	}, true); err == nil {
+		t.Fatal("expected SaveDraft overwrite to fail on case-insensitive file/dir collision against preserved resource")
+	}
+	stillLive, err := os.ReadFile(filepath.Join(skillsDir, "preserve-skill", SkillFileName))
+	if err != nil || !strings.Contains(string(stillLive), "# Body v3") {
+		t.Fatalf("expected live v3 SKILL.md intact after failed merged collision, err=%v content=%s", err, string(stillLive))
+	}
+
+	// 4. Reject conflict when same path is both in Resources and DeleteResources.
+	if _, err := store.SaveDraft(SkillDraft{
+		Name:            "preserve-skill",
+		Description:     "Conflict update+delete",
+		Body:            "# Body v4",
+		Resources:       map[string]string{"assets/diagram.txt": "new"},
+		DeleteResources: []string{"assets/diagram.txt"},
+	}, true); err == nil {
+		t.Fatal("expected error when same path appears in Resources and DeleteResources")
+	}
+
+	// 5. RefineDraft preserves Resources, DeleteResources, and ReplaceAllResources even when LLM returns resources: null.
+	prov := &fakeDraftProvider{
+		reply: `{
+  "name": "preserve-skill",
+  "description": "Refined description",
+  "allowed_tools": ["list_dir", "read_file"],
+  "body": "# Body Refined",
+  "resources": null
+}`,
+	}
+	cur := ValidateSkillDraft(SkillDraft{
+		Name:            "preserve-skill",
+		Description:     "Keep me",
+		Body:            "# Body v3",
+		Resources:       map[string]string{"assets/diagram.txt": "diagram v1"},
+		DeleteResources: []string{"references/extra.md"},
+	})
+	refined, err := RefineDraft(context.Background(), prov, session.ModelSpec{ID: "dyn-m"}, cur, "Polish wording")
+	if err != nil {
+		t.Fatalf("RefineDraft failed: %v", err)
+	}
+	if !refined.Valid || refined.Resources["assets/diagram.txt"] != "diagram v1" || len(refined.DeleteResources) != 1 || refined.DeleteResources[0] != "references/extra.md" {
+		t.Fatalf("A15-DBG-001: RefineDraft dropped resources or deleteResources: %+v", refined)
+	}
+
+	// 6. ImportFromPath(overwrite=true) uses ReplaceAllResources=true to mirror the source folder cleanly.
+	srcRoot := filepath.Join(t.TempDir(), "preserve-skill")
+	if err := os.MkdirAll(filepath.Join(srcRoot, "references"), 0o700); err != nil {
+		t.Fatalf("mkdir srcRoot: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(srcRoot, SkillFileName), []byte("---\nname: preserve-skill\ndescription: Imported replacement\n---\n# Imported Body\n"), 0o600); err != nil {
+		t.Fatalf("write src SKILL.md: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(srcRoot, "references", "imported-only.md"), []byte("fresh"), 0o600); err != nil {
+		t.Fatalf("write src ref: %v", err)
+	}
+	metaImp, err := store.ImportFromPath(srcRoot, true)
+	if err != nil {
+		t.Fatalf("ImportFromPath overwrite: %v", err)
+	}
+	if metaImp.HasScripts || metaImp.ResourceCount != 1 {
+		t.Fatalf("expected ImportFromPath(overwrite=true) to replace old resources & scripts, got count=%d hasScripts=%v", metaImp.ResourceCount, metaImp.HasScripts)
+	}
+	if _, err := os.Stat(filepath.Join(skillsDir, "preserve-skill", "assets", "diagram.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected old resource removed on ImportFromPath replace, stat=%v", err)
+	}
+}

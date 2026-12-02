@@ -1,0 +1,27 @@
+{
+  "observation": "Exact SettingsDrawer.editSkill, App.openSkillAuthor, App callback, and modal condition executed with a synthetic bridge. No rendered UI or native app claim.",
+  "productCallback": "(draft, editingExisting) => openSkillAuthor(draft, editingExisting)",
+  "actual": {
+    "suppliedResources": 2,
+    "sentResources": 2,
+    "receivedResources": 0,
+    "editingExisting": true,
+    "modalOpen": true,
+    "resourceSectionVisible": false,
+    "errMsg": ""
+  },
+  "directForwardingControl": {
+    "suppliedResources": 2,
+    "sentResources": 2,
+    "receivedResources": 2,
+    "editingExisting": true,
+    "modalOpen": true,
+    "resourceSectionVisible": true,
+    "errMsg": ""
+  },
+  "expected": {
+    "receivedResources": 2,
+    "resourceSectionVisible": true
+  },
+  "contractPass": false
+}

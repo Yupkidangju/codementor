@@ -9,6 +9,7 @@
   import type { BudgetCheckResult } from '../../bindings/codementor/internal/llm/multimodal/models.js';
   import type { SkillMeta } from '../../bindings/codementor/internal/skills/models.js';
   import { bridge } from '../lib/bridge.js';
+  import { isIMEComposingKeyEvent } from '../lib/composerKeyGuard.js';
   import { estimateTextTokens, formatBytes, formatTokenCount } from '../lib/tokens.js';
 
   interface Props {
@@ -258,7 +259,12 @@
     onSend(text, handoffWrite, skillsList);
   }
 
+  let isComposing = false;
+
   function handleKeyDown(ev: KeyboardEvent) {
+    if (isIMEComposingKeyEvent(ev, isComposing)) {
+      return;
+    }
     if (mentionOpen && mentionItems.length > 0) {
       if (ev.key === 'ArrowDown') {
         ev.preventDefault();
@@ -483,6 +489,9 @@
           ? '질문을 입력하세요 (@파일명, Enter 전송)'
           : '상단 ⚙ 설정에서 API 키와 모델을 저장하세요'
         : '먼저 분석할 대상 폴더를 선택하세요'}
+      oncompositionstart={() => (isComposing = true)}
+      oncompositionend={() => (isComposing = false)}
+      onblur={() => (isComposing = false)}
       oninput={handleInput}
       onkeydown={handleKeyDown}
     ></textarea>

@@ -326,11 +326,17 @@ func (w *Workspace) SearchTextWithOptions(ctx context.Context, opts SearchTextOp
 			if perr != nil {
 				return nil, false, perr
 			}
+			if werr := w.ensureGitIgnoreVerifiedForPath(validated, true); werr != nil {
+				return nil, false, werr
+			}
 			if IsHardDenied(validated) || w.isIgnored(validated, true) {
 				return nil, false, fmt.Errorf("%w: %s", ErrDeniedPath, validated)
 			}
 			normPrefix = validated
 		}
+	}
+	if werr := w.ensureGitIgnoreVerifiedForPath(normPrefix, true); werr != nil {
+		return nil, false, werr
 	}
 
 	ctxLines := opts.ContextLines
@@ -357,6 +363,9 @@ func (w *Workspace) SearchTextWithOptions(ctx context.Context, opts SearchTextOp
 		}
 
 		if f.Kind != session.KindText || f.SizeBytes > MaxSearchFileBytes {
+			continue
+		}
+		if w.isUnverifiedScope(f.RelPath) {
 			continue
 		}
 		if normPrefix != "" && f.RelPath != normPrefix && !strings.HasPrefix(f.RelPath, normPrefix+"/") {
@@ -595,4 +604,15 @@ func (w *Workspace) isIgnored(rel string, isDir bool) bool {
 	m := w.gitignore
 	w.mu.RUnlock()
 	return m.Match(rel, isDir)
+}
+
+func (w *Workspace) isUnverifiedScope(rel string) bool {
+	w.mu.RLock()
+	m := w.gitignore
+	w.mu.RUnlock()
+	if m == nil {
+		return false
+	}
+	_, bad := m.UnverifiedReason(rel)
+	return bad
 }

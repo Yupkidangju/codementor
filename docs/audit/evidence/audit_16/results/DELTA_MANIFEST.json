@@ -1,0 +1,211 @@
+{
+  "time": "2026-12-02T13:41:38.7767001+09:00",
+  "head": "56723aef59dc092cdb9e6977015c2f3ea28f910a",
+  "files": [
+    {
+      "path": "build.ps1",
+      "sha256": "829670eb1583fe4e9c26096d7b94d7db73135b7e8dbd757961aab3840089fda4",
+      "bytes": 7857
+    },
+    {
+      "path": "BUILD_GUIDE.md",
+      "sha256": "631777bb97daa90b5f3fa8447eb7bb78f14a0a81dd7010c099b5398da7ea0410",
+      "bytes": 15584
+    },
+    {
+      "path": "CHANGELOG.md",
+      "sha256": "f5f47f17b151d0ec3b0c7225636e9264f95d519d7b81b312e98e9c023d59f26f",
+      "bytes": 61754
+    },
+    {
+      "path": "designs.md",
+      "sha256": "509479e02f606146ac8f11fcdd8eff88ebd8400e0045cf48faf3bb307c401d00",
+      "bytes": 34894
+    },
+    {
+      "path": "docs/audit/remediation_15.md",
+      "sha256": "a0c08ac1274e332627f7e3dfdb4305fbb0213da1a199da0b50d033692bf3aae0",
+      "bytes": 18097
+    },
+    {
+      "path": "frontend/bindings/codementor/internal/skills/models.ts",
+      "sha256": "6404033b2e7d48b5b2985fa73d70aedeb328c5210acbb686d72d8398e1298e71",
+      "bytes": 1687
+    },
+    {
+      "path": "frontend/bindings/codementor/internal/workspace/models.ts",
+      "sha256": "00a56d65bad4ea7a49d2820246529cce341e2769ccbc272427ae13f0e2ec5d7c",
+      "bytes": 2581
+    },
+    {
+      "path": "frontend/package.json",
+      "sha256": "15291dcc720029f331075cfe0984362740c3f7fbe213d50cedc839a2a2c5d33f",
+      "bytes": 1405
+    },
+    {
+      "path": "frontend/scripts/test-async-state.mjs",
+      "sha256": "2699c3435607c3a3b8fd334431041e70714fd23f4e886309918b6206298905da",
+      "bytes": 11560
+    },
+    {
+      "path": "frontend/scripts/test-export.mjs",
+      "sha256": "f48a72b404ae87164a025ffd9b6b9ba7d9ad0e2b8f008fcbcb6409bb53e567f2",
+      "bytes": 27821
+    },
+    {
+      "path": "frontend/src/App.svelte",
+      "sha256": "36ab1de5c854cea9ab71495f74ff6de4e4ba48074d48b5bcb5b904892e964a6f",
+      "bytes": 75776
+    },
+    {
+      "path": "frontend/src/components/ChatControlTelemetryBar.svelte",
+      "sha256": "79558ff860f9178abffc80cfcd6f09122b2952ccad776ffe88f3bfeb94f5db22",
+      "bytes": 40933
+    },
+    {
+      "path": "frontend/src/components/Composer.svelte",
+      "sha256": "382f8bd8ddf979f314980d7a241076220c48987795ea2ca759a7b3ca494187f6",
+      "bytes": 20443
+    },
+    {
+      "path": "frontend/src/components/FilesDrawer.svelte",
+      "sha256": "efd1c6a06ed1fd739dc480c8cd115bf4681461f2aad51d131974bcba5844bf6e",
+      "bytes": 9476
+    },
+    {
+      "path": "frontend/src/components/HandoffDrawer.svelte",
+      "sha256": "4d9058de067d5f52b1218fe1e7a4511b5fadfa8bedc231d50aa18f87afb0da2a",
+      "bytes": 32641
+    },
+    {
+      "path": "frontend/src/components/HeaderBar.svelte",
+      "sha256": "897fc2ca6899de3f431b8dcb8b7c41b44edd3601efeb85d977f0d7570e63f4fd",
+      "bytes": 4871
+    },
+    {
+      "path": "frontend/src/components/SettingsDrawer.svelte",
+      "sha256": "f56fa566157de085723dc4d957c29fea945b9aa65ff045edecfad2fc739c8341",
+      "bytes": 99086
+    },
+    {
+      "path": "frontend/src/components/SkillAuthorModal.svelte",
+      "sha256": "42b7f8f77d3af873173a94c80a5b7b00d936686908fc2980dbf52e7ef45a3259",
+      "bytes": 26792
+    },
+    {
+      "path": "frontend/src/components/WorkspaceStrip.svelte",
+      "sha256": "a299d95060e9ef50b51788953c37372d1f55395d61e27c062adfb15954af1bed",
+      "bytes": 22247
+    },
+    {
+      "path": "frontend/src/lib/asyncGuard.ts",
+      "sha256": "0b89f3b73faae86382b0f2bc179989f20bafb0902eb0b39ec70afad3d6db16b5",
+      "bytes": 2038
+    },
+    {
+      "path": "frontend/src/lib/composerKeyGuard.ts",
+      "sha256": "208621cd53f51bd0a7d6a590549c7ea2d47865808ca5bb3f43fc107d50d4f5cf",
+      "bytes": 489
+    },
+    {
+      "path": "frontend/src/lib/mathFormat.ts",
+      "sha256": "a3dd5ba23f09effe4d2d809f392a8c0ebe166cfcd1c0c8d5a35ffaae2f4be9cc",
+      "bytes": 9390
+    },
+    {
+      "path": "IMPLEMENTATION_SUMMARY.md",
+      "sha256": "1a586c5d1393345944289d911218cfbe627d8694f5bd67183727e923eaf67ba0",
+      "bytes": 49013
+    },
+    {
+      "path": "internal/browser/browser_test.go",
+      "sha256": "5ab18212b2c609e95bc0d17e2a87fca19e020163e767f72783918001ff101689",
+      "bytes": 50489
+    },
+    {
+      "path": "internal/browser/cdp.go",
+      "sha256": "3098162d19dc9cbc2b68908cc4978dd6ebef3ade17e97dd0ecef4dfe62025c07",
+      "bytes": 7104
+    },
+    {
+      "path": "internal/export/docx_math.go",
+      "sha256": "b496f4264bff7bfaa4955d56342fd0777e26b3b712383ee076da278278121b74",
+      "bytes": 11481
+    },
+    {
+      "path": "internal/export/export_test.go",
+      "sha256": "52016973a7301db5fb56ce9cbaac7cc2e8a023487014dfe52101e44282a1de09",
+      "bytes": 25110
+    },
+    {
+      "path": "internal/llm/multimodal/multimodal_test.go",
+      "sha256": "0f65a53500bbac356a35550116733ff2227142ea66781a166d37774201bdace3",
+      "bytes": 66833
+    },
+    {
+      "path": "internal/llm/multimodal/office_extract.go",
+      "sha256": "a46894ef808d7817fa9904d2e0af8dac7cb1e0e1b4454f5c917e64ef255fee0f",
+      "bytes": 50553
+    },
+    {
+      "path": "internal/skills/author.go",
+      "sha256": "d41e604f5a9cbabc2e2cc5ff515e06b8f700ad18ef72fdd243cde4adcdf7df60",
+      "bytes": 8161
+    },
+    {
+      "path": "internal/skills/parser.go",
+      "sha256": "20c4cb2ebcddd1a1f002e68937ee75dee95b46d4435a857dac96543bf7c96ccd",
+      "bytes": 19103
+    },
+    {
+      "path": "internal/skills/skills_test.go",
+      "sha256": "fcf19f452e0c8bf85aae5ccce6fec24639e767f040476b049e84d3625c143b7b",
+      "bytes": 30966
+    },
+    {
+      "path": "internal/skills/store.go",
+      "sha256": "5ee68ba3d948be10a4eac9e65e800c9bd4b726ea936cc3e2b789bd22f89dc761",
+      "bytes": 35109
+    },
+    {
+      "path": "internal/skills/types.go",
+      "sha256": "8e87d53af902be1b172f16935098a6018747ef8dd83700a0287651b8b3ff8efd",
+      "bytes": 3506
+    },
+    {
+      "path": "internal/workspace/filter.go",
+      "sha256": "0254dbebc67373563eef6672febd6644056cc6b899e7b7f3618fa35473e9cd5e",
+      "bytes": 23396
+    },
+    {
+      "path": "internal/workspace/reader.go",
+      "sha256": "167286542240c3a3bd04485c4788621bbfe084966b5c0264a2361838b8044ca6",
+      "bytes": 16526
+    },
+    {
+      "path": "internal/workspace/root_fs.go",
+      "sha256": "66883e9db58b6c6428ce1aa759dafada2e2cb4ebfd008c6f900c70be09ba6798",
+      "bytes": 13538
+    },
+    {
+      "path": "internal/workspace/scanner.go",
+      "sha256": "6ac197a666035f10643213068e92b90f42933d53427b9ddd09c501cb735675a0",
+      "bytes": 16352
+    },
+    {
+      "path": "internal/workspace/workspace_test.go",
+      "sha256": "34b584541780d096b3d3185b49b2095099333e5fe3736ff84aec3b922ef74031",
+      "bytes": 44710
+    },
+    {
+      "path": "README.md",
+      "sha256": "64c0e2bbd3014f52a0f065d42d479c108b532632cd03398b368cc86a99f8c2c6",
+      "bytes": 18047
+    },
+    {
+      "path": "spec.md",
+      "sha256": "a4f1e6177c8aaf741b953b3326f64030c1bae9d2a7bffcd6b61c13c87e7e7d98",
+      "bytes": 150651
+    }
+  ]
+}

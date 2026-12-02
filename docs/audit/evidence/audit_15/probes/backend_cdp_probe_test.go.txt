@@ -1,0 +1,71 @@
+package browser
+
+import (
+ "context"
+ "encoding/json"
+ "fmt"
+ "net/http"
+ "net/http/httptest"
+ "strings"
+ "sync/atomic"
+ "testing"
+ "time"
+
+ "github.com/coder/websocket"
+)
+
+func TestAuditCDPFetchBurst(t *testing.T) {
+ for _, count:=range []int{16,17}{
+  t.Run(fmt.Sprintf("burst_%d",count),func(t *testing.T){
+   ready:=make(chan struct{})
+   wroteReplies:=make(chan struct{})
+   done:=make(chan struct{})
+   srv:=httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+    conn,err:=websocket.Accept(w,r,nil); if err!=nil{return}; defer conn.CloseNow()
+    ctx,cancel:=context.WithTimeout(context.Background(),4*time.Second); defer cancel()
+    <-ready
+    for i:=0;i<count;i++{
+     data,_:=json.Marshal(map[string]any{"method":"Fetch.requestPaused","sessionId":"page","params":map[string]any{"requestId":fmt.Sprintf("r%d",i)}})
+     if conn.Write(ctx,websocket.MessageText,data)!=nil{return}
+    }
+    // Reply only after the burst was delivered. This is a valid event/reply order.
+    initial:=count; if initial>16{initial=16}
+    for i:=0;i<initial;i++{
+     _,b,e:=conn.Read(ctx);if e!=nil{return}
+     var cmd cdpEnvelope; if json.Unmarshal(b,&cmd)!=nil{return}
+     reply,_:=json.Marshal(map[string]any{"id":cmd.ID,"result":map[string]any{}})
+     if conn.Write(ctx,websocket.MessageText,reply)!=nil{return}
+    }
+    close(wroteReplies)
+    if count>16{
+     _,b,e:=conn.Read(ctx);if e==nil{
+      var cmd cdpEnvelope; _=json.Unmarshal(b,&cmd)
+      reply,_:=json.Marshal(map[string]any{"id":cmd.ID,"result":map[string]any{}})
+      _=conn.Write(ctx,websocket.MessageText,reply)
+     }
+    }
+    <-done
+   }))
+   defer srv.Close()
+   defer close(done)
+   ctx,cancel:=context.WithTimeout(context.Background(),4*time.Second); defer cancel()
+   client,err:=dialCDP(ctx,"ws"+strings.TrimPrefix(srv.URL,"http"));if err!=nil{t.Fatal(err)}
+   defer client.Close()
+   var good,bad atomic.Int32
+   completed:=make(chan struct{},count)
+   client.SetEventHandlers(nil,func(method,sessionID string,params json.RawMessage){
+    callCtx,ccancel:=context.WithTimeout(context.Background(),700*time.Millisecond);defer ccancel()
+    var p struct{RequestID string `json:"requestId"`};_ = json.Unmarshal(params,&p)
+    if err:=client.Call(callCtx,sessionID,"Fetch.continueRequest",map[string]any{"requestId":p.RequestID},nil);err!=nil{bad.Add(1)}else{good.Add(1)}
+    completed<-struct{}{}
+   })
+   start:=time.Now();close(ready)
+   for i:=0;i<count;i++{select{case <-completed:case <-ctx.Done():t.Fatal("fixture timed out")}}
+   elapsed:=time.Since(start)
+   select{case <-wroteReplies:default:t.Fatal("server did not send replies")}
+   t.Logf("AUDIT_CDP_BURST count=%d good=%d failed=%d elapsed_ms=%d",count,good.Load(),bad.Load(),elapsed.Milliseconds())
+   if count==16 && bad.Load()!=0{t.Fatal("normal 16-event control failed")}
+   if count==17 && bad.Load()==0{t.Fatal("17-event deadlock not reproduced")}
+  })
+ }
+}

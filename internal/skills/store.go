@@ -509,24 +509,113 @@ func randomHex4() string {
 // SaveDraft validates draft and writes SKILL.md (+ valid references/ and assets/) into SkillsDir.
 // All files are staged and verified inside a hidden temporary folder before atomically swapping into place
 // so an overwrite failure never leaves a mixed/half-updated live skill on disk (FIN-F003).
+type stagedSkillResource struct {
+	normPath string
+	data     []byte
+}
+
+func collectPreservedSkillResources(root *os.Root, rootAbs, skillName string, overrideLower, deleteLower map[string]struct{}) ([]stagedSkillResource, bool, error) {
+	var preserved []stagedSkillResource
+	keepEmptyScriptsDir := false
+	for _, sub := range []string{"references", "assets", "scripts"} {
+		dirInfo, exists, err := checkSafeDirInRoot(root, skillName+"/"+sub)
+		if err != nil {
+			return nil, false, err
+		}
+		if !exists {
+			continue
+		}
+
+		fileCount := 0
+		sawAnyFileInSub := false
+		var walkDir func(relInSkill string, expectedInfo os.FileInfo, depth int) error
+		walkDir = func(relInSkill string, expectedInfo os.FileInfo, depth int) error {
+			if depth > maxResourceWalkDepth {
+				return fmt.Errorf("%w: %s directory nesting exceeds depth %d", ErrSkillInvalid, sub, maxResourceWalkDepth)
+			}
+			dirInRoot := skillName + "/" + relInSkill
+			df, err := root.Open(dirInRoot)
+			if err != nil {
+				return fmt.Errorf("open %s: %w", dirInRoot, err)
+			}
+			fdInfo, serr := df.Stat()
+			if serr != nil || isReparseOrSymlink(fdInfo) || !fdInfo.IsDir() || !os.SameFile(expectedInfo, fdInfo) {
+				_ = df.Close()
+				return fmt.Errorf("%w: directory identity mismatch for %s", ErrPathEscape, dirInRoot)
+			}
+			entries, rerr := df.ReadDir(-1)
+			_ = df.Close()
+			if rerr != nil {
+				return fmt.Errorf("read %s dir: %w", dirInRoot, rerr)
+			}
+			sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+			for _, entry := range entries {
+				resRel := relInSkill + "/" + entry.Name()
+				itemInRoot := skillName + "/" + resRel
+				eInfo, lerr := root.Lstat(itemInRoot)
+				if lerr != nil {
+					return fmt.Errorf("lstat %s: %w", itemInRoot, lerr)
+				}
+				if isReparseOrSymlink(eInfo) {
+					return fmt.Errorf("%w: symlinked entry %s rejected", ErrPathEscape, resRel)
+				}
+				if eInfo.IsDir() {
+					if err := walkDir(resRel, eInfo, depth+1); err != nil {
+						return err
+					}
+					continue
+				}
+				if !eInfo.Mode().IsRegular() {
+					continue
+				}
+				sawAnyFileInSub = true
+				fileCount++
+				if fileCount > maxResourceWalkEntries {
+					return fmt.Errorf("%w: %s exceeds %d file limit", ErrSkillInvalid, sub, maxResourceWalkEntries)
+				}
+				lower := strings.ToLower(resRel)
+				if _, deleted := deleteLower[lower]; deleted {
+					continue
+				}
+				if _, overridden := overrideLower[lower]; overridden {
+					continue
+				}
+				data, _, readErr := readSafeRegularFromRoot(root, rootAbs, itemInRoot, MaxSkillFileBytes)
+				if readErr != nil {
+					return readErr
+				}
+				preserved = append(preserved, stagedSkillResource{
+					normPath: resRel,
+					data:     data,
+				})
+			}
+			return nil
+		}
+		if err := walkDir(sub, dirInfo, 1); err != nil {
+			return nil, false, err
+		}
+		if sub == "scripts" && !sawAnyFileInSub {
+			keepEmptyScriptsDir = true
+		}
+	}
+	return preserved, keepEmptyScriptsDir, nil
+}
+
+// SaveDraft validates and writes a draft skill folder atomically into %LOCALAPPDATA%\CodeMentor\skills\.
 func (s *Store) SaveDraft(draft SkillDraft, overwrite bool) (SkillMeta, error) {
 	validated := ValidateSkillDraft(draft)
 	if !validated.Valid {
 		return SkillMeta{}, fmt.Errorf("%w: %s", ErrSkillInvalid, strings.Join(validated.ValidationErrors, "; "))
 	}
 
-	type stagedRes struct {
-		normPath string
-		content  string
-	}
-	stagedResources := make([]stagedRes, 0, len(validated.Resources))
+	stagedResources := make([]stagedSkillResource, 0, len(validated.Resources))
+	overrideLower := make(map[string]struct{}, len(validated.Resources))
 	if len(validated.Resources) > 0 {
 		keys := make([]string, 0, len(validated.Resources))
 		for relPath := range validated.Resources {
 			keys = append(keys, relPath)
 		}
 		sort.Strings(keys)
-		usedPaths := make(map[string]struct{}, len(keys))
 		for _, relPath := range keys {
 			normPath, _, perr := NormalizeResourceRelPath(relPath)
 			if perr != nil {
@@ -534,17 +623,21 @@ func (s *Store) SaveDraft(draft SkillDraft, overwrite bool) (SkillMeta, error) {
 			}
 			normLower := strings.ToLower(normPath)
 			// Reject intra-draft file-vs-directory prefix collisions (case-insensitive for Windows NTFS).
-			for prev := range usedPaths {
+			for prev := range overrideLower {
 				if prev == normLower || strings.HasPrefix(prev, normLower+"/") || strings.HasPrefix(normLower, prev+"/") {
 					return SkillMeta{}, fmt.Errorf("%w: resource path conflict between %q and %q", ErrSkillInvalid, prev, normPath)
 				}
 			}
-			usedPaths[normLower] = struct{}{}
-			stagedResources = append(stagedResources, stagedRes{
+			overrideLower[normLower] = struct{}{}
+			stagedResources = append(stagedResources, stagedSkillResource{
 				normPath: normPath,
-				content:  validated.Resources[relPath],
+				data:     []byte(validated.Resources[relPath]),
 			})
 		}
+	}
+	deleteLower := make(map[string]struct{}, len(validated.DeleteResources))
+	for _, relPath := range validated.DeleteResources {
+		deleteLower[strings.ToLower(relPath)] = struct{}{}
 	}
 
 	s.mu.Lock()
@@ -571,6 +664,34 @@ func (s *Store) SaveDraft(draft SkillDraft, overwrite bool) (SkillMeta, error) {
 		return SkillMeta{}, fmt.Errorf("stat skill dir: %w", lerr)
 	}
 
+	keepEmptyScriptsDir := false
+	if targetExists && !validated.ReplaceAllResources {
+		preserved, emptyScripts, perr := collectPreservedSkillResources(root, s.dir, name, overrideLower, deleteLower)
+		if perr != nil {
+			return SkillMeta{}, perr
+		}
+		keepEmptyScriptsDir = emptyScripts
+		if len(preserved) > 0 {
+			usedPaths := make(map[string]struct{}, len(overrideLower)+len(preserved))
+			for k := range overrideLower {
+				usedPaths[k] = struct{}{}
+			}
+			for _, res := range preserved {
+				normLower := strings.ToLower(res.normPath)
+				for prev := range usedPaths {
+					if prev == normLower || strings.HasPrefix(prev, normLower+"/") || strings.HasPrefix(normLower, prev+"/") {
+						return SkillMeta{}, fmt.Errorf("%w: resource path conflict between %q and %q", ErrSkillInvalid, prev, res.normPath)
+					}
+				}
+				usedPaths[normLower] = struct{}{}
+			}
+			stagedResources = append(stagedResources, preserved...)
+			sort.Slice(stagedResources, func(i, j int) bool {
+				return stagedResources[i].normPath < stagedResources[j].normPath
+			})
+		}
+	}
+
 	stageDir := fmt.Sprintf(".stage-%s-%s", name, randomHex4())
 	if merr := root.Mkdir(stageDir, 0o700); merr != nil {
 		return SkillMeta{}, fmt.Errorf("create stage dir: %w", merr)
@@ -587,12 +708,17 @@ func (s *Store) SaveDraft(draft SkillDraft, overwrite bool) (SkillMeta, error) {
 	if err := writeSkillFileInRoot(root, s.dir, stageDir+"/"+SkillFileName, []byte(validated.RawMarkdown), false); err != nil {
 		return SkillMeta{}, err
 	}
+	if keepEmptyScriptsDir {
+		if err := ensureSubdirInRoot(root, stageDir+"/scripts"); err != nil {
+			return SkillMeta{}, err
+		}
+	}
 	for _, res := range stagedResources {
 		parentDir := path.Dir(res.normPath)
 		if err := ensureSubdirInRoot(root, stageDir+"/"+parentDir); err != nil {
 			return SkillMeta{}, err
 		}
-		if err := writeSkillFileInRoot(root, s.dir, stageDir+"/"+res.normPath, []byte(res.content), false); err != nil {
+		if err := writeSkillFileInRoot(root, s.dir, stageDir+"/"+res.normPath, res.data, false); err != nil {
 			return SkillMeta{}, err
 		}
 	}
@@ -935,15 +1061,16 @@ func (s *Store) ImportFromPath(srcPath string, overwrite bool) (SkillMeta, error
 	}
 
 	draft := SkillDraft{
-		Name:          meta.Name,
-		Description:   meta.Description,
-		License:       meta.License,
-		Compatibility: meta.Compatibility,
-		Metadata:      meta.Metadata,
-		AllowedTools:  meta.AllowedTools,
-		Body:          body,
-		Resources:     resources,
-		RawMarkdown:   string(rawMD),
+		Name:                meta.Name,
+		Description:         meta.Description,
+		License:             meta.License,
+		Compatibility:       meta.Compatibility,
+		Metadata:            meta.Metadata,
+		AllowedTools:        meta.AllowedTools,
+		Body:                body,
+		Resources:           resources,
+		ReplaceAllResources: true,
+		RawMarkdown:         string(rawMD),
 	}
 	saved, err := s.SaveDraft(draft, overwrite)
 	if err != nil {

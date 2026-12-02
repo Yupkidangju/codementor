@@ -67,9 +67,9 @@ try {
 
     # 1. Pre-flight toolchain checks
     $null = Require-Tool -Name 'go' -Hint 'Install Go 1.26+.'
-    $null = Require-Tool -Name 'node' -Hint 'Install Node.js 20+.'
+    $null = Require-Tool -Name 'node' -Hint 'Install Node.js ^22.22.2 || ^24.15.0 || >=26.0.0 (Node 24.15.0+ recommended).'
     $null = Require-Tool -Name 'npm' -Hint 'Install npm (bundled with Node.js).'
-    $null = Require-Tool -Name 'wails3' -Hint 'Install with: go install github.com/wailsapp/wails/v3/cmd/wails3@latest and add %USERPROFILE%\go\bin to PATH.'
+    $null = Require-Tool -Name 'wails3' -Hint 'Install with: go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0 and add %USERPROFILE%\go\bin to PATH.'
 
     if ($Race -and -not $SkipTests) {
         $null = Require-Tool -Name 'gcc' -Hint '-Race requires CGO with gcc installed on PATH (e.g. MSYS2/MinGW-w64).'

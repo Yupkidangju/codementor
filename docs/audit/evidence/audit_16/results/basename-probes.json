@@ -1,0 +1,52 @@
+[
+  {
+    "case": "double_star_basename",
+    "path": "report-root.txt",
+    "gitIgnored": true,
+    "readAllowed": false,
+    "attachmentAllowed": false,
+    "searchListed": false,
+    "indexed": false,
+    "truncated": false,
+    "readContent": "",
+    "operationsExecuted": true,
+    "error": "path is blocked by security denylist or gitignore: report-root.txt"
+  },
+  {
+    "case": "double_star_basename",
+    "path": "deep/report-child.txt",
+    "gitIgnored": true,
+    "readAllowed": true,
+    "attachmentAllowed": true,
+    "searchListed": true,
+    "indexed": true,
+    "truncated": false,
+    "readContent": "AUDIT_SYNTHETIC_MARKER\n",
+    "operationsExecuted": true
+  },
+  {
+    "case": "double_star_basename",
+    "path": "deep/single-child.txt",
+    "gitIgnored": true,
+    "readAllowed": false,
+    "attachmentAllowed": false,
+    "searchListed": false,
+    "indexed": false,
+    "truncated": false,
+    "readContent": "",
+    "operationsExecuted": true,
+    "error": "path is blocked by security denylist or gitignore: deep/single-child.txt"
+  },
+  {
+    "case": "double_star_basename",
+    "path": "deep/public.txt",
+    "gitIgnored": false,
+    "readAllowed": true,
+    "attachmentAllowed": true,
+    "searchListed": true,
+    "indexed": true,
+    "truncated": false,
+    "readContent": "AUDIT_SYNTHETIC_MARKER\n",
+    "operationsExecuted": true
+  }
+]

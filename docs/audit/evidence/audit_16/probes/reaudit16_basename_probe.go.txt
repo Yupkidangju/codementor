@@ -1,0 +1,61 @@
+package main
+
+import (
+ "context"
+ "encoding/json"
+ "fmt"
+ "os"
+ "os/exec"
+ "path/filepath"
+
+ "codementor/internal/workspace"
+)
+
+type result struct {
+ Case string `json:"case"`
+ Path string `json:"path"`
+ GitIgnored bool `json:"gitIgnored"`
+ ReadAllowed bool `json:"readAllowed"`
+ AttachmentAllowed bool `json:"attachmentAllowed"`
+ SearchListed bool `json:"searchListed"`
+ Indexed bool `json:"indexed"`
+ Truncated bool `json:"truncated"`
+ ReadContent string `json:"readContent"`
+ OpenError string `json:"openError,omitempty"`
+ SearchError string `json:"searchError,omitempty"`
+ OperationsExecuted bool `json:"operationsExecuted"`
+ Error string `json:"error,omitempty"`
+}
+
+func put(root, rel, contents string) {
+ p:=filepath.Join(root, filepath.FromSlash(rel))
+ if err:=os.MkdirAll(filepath.Dir(p),0700); err!=nil {panic(err)}
+ if err:=os.WriteFile(p,[]byte(contents),0600); err!=nil {panic(err)}
+}
+
+func check(label, root, rel string) result {
+ git:=exec.Command("git","-C",root,"check-ignore","--no-index","--quiet","--",rel)
+ ignored:=git.Run()==nil
+ ws, err:=workspace.Open(root); if err!=nil {return result{Case:label,Path:rel,GitIgnored:ignored,OpenError:err.Error()}}; defer ws.Close()
+ rd, er:=ws.ReadFileLines(rel,1,10)
+ _, ea:=ws.InspectAttachment(rel)
+ hits,_,es:=ws.SearchText(context.Background(),"AUDIT_SYNTHETIC_MARKER","")
+ _, indexed:=ws.FindEntry(rel)
+ listed:=false; for _,h:=range hits {if h.RelPath==rel {listed=true}}
+ out:=result{Case:label,Path:rel,GitIgnored:ignored,OperationsExecuted:true,ReadAllowed:er==nil,AttachmentAllowed:ea==nil,SearchListed:listed,Indexed:indexed,Truncated:ws.Summary().Truncated,ReadContent:rd.Content}
+ if er!=nil {out.Error=er.Error()}
+ if es!=nil {out.SearchError=es.Error()}
+ return out
+}
+
+func main(){
+ root,err:=os.MkdirTemp("","cm-audit16-basename-"); if err!=nil {panic(err)}
+ defer os.RemoveAll(root)
+ init:=exec.Command("git","-C",root,"init","--quiet"); if err:=init.Run();err!=nil {panic(err)}
+ put(root,".gitignore","report**.txt\nsingle*.txt\n")
+ paths:=[]string{"report-root.txt","deep/report-child.txt","deep/single-child.txt","deep/public.txt"}
+ for _,rel:=range paths {put(root,rel,"AUDIT_SYNTHETIC_MARKER\n")}
+ var out []result
+ for _,rel:=range paths {out=append(out,check("double_star_basename",root,rel))}
+ b,_:=json.MarshalIndent(out,"","  "); fmt.Println(string(b))
+}

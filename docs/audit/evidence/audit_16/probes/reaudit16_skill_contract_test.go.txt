@@ -1,0 +1,77 @@
+package skills
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+// Audit-only probe: install through a Go overlay; all data is synthetic in t.TempDir.
+// Covers the newly documented merge/delete/replace contract adjacent to A15-DBG-001.
+func TestAudit16SkillResourceMutationContract(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "skills")
+	s := NewStore(dir)
+	draft := SkillDraft{
+		Name: "audit16-resource-contract", Description: "Synthetic resource contract fixture",
+		Body: "# Audit fixture\nRead references/rules.md and assets/template.txt.\n",
+		Resources: map[string]string{
+			"references/rules.md": "REFERENCE_ORIGINAL\n",
+			"assets/template.txt": "TEMPLATE_ORIGINAL\n",
+		},
+	}
+	if _, err := s.SaveDraft(draft, false); err != nil { t.Fatal(err) }
+	// Imported packages can already contain scripts; the author API does not execute them.
+	scriptPath := filepath.Join(dir, draft.Name, "scripts", "example.txt")
+	if err := os.MkdirAll(filepath.Dir(scriptPath), 0700); err != nil { t.Fatal(err) }
+	if err := os.WriteFile(scriptPath, []byte("SCRIPT_FIXTURE_NEVER_EXECUTED\n"), 0600); err != nil { t.Fatal(err) }
+	expect := func(rel, want string) {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(dir, draft.Name, filepath.FromSlash(rel)))
+		if err != nil || string(data) != want { t.Fatalf("resource %s: got %q, error=%v, want %q", rel, data, err, want) }
+	}
+	missing := func(rel string) {
+		t.Helper()
+		_, err := os.Stat(filepath.Join(dir, draft.Name, filepath.FromSlash(rel)))
+		if !os.IsNotExist(err) { t.Fatalf("explicitly removed resource %s still exists or stat failed: %v", rel, err) }
+	}
+
+	// One upsert must retain every resource omitted from the request.
+	draft.Resources = map[string]string{"references/rules.md": "REFERENCE_UPDATED\n"}
+	if _, err := s.SaveDraft(draft, true); err != nil { t.Fatal(err) }
+	expect("references/rules.md", "REFERENCE_UPDATED\n")
+	expect("assets/template.txt", "TEMPLATE_ORIGINAL\n")
+	expect("scripts/example.txt", "SCRIPT_FIXTURE_NEVER_EXECUTED\n")
+	t.Log("partial upsert: updated one reference; retained omitted asset and script")
+
+	// An invalid update/delete combination must fail before changing the live folder.
+	draft.DeleteResources = []string{"references/rules.md"}
+	if _, err := s.SaveDraft(draft, true); err == nil { t.Fatal("same path update/delete unexpectedly succeeded") }
+	expect("references/rules.md", "REFERENCE_UPDATED\n")
+	expect("assets/template.txt", "TEMPLATE_ORIGINAL\n")
+	expect("scripts/example.txt", "SCRIPT_FIXTURE_NEVER_EXECUTED\n")
+	t.Log("conflicting update/delete rejected and all original contents retained")
+
+	// Explicit deletion must affect only the selected file; omitted assets remain.
+	draft.Resources = nil
+	draft.DeleteResources = []string{"scripts/example.txt"}
+	if _, err := s.SaveDraft(draft, true); err != nil { t.Fatal(err) }
+	missing("scripts/example.txt")
+	expect("references/rules.md", "REFERENCE_UPDATED\n")
+	expect("assets/template.txt", "TEMPLATE_ORIGINAL\n")
+	t.Log("explicit script deletion: removed only selected script")
+
+	draft.DeleteResources = []string{"references/rules.md"}
+	if _, err := s.SaveDraft(draft, true); err != nil { t.Fatal(err) }
+	missing("references/rules.md")
+	expect("assets/template.txt", "TEMPLATE_ORIGINAL\n")
+	t.Log("explicit reference deletion: removed only selected reference")
+
+	// Whole replacement remains available only through the explicit new flag.
+	draft.DeleteResources = nil
+	draft.ReplaceAllResources = true
+	draft.Resources = map[string]string{"assets/replacement.txt": "REPLACEMENT_ONLY\n"}
+	if _, err := s.SaveDraft(draft, true); err != nil { t.Fatal(err) }
+	missing("assets/template.txt")
+	expect("assets/replacement.txt", "REPLACEMENT_ONLY\n")
+	t.Log("explicit whole replacement: old asset removed, replacement asset retained")
+}

@@ -1,0 +1,154 @@
+{
+  "time": "2026-12-02T13:37:58.9785998+09:00",
+  "head": "56723aef59dc092cdb9e6977015c2f3ea28f910a",
+  "status": [
+    " M BUILD_GUIDE.md",
+    " M CHANGELOG.md",
+    " M IMPLEMENTATION_SUMMARY.md",
+    " M README.md",
+    " M build.ps1",
+    " M designs.md",
+    " M frontend/bindings/codementor/internal/skills/models.ts",
+    " M frontend/bindings/codementor/internal/workspace/models.ts",
+    " M frontend/package.json",
+    " M frontend/scripts/test-export.mjs",
+    " M frontend/src/App.svelte",
+    " M frontend/src/components/ChatControlTelemetryBar.svelte",
+    " M frontend/src/components/Composer.svelte",
+    " M frontend/src/components/FilesDrawer.svelte",
+    " M frontend/src/components/HandoffDrawer.svelte",
+    " M frontend/src/components/HeaderBar.svelte",
+    " M frontend/src/components/SettingsDrawer.svelte",
+    " M frontend/src/components/SkillAuthorModal.svelte",
+    " M frontend/src/components/WorkspaceStrip.svelte",
+    " M frontend/src/lib/mathFormat.ts",
+    " M internal/browser/browser_test.go",
+    " M internal/browser/cdp.go",
+    " M internal/export/docx_math.go",
+    " M internal/export/export_test.go",
+    " M internal/llm/multimodal/multimodal_test.go",
+    " M internal/llm/multimodal/office_extract.go",
+    " M internal/skills/author.go",
+    " M internal/skills/parser.go",
+    " M internal/skills/skills_test.go",
+    " M internal/skills/store.go",
+    " M internal/skills/types.go",
+    " M internal/workspace/filter.go",
+    " M internal/workspace/reader.go",
+    " M internal/workspace/root_fs.go",
+    " M internal/workspace/scanner.go",
+    " M internal/workspace/workspace_test.go",
+    " M spec.md",
+    "?? docs/audit/CodeMentor_header_redesign_preview.html",
+    "?? docs/audit/audit_report_15.md",
+    "?? docs/audit/evidence/audit_15/",
+    "?? docs/audit/remediation_15.md",
+    "?? docs/audit/ui_improvement_proposal_15.md",
+    "?? frontend/scripts/test-async-state.mjs",
+    "?? frontend/src/lib/asyncGuard.ts",
+    "?? frontend/src/lib/composerKeyGuard.ts"
+  ],
+  "changesSince15": [
+    "M\tBUILD_GUIDE.md",
+    "M\tCHANGELOG.md",
+    "M\tIMPLEMENTATION_SUMMARY.md",
+    "M\tREADME.md",
+    "M\tbuild.ps1",
+    "M\tdesigns.md",
+    "M\tfrontend/bindings/codementor/internal/skills/models.ts",
+    "M\tfrontend/bindings/codementor/internal/workspace/models.ts",
+    "M\tfrontend/package.json",
+    "M\tfrontend/scripts/test-export.mjs",
+    "M\tfrontend/src/App.svelte",
+    "M\tfrontend/src/components/ChatControlTelemetryBar.svelte",
+    "M\tfrontend/src/components/Composer.svelte",
+    "M\tfrontend/src/components/FilesDrawer.svelte",
+    "M\tfrontend/src/components/HandoffDrawer.svelte",
+    "M\tfrontend/src/components/HeaderBar.svelte",
+    "M\tfrontend/src/components/SettingsDrawer.svelte",
+    "M\tfrontend/src/components/SkillAuthorModal.svelte",
+    "M\tfrontend/src/components/WorkspaceStrip.svelte",
+    "M\tfrontend/src/lib/mathFormat.ts",
+    "M\tinternal/browser/browser_test.go",
+    "M\tinternal/browser/cdp.go",
+    "M\tinternal/export/docx_math.go",
+    "M\tinternal/export/export_test.go",
+    "M\tinternal/llm/multimodal/multimodal_test.go",
+    "M\tinternal/llm/multimodal/office_extract.go",
+    "M\tinternal/skills/author.go",
+    "M\tinternal/skills/parser.go",
+    "M\tinternal/skills/skills_test.go",
+    "M\tinternal/skills/store.go",
+    "M\tinternal/skills/types.go",
+    "M\tinternal/workspace/filter.go",
+    "M\tinternal/workspace/reader.go",
+    "M\tinternal/workspace/root_fs.go",
+    "M\tinternal/workspace/scanner.go",
+    "M\tinternal/workspace/workspace_test.go",
+    "M\tspec.md"
+  ],
+  "recentCommits": [
+    "56723ae fix(v0.8.1): audit 14 & multi-audit 1 remediations, export math/chart fidelity, provider contracts, and atomic storage",
+    "3dc0b7b feat(v0.8.0): agent browser core, advisor tools & vision adapters, compact browser UI, and audits 12-13 remediations",
+    "bf34fd4 feat(v0.7.0): extended office/notebook/Korean PDF extraction, content scale & rich copy, DOCX/image/PDF export, and audits 10-11 remediations"
+  ],
+  "auditDocuments": [
+    {
+      "Name": "remediation_15.md",
+      "Length": 18097,
+      "LastWriteTime": "/Date(1796183324754)/"
+    },
+    {
+      "Name": "audit_report_15.md",
+      "Length": 39035,
+      "LastWriteTime": "/Date(1796177974000)/"
+    },
+    {
+      "Name": "ui_improvement_proposal_15.md",
+      "Length": 10377,
+      "LastWriteTime": "/Date(1796177938000)/"
+    },
+    {
+      "Name": "remediation_14.md",
+      "Length": 14783,
+      "LastWriteTime": "/Date(1796130417194)/"
+    },
+    {
+      "Name": "audit_report_14.md",
+      "Length": 13895,
+      "LastWriteTime": "/Date(1796127776136)/"
+    },
+    {
+      "Name": "remediation_13.md",
+      "Length": 17866,
+      "LastWriteTime": "/Date(1796112893470)/"
+    },
+    {
+      "Name": "audit_report_13.md",
+      "Length": 9610,
+      "LastWriteTime": "/Date(1796109350456)/"
+    },
+    {
+      "Name": "remediation_12.md",
+      "Length": 21389,
+      "LastWriteTime": "/Date(1796107680069)/"
+    }
+  ],
+  "exe": {
+    "version": "0.8.1",
+    "bytes": 24394240,
+    "sha256": "987A8A45DED909BC0DA65EBD47B75EE87658058A36BC6A6BC40D9999E4B19750",
+    "modified": "2026-12-02T12:41:47.0644981+09:00"
+  },
+  "rules": [
+    {
+      "Path": "D:\\go\\codementor\\AGENTS.md",
+      "Hash": "FA2CF1CD7644555F3DA21340F33B2281E03EDA8EA31F6710C2F20EBC0FAF3EAC"
+    },
+    {
+      "Path": "D:\\go\\codementor\\AI_AUDIT_DOC_STANDARD.md",
+      "Hash": "1EC8D22C0B41F1560F57734FC49668446B06DF249C626194D80BEC4F1E854823"
+    }
+  ]
+}
+

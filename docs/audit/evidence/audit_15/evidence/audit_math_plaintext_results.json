@@ -1,0 +1,33 @@
+{
+  "observation": "Exact unmodified frontend mathFormat.ts in SHA-256 verified source snapshot; Node 24.22.3",
+  "results": [
+    {
+      "tex": "x",
+      "plain": "x"
+    },
+    {
+      "tex": "\\hat{x}",
+      "plain": "x"
+    },
+    {
+      "tex": "\\bar{x}",
+      "plain": "x"
+    },
+    {
+      "tex": "\\overline{x}",
+      "plain": "x"
+    },
+    {
+      "tex": "\\vec{x}",
+      "plain": "x"
+    },
+    {
+      "tex": "\\frac{r}{s}",
+      "plain": "r/s"
+    },
+    {
+      "tex": "\\sqrt{n^2+z^2}",
+      "plain": "√(n²+z²)"
+    }
+  ]
+}

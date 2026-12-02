@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import type { SkillDraft, SkillMeta } from '../../bindings/codementor/internal/skills/models.js';
+  import type { SkillDraft, SkillMeta, SkillResourceMeta } from '../../bindings/codementor/internal/skills/models.js';
   import { bridge, extractErrorMessage } from '../lib/bridge.js';
   import {
     READONLY_TOOL_OPTIONS,
@@ -12,6 +12,7 @@
     open: boolean;
     initialDraft: SkillDraft | null;
     editingExisting: boolean;
+    existingResources?: SkillResourceMeta[];
     hasWorkspace: boolean;
     hasActiveModel: boolean;
     onSaved: (meta: SkillMeta) => void | Promise<void>;
@@ -23,6 +24,7 @@
     open,
     initialDraft,
     editingExisting,
+    existingResources = [],
     hasWorkspace,
     hasActiveModel,
     onSaved,
@@ -49,6 +51,7 @@
   let rawMarkdownInput = $state('');
   let lastFormSnapshot = $state('');
   let resourcesMap = $state<Record<string, string>>({});
+  let deletedResources = $state<string[]>([]);
 
   let busy = $state(false);
   let errMsg = $state('');
@@ -173,6 +176,9 @@
         infoMsg = '';
         conflictOverwritePrompt = false;
         pendingEnableAfterSave = false;
+        deletedResources = Array.isArray(initialDraft?.deleteResources)
+          ? [...initialDraft.deleteResources]
+          : [];
         if (initialDraft?.rawMarkdown && initialDraft.rawMarkdown.trim() !== '') {
           const strict = parseRawSkillMarkdown(initialDraft.rawMarkdown, { allowUnknownKeys: false });
           if (!strict.ok) {
@@ -202,6 +208,7 @@
       bodyInput = '';
       rawMarkdownInput = '';
       resourcesMap = {};
+      deletedResources = [];
       return;
     }
     nameInput = draft.name ?? '';
@@ -230,8 +237,19 @@
       }
     }
     resourcesMap = cleanRes;
+    if (Array.isArray(draft.deleteResources)) {
+      deletedResources = [...draft.deleteResources];
+    }
     rawMarkdownInput = draft.rawMarkdown || buildLocalRawMarkdown();
     lastFormSnapshot = buildLocalRawMarkdown();
+  }
+
+  function toggleDeleteExistingResource(relPath: string) {
+    if (deletedResources.includes(relPath)) {
+      deletedResources = deletedResources.filter((p) => p !== relPath);
+    } else {
+      deletedResources = [...deletedResources, relPath];
+    }
   }
 
   function buildDraftPayload(): SkillDraft {
@@ -241,6 +259,7 @@
         description: '',
         body: '',
         resources: Object.keys(resourcesMap).length > 0 ? resourcesMap : null,
+        deleteResources: deletedResources.length > 0 ? [...deletedResources] : null,
         rawMarkdown: rawMarkdownInput,
         valid: false,
       };
@@ -254,6 +273,7 @@
       allowedTools: [...allowedToolsInput, ...extraAllowedTools],
       body: bodyInput.trim(),
       resources: Object.keys(resourcesMap).length > 0 ? resourcesMap : null,
+      deleteResources: deletedResources.length > 0 ? [...deletedResources] : null,
       rawMarkdown: buildLocalRawMarkdown(),
       valid: isValidDraft,
     };
@@ -505,6 +525,32 @@
           <span class="field-lbl">SKILL.md 전체 원문</span>
           <textarea rows="12" class="mono body-ta" bind:value={rawMarkdownInput}></textarea>
         </label>
+      {/if}
+
+      {#if editingExisting && existingResources.length > 0}
+        <section class="box">
+          <div class="res-head">
+            <span class="field-lbl">기존 리소스 보존 ({existingResources.length}개)</span>
+            <span class="muted">유지 항목(읽기 전용 scripts/ 포함)은 저장 시 그대로 보존됩니다.</span>
+          </div>
+          <div class="res-list">
+            {#each existingResources as res (res.relPath)}
+              {@const markedDelete = deletedResources.includes(res.relPath)}
+              <div class="res-row" class:deleted={markedDelete}>
+                <span class="res-path mono" title={res.relPath}>{res.relPath}</span>
+                <span class="res-meta mono">{res.kind} · {res.sizeBytes}B</span>
+                <button
+                  type="button"
+                  class="sm-btn {markedDelete ? '' : 'warn-btn'}"
+                  disabled={busy}
+                  onclick={() => toggleDeleteExistingResource(res.relPath)}
+                >
+                  {markedDelete ? '유지 복구' : '삭제 예정'}
+                </button>
+              </div>
+            {/each}
+          </div>
+        </section>
       {/if}
 
       <section class="box">
@@ -834,5 +880,55 @@
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
+  }
+
+  .res-head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 6px;
+  }
+
+  .res-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    max-height: 120px;
+    overflow-y: auto;
+  }
+
+  .res-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 6px;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-surface);
+    font-size: 11px;
+    min-width: 0;
+  }
+
+  .res-row.deleted {
+    opacity: 0.65;
+    background: var(--status-warn-bg);
+  }
+
+  .res-row.deleted .res-path {
+    text-decoration: line-through;
+  }
+
+  .res-path {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .res-meta {
+    color: var(--ink-muted);
+    font-size: 10px;
+    white-space: nowrap;
   }
 </style>

@@ -1,0 +1,17 @@
+{
+  "gitStatus": [
+    "?? docs/audit/CodeMentor_header_redesign_preview.html",
+    "?? docs/audit/audit_report_15.md",
+    "?? docs/audit/evidence/audit_15/",
+    "?? docs/audit/ui_improvement_proposal_15.md"
+  ],
+  "exeSHA256": "EED373207A401429E18C889F5DC0FFE93CFB2F93B933D3B924B2BADBEB1352F6",
+  "reportPath": "D:\\go\\codementor\\docs\\audit\\audit_report_15.md",
+  "verifiedArtifactFiles": 49,
+  "reportSHA256": "3A5DDC332DA849439EF6B97D1EEA9C55C3E04F26DCB1287FE71391A101F2EF28",
+  "time": "2026-12-02T11:23:46.9804322+09:00",
+  "uiPatchApplied": false,
+  "artifactHashMismatches": [],
+  "trackedDiff": [],
+  "head": "56723aef59dc092cdb9e6977015c2f3ea28f910a"
+}

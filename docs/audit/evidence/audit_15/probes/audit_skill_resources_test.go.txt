@@ -1,0 +1,47 @@
+package skills
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+// Bounded exact-product probe using synthetic skill data in t.TempDir only.
+// Reconstructs the payload actually produced by SettingsDrawer.editSkill and SkillAuthorModal.handleSave.
+func TestAudit15ExistingSkillEditPreservesResources(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "skills")
+	s := NewStore(dir)
+	initial := SkillDraft{
+		Name: "audit-resource-preservation",
+		Description: "Synthetic preservation audit fixture",
+		Body: "# Audit fixture\nRead references/rules.md and assets/template.txt.\n",
+		Resources: map[string]string{
+			"references/rules.md": "SYNTHETIC_REFERENCE_3749\n",
+			"assets/template.txt": "SYNTHETIC_TEMPLATE_8512\n",
+		},
+	}
+	meta, err := s.SaveDraft(initial, false)
+	if err != nil { t.Fatal(err) }
+	detail, err := s.GetDetail(meta.Name, true)
+	if err != nil { t.Fatal(err) }
+	if len(detail.Resources) != 2 { t.Fatalf("invalid fixture, resource count %d", len(detail.Resources)) }
+	// SettingsDrawer.svelte: resources:null, all other fields from GetSkillDetail.
+	edited := SkillDraft{
+		Name: detail.Meta.Name, Description: detail.Meta.Description,
+		License: detail.Meta.License, Compatibility: detail.Meta.Compatibility,
+		Metadata: detail.Meta.Metadata, AllowedTools: detail.Meta.AllowedTools,
+		Body: detail.Body, RawMarkdown: detail.RawMarkdown,
+		Resources: nil,
+	}
+	after, err := s.SaveDraft(edited, true)
+	if err != nil { t.Fatal(err) }
+	t.Logf("unchanged edit/save returned success: resourceCount before=%d after=%d", meta.ResourceCount, after.ResourceCount)
+	for rel, want := range initial.Resources {
+		p := filepath.Join(dir, initial.Name, filepath.FromSlash(rel))
+		b, err := os.ReadFile(p)
+		t.Logf("resource=%s exists=%v content_preserved=%v error=%v", rel, err == nil, string(b) == want, err)
+		if err != nil || string(b) != want { t.Errorf("ordinary edit/save silently deleted or changed resource %s", rel) }
+	}
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries { t.Logf("remaining top-level entry: %s", e.Name()) }
+}

@@ -302,10 +302,26 @@ function formatTexSegment(tex: string): string {
         continue;
       }
 
-      if (cmd === 'hat' || cmd === 'widehat' || cmd === 'bar' || cmd === 'overline' || cmd === 'vec') {
+      const accentFnMap: Record<string, string> = {
+        hat: 'hat',
+        widehat: 'hat',
+        bar: 'bar',
+        overline: 'overline',
+        underline: 'underline',
+        tilde: 'tilde',
+        widetilde: 'tilde',
+        vec: 'vec',
+        dot: 'dot',
+        ddot: 'ddot',
+        check: 'check',
+        breve: 'breve',
+        acute: 'acute',
+        grave: 'grave',
+      };
+      if (Object.prototype.hasOwnProperty.call(accentFnMap, cmd)) {
         const grp = readGroupOrAtom(tex, i);
         i = grp.nextIdx;
-        out += formatTexSegment(grp.content);
+        out += `${accentFnMap[cmd]}(${formatTexSegment(grp.content)})`;
         continue;
       }
 
@@ -320,7 +336,15 @@ function formatTexSegment(tex: string): string {
         continue;
       }
 
-      out += cmd;
+      let braceScan = i;
+      while (braceScan < tex.length && /\s/.test(tex[braceScan])) braceScan++;
+      if (tex[braceScan] === '{') {
+        const grp = readGroupOrAtom(tex, braceScan);
+        i = grp.nextIdx;
+        out += `\\${cmd}(${formatTexSegment(grp.content)})`;
+      } else {
+        out += `\\${cmd}`;
+      }
       continue;
     }
 

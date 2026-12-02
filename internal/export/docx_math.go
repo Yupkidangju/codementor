@@ -306,11 +306,41 @@ func (p *ommlParser) parseBaseAtom(depth int) string {
 			}
 			return ""
 
-		case "hat", "widehat", "bar", "overline", "vec":
-			if raw, ok := p.readBracedRaw(); ok {
-				return p.parseSubSource(raw, depth)
+		case "hat", "widehat", "bar", "tilde", "widetilde", "vec", "dot", "ddot", "check", "breve", "acute", "grave":
+			chrMap := map[string]string{
+				"hat":       "&#x0302;",
+				"widehat":   "&#x0302;",
+				"bar":       "&#x0304;",
+				"tilde":     "&#x0303;",
+				"widetilde": "&#x0303;",
+				"vec":       "&#x20D7;",
+				"dot":       "&#x0307;",
+				"ddot":      "&#x0308;",
+				"check":     "&#x030C;",
+				"breve":     "&#x0306;",
+				"acute":     "&#x0301;",
+				"grave":     "&#x0300;",
 			}
-			return p.parseBaseAtom(depth + 1)
+			var innerXML string
+			if raw, ok := p.readBracedRaw(); ok {
+				innerXML = p.parseSubSource(raw, depth)
+			} else {
+				innerXML = p.parseBaseAtom(depth + 1)
+			}
+			return `<m:acc><m:accPr><m:chr m:val="` + chrMap[cmd] + `"/></m:accPr><m:e>` + innerXML + `</m:e></m:acc>`
+
+		case "overline", "underline":
+			pos := "top"
+			if cmd == "underline" {
+				pos = "bot"
+			}
+			var innerXML string
+			if raw, ok := p.readBracedRaw(); ok {
+				innerXML = p.parseSubSource(raw, depth)
+			} else {
+				innerXML = p.parseBaseAtom(depth + 1)
+			}
+			return `<m:bar><m:barPr><m:pos m:val="` + pos + `"/></m:barPr><m:e>` + innerXML + `</m:e></m:bar>`
 
 		case "left":
 			p.skipSpaces()
@@ -345,7 +375,10 @@ func (p *ommlParser) parseBaseAtom(depth int) string {
 			if sym, ok := ommlSymbols[cmd]; ok {
 				return ommlRun(sym)
 			}
-			return ommlRun(cmd)
+			if raw, ok := p.readBracedRaw(); ok {
+				return ommlRun(`\`+cmd+"(") + p.parseSubSource(raw, depth) + ommlRun(")")
+			}
+			return ommlRun(`\` + cmd)
 		}
 	}
 

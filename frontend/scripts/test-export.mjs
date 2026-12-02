@@ -625,4 +625,16 @@ async function withFallbackCanvasMock(fn) {
   }
 }
 
+console.log('test-export.mjs: checking math accent & unknown command preservation');
+assert.equal(formatTexForPlainText('\\hat{x}'), 'hat(x)');
+assert.equal(formatTexForPlainText('\\widehat{xy}'), 'hat(xy)');
+assert.equal(formatTexForPlainText('\\bar{y}'), 'bar(y)');
+assert.equal(formatTexForPlainText('\\overline{x+y}'), 'overline(x+y)');
+assert.equal(formatTexForPlainText('\\underline{z}'), 'underline(z)');
+assert.equal(formatTexForPlainText('\\tilde{a}'), 'tilde(a)');
+assert.equal(formatTexForPlainText('\\vec{v}'), 'vec(v)');
+assert.equal(formatTexForPlainText('\\dot{x} + \\ddot{y}'), 'dot(x) + ddot(y)');
+assert.equal(formatTexForPlainText('\\customcmd{q} + \\unknown'), '\\customcmd(q) + \\unknown');
+assert.equal(formatTexForPlainText('E = mc^2'), 'E = mc²');
+
 console.log('test-export.mjs: all assertions passed');

@@ -1,0 +1,162 @@
+[
+    {
+        "path":  "build.ps1",
+        "sha256":  "829670EB1583FE4E9C26096D7B94D7DB73135B7E8DBD757961AAB3840089FDA4"
+    },
+    {
+        "path":  "BUILD_GUIDE.md",
+        "sha256":  "631777BB97DAA90B5F3FA8447EB7BB78F14A0A81DD7010C099B5398DA7EA0410"
+    },
+    {
+        "path":  "CHANGELOG.md",
+        "sha256":  "F5F47F17B151D0EC3B0C7225636E9264F95D519D7B81B312E98E9C023D59F26F"
+    },
+    {
+        "path":  "designs.md",
+        "sha256":  "509479E02F606146AC8F11FCDD8EFF88EBD8400E0045CF48FAF3BB307C401D00"
+    },
+    {
+        "path":  "frontend/bindings/codementor/internal/skills/models.ts",
+        "sha256":  "6404033B2E7D48B5B2985FA73D70AEDEB328C5210ACBB686D72D8398E1298E71"
+    },
+    {
+        "path":  "frontend/bindings/codementor/internal/workspace/models.ts",
+        "sha256":  "00A56D65BAD4EA7A49D2820246529CCE341E2769CCBC272427AE13F0E2EC5D7C"
+    },
+    {
+        "path":  "frontend/package.json",
+        "sha256":  "15291DCC720029F331075CFE0984362740C3F7FBE213D50CEDC839A2A2C5D33F"
+    },
+    {
+        "path":  "frontend/scripts/test-async-state.mjs",
+        "sha256":  "2699C3435607C3A3B8FD334431041E70714FD23F4E886309918B6206298905DA"
+    },
+    {
+        "path":  "frontend/scripts/test-export.mjs",
+        "sha256":  "F48A72B404AE87164A025FFD9B6B9BA7D9AD0E2B8F008FCBCB6409BB53E567F2"
+    },
+    {
+        "path":  "frontend/src/App.svelte",
+        "sha256":  "36AB1DE5C854CEA9AB71495F74FF6DE4E4BA48074D48B5BCB5B904892E964A6F"
+    },
+    {
+        "path":  "frontend/src/components/ChatControlTelemetryBar.svelte",
+        "sha256":  "79558FF860F9178ABFFC80CFCD6F09122B2952CCAD776FFE88F3BFEB94F5DB22"
+    },
+    {
+        "path":  "frontend/src/components/Composer.svelte",
+        "sha256":  "382F8BD8DDF979F314980D7A241076220C48987795EA2CA759A7B3CA494187F6"
+    },
+    {
+        "path":  "frontend/src/components/FilesDrawer.svelte",
+        "sha256":  "EFD1C6A06ED1FD739DC480C8CD115BF4681461F2AAD51D131974BCBA5844BF6E"
+    },
+    {
+        "path":  "frontend/src/components/HandoffDrawer.svelte",
+        "sha256":  "4D9058DE067D5F52B1218FE1E7A4511B5FADFA8BEDC231D50AA18F87AFB0DA2A"
+    },
+    {
+        "path":  "frontend/src/components/HeaderBar.svelte",
+        "sha256":  "897FC2CA6899DE3F431B8DCB8B7C41B44EDD3601EFEB85D977F0D7570E63F4FD"
+    },
+    {
+        "path":  "frontend/src/components/SettingsDrawer.svelte",
+        "sha256":  "F56FA566157DE085723DC4D957C29FEA945B9AA65FF045EDECFAD2FC739C8341"
+    },
+    {
+        "path":  "frontend/src/components/SkillAuthorModal.svelte",
+        "sha256":  "42B7F8F77D3AF873173A94C80A5B7B00D936686908FC2980DBF52E7EF45A3259"
+    },
+    {
+        "path":  "frontend/src/components/WorkspaceStrip.svelte",
+        "sha256":  "A299D95060E9EF50B51788953C37372D1F55395D61E27C062ADFB15954AF1BED"
+    },
+    {
+        "path":  "frontend/src/lib/asyncGuard.ts",
+        "sha256":  "0B89F3B73FAAE86382B0F2BC179989F20BAFB0902EB0B39EC70AFAD3D6DB16B5"
+    },
+    {
+        "path":  "frontend/src/lib/composerKeyGuard.ts",
+        "sha256":  "208621CD53F51BD0A7D6A590549C7EA2D47865808CA5BB3F43FC107D50D4F5CF"
+    },
+    {
+        "path":  "frontend/src/lib/mathFormat.ts",
+        "sha256":  "A3DD5BA23F09EFFE4D2D809F392A8C0EBE166CFCD1C0C8D5A35FFAAE2F4BE9CC"
+    },
+    {
+        "path":  "IMPLEMENTATION_SUMMARY.md",
+        "sha256":  "1A586C5D1393345944289D911218CFBE627D8694F5BD67183727E923EAF67BA0"
+    },
+    {
+        "path":  "internal/browser/browser_test.go",
+        "sha256":  "5AB18212B2C609E95BC0D17E2A87FCA19E020163E767F72783918001FF101689"
+    },
+    {
+        "path":  "internal/browser/cdp.go",
+        "sha256":  "3098162D19DC9CBC2B68908CC4978DD6EBEF3ADE17E97DD0ECEF4DFE62025C07"
+    },
+    {
+        "path":  "internal/export/docx_math.go",
+        "sha256":  "B496F4264BFF7BFAA4955D56342FD0777E26B3B712383EE076DA278278121B74"
+    },
+    {
+        "path":  "internal/export/export_test.go",
+        "sha256":  "52016973A7301DB5FB56CE9CBAAC7CC2E8A023487014DFE52101E44282A1DE09"
+    },
+    {
+        "path":  "internal/llm/multimodal/multimodal_test.go",
+        "sha256":  "0F65A53500BBAC356A35550116733FF2227142EA66781A166D37774201BDACE3"
+    },
+    {
+        "path":  "internal/llm/multimodal/office_extract.go",
+        "sha256":  "A46894EF808D7817FA9904D2E0AF8DAC7CB1E0E1B4454F5C917E64EF255FEE0F"
+    },
+    {
+        "path":  "internal/skills/author.go",
+        "sha256":  "D41E604F5A9CBABC2E2CC5FF515E06B8F700AD18EF72FDD243CDE4ADCDF7DF60"
+    },
+    {
+        "path":  "internal/skills/parser.go",
+        "sha256":  "20C4CB2EBCDDD1A1F002E68937EE75DEE95B46D4435A857DAC96543BF7C96CCD"
+    },
+    {
+        "path":  "internal/skills/skills_test.go",
+        "sha256":  "FCF19F452E0C8BF85AAE5CCCE6FEC24639E767F040476B049E84D3625C143B7B"
+    },
+    {
+        "path":  "internal/skills/store.go",
+        "sha256":  "5EE68BA3D948BE10A4EAC9E65E800C9BD4B726EA936CC3E2B789BD22F89DC761"
+    },
+    {
+        "path":  "internal/skills/types.go",
+        "sha256":  "8E87D53AF902BE1B172F16935098A6018747EF8DD83700A0287651B8B3FF8EFD"
+    },
+    {
+        "path":  "internal/workspace/filter.go",
+        "sha256":  "0254DBEBC67373563EEF6672FEBD6644056CC6B899E7B7F3618FA35473E9CD5E"
+    },
+    {
+        "path":  "internal/workspace/reader.go",
+        "sha256":  "167286542240C3A3BD04485C4788621BBFE084966B5C0264A2361838B8044CA6"
+    },
+    {
+        "path":  "internal/workspace/root_fs.go",
+        "sha256":  "66883E9DB58B6C6428CE1AA759DAFADA2E2CB4EBFD008C6F900C70BE09BA6798"
+    },
+    {
+        "path":  "internal/workspace/scanner.go",
+        "sha256":  "6AC197A666035F10643213068E92B90F42933D53427B9DDD09C501CB735675A0"
+    },
+    {
+        "path":  "internal/workspace/workspace_test.go",
+        "sha256":  "34B584541780D096B3D3185B49B2095099333E5FE3736FF84AEC3B922EF74031"
+    },
+    {
+        "path":  "README.md",
+        "sha256":  "64C0E2BBD3014F52A0F065D42D479C108B532632CD03398B368CC86A99F8C2C6"
+    },
+    {
+        "path":  "spec.md",
+        "sha256":  "A4F1E6177C8AAF741B953B3326F64030C1BAE9D2A7BFFCD6B61C13C87E7E7D98"
+    }
+]

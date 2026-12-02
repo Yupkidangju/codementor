@@ -1,0 +1,9 @@
+﻿{
+    "exeSHA256":  "EED373207A401429E18C889F5DC0FFE93CFB2F93B933D3B924B2BADBEB1352F6",
+    "method":  "Taskfile native resource+production compile flags with freshly built frontend; no package manager/tidy rerun",
+    "exeVersion":  "0.8.1",
+    "nativeExit":  0,
+    "sysoExit":  0,
+    "exeBytes":  24331264
+}
+

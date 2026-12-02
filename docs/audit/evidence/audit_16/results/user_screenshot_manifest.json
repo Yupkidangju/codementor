@@ -1,0 +1,11 @@
+{
+  "filename": "image(7).webp",
+  "path": "/workspace/scratch/a00d512de5e1/upload/image(7).webp",
+  "library_file_id": "libfile_387f968324f4819183e1bb60ef42b9be",
+  "sha256": "e86cfec12bb144e93f540413ce072b4940123167e22f7342e6a53611e986debb",
+  "bytes": 50498,
+  "width": 587,
+  "height": 623,
+  "source": "User supplied current Windows application screenshot during audit16",
+  "observation": "Current visible menu labels and current Gemini 4 Hydrogen model label are readable; ID/options collapsed. Captured window is wider than prior 320x531 capture. Table cells still wrap identifiers into short fragments. No CSS viewport or OS DPI inferred."
+}

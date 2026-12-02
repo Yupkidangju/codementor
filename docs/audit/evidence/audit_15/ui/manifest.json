@@ -1,0 +1,31 @@
+{
+  "kind": "actual-components-synthetic-bridge-not-native-e2e",
+  "sourceHead": "56723aef59dc092cdb9e6977015c2f3ea28f910a",
+  "files": [
+    {
+      "file": "frontend/src/components/HeaderBar.svelte",
+      "before": "f3c239dc2d013d730b49f3437ef4909882190c71d48aef54957b98e98473174e",
+      "after": "7dab17f4c0f3b6e515a6c04a62faf0dfe1cfdaef3c19afd67eaa823a1bf506ac"
+    },
+    {
+      "file": "frontend/src/components/WorkspaceStrip.svelte",
+      "before": "63beb4287cdc3fa1e2b2f0b7939eac3d42af914266eec56614cc9e285519984c",
+      "after": "abfad8a50bf4c8a3a9efb23487231a17dae4db2a4ab59ef7fc080344cc151b9e"
+    },
+    {
+      "file": "frontend/src/components/ChatControlTelemetryBar.svelte",
+      "before": "1a503490aea9193a3b231b3e15c5818f0543dd353e3e8b2dc7a51b6d7388f884",
+      "after": "66b75e6074fd15d398b68f47515e2ad3a7eba51da618938a14420954a6b7dbe1"
+    },
+    {
+      "file": "frontend/src/components/SettingsDrawer.svelte",
+      "before": "cf197c1518c21f8f9f1bd3ba6f8fca52a946d92682abece6752678987da0578a",
+      "after": "52aeba14114282a86b8d168dfccc42bbddab2d98e8d8e2b2b80e6c669f50b267"
+    },
+    {
+      "file": "frontend/src/styles/tokens.css",
+      "before": "1b4928e56689c3d1ef5caff11c570278ba5abcddf2bfad47d47b8ab1d1ce18b8",
+      "after": "1b4928e56689c3d1ef5caff11c570278ba5abcddf2bfad47d47b8ab1d1ce18b8"
+    }
+  ]
+}

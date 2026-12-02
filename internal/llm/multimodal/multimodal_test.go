@@ -1399,3 +1399,35 @@ endcmap`
 		t.Fatalf("A04-F004: expected clarified ErrPDFScannedNoText message, got %v", serr)
 	}
 }
+
+func TestExtractDocxPreservesOMMLAccentsAndBars(t *testing.T) {
+	docxBytes := buildZipBytes(t, map[string][]byte{
+		"word/document.xml": []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">
+  <w:body>
+    <w:p>
+      <m:oMath>
+        <m:acc><m:accPr><m:chr m:val="&#x0302;"/></m:accPr><m:e><m:r><m:t>x</m:t></m:r></m:e></m:acc>
+        <m:r><m:t> + </m:t></m:r>
+        <m:acc><m:accPr><m:chr m:val="&#x0304;"/></m:accPr><m:e><m:r><m:t>y</m:t></m:r></m:e></m:acc>
+        <m:r><m:t> + </m:t></m:r>
+        <m:bar><m:barPr><m:pos m:val="top"/></m:barPr><m:e><m:r><m:t>a+b</m:t></m:r></m:e></m:bar>
+        <m:r><m:t> + </m:t></m:r>
+        <m:bar><m:barPr><m:pos m:val="bot"/></m:barPr><m:e><m:r><m:t>u</m:t></m:r></m:e></m:bar>
+        <m:r><m:t> + </m:t></m:r>
+        <m:acc><m:e><m:sSub><m:e><m:r><m:t>v</m:t></m:r></m:e><m:sub><m:r><m:t>i</m:t></m:r></m:sub></m:sSub></m:e></m:acc>
+      </m:oMath>
+    </w:p>
+  </w:body>
+</w:document>`),
+	})
+	got, err := ExtractDocx(docxBytes)
+	if err != nil {
+		t.Fatalf("ExtractDocx OMML accents: %v", err)
+	}
+	for _, want := range []string{"hat(x)", "bar(y)", "overline(a+b)", "underline(u)", "hat(v_i)"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("FIN-F012 ExtractDocx missing %q in:\n%s", want, got)
+		}
+	}
+}

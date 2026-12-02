@@ -1,0 +1,8 @@
+{
+    "time":  "2026-12-02T14:06:48.9626285+09:00",
+    "os":  "Microsoft Windows NT 10.0.26300.0",
+    "go":  "go version go1.27.1 windows/amd64",
+    "node":  "v24.22.1",
+    "npm":  "11.19.1",
+    "gcc":  "C:\\LocalDev\\tools\\mingw64\\bin\\gcc.exe"
+}

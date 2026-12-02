@@ -1,0 +1,7 @@
+{
+  "frontendOutcomesEquivalent": true,
+  "frontendManifestEquivalent": true,
+  "skillResultsEquivalent": true,
+  "mathResultsEquivalent": true,
+  "note": "Only source/output paths adapted. Skill replay exit 1 is expected for the confirmed contract failure; frontend/math collectors require result interpretation."
+}

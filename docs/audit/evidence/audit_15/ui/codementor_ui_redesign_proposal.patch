@@ -1,0 +1,1047 @@
+--- a/frontend/src/components/HeaderBar.svelte
++++ b/frontend/src/components/HeaderBar.svelte
+@@ -25,7 +25,7 @@
+ </script>
+ 
+ <header class="header-bar">
+-  <div class="brand-group">
++  <div class="brand-group" title={isLocalEndpoint ? 'CodeMentor · 로컬 OpenAI 호환 모델' : 'CodeMentor'}>
+     <span class="brand-square" aria-hidden="true"></span>
+     <span class="brand-name">CodeMentor</span>
+     {#if isLocalEndpoint}
+@@ -37,52 +37,57 @@
+     <button
+       type="button"
+       class="hdr-btn"
+-      class:is-active={alwaysOnTop}
+-      onclick={onTogglePin}
+-      title="항상 위에 고정 (Always on Top)"
+-      aria-pressed={alwaysOnTop}
+-    >
+-      Pin
+-    </button>
+-    <button
+-      type="button"
+-      class="hdr-btn"
+       class:is-active={activeDrawer === 'files'}
++      aria-pressed={activeDrawer === 'files'}
+       disabled={!hasWorkspace}
+       onclick={() => onToggleDrawer('files')}
+       title="프로젝트 파일 트리 (원본 비수정 · Read-Only)"
+     >
+-      Files
++      파일
+     </button>
+     <button
+       type="button"
+       class="hdr-btn"
+       class:is-active={activeDrawer === 'handoff'}
++      aria-pressed={activeDrawer === 'handoff'}
+       disabled={!hasWorkspace}
+       onclick={() => onToggleDrawer('handoff')}
+-      title="Hand-off 문서 목록 및 작성"
++      title={`인계 문서 목록 및 작성 (${handoffCount}개)`}
+     >
+-      Doc{#if handoffCount > 0}<span class="badge mono">{handoffCount}</span>{/if}
++      문서
+     </button>
+     <button
+       type="button"
+       class="hdr-btn"
+       class:is-active={activeDrawer === 'sessions'}
++      aria-pressed={activeDrawer === 'sessions'}
+       disabled={!hasWorkspace}
+       onclick={() => onToggleDrawer('sessions')}
+       title={`대화 세션 관리 (${sessionCount}개)`}
+     >
+-      Sessions
++      대화
+     </button>
+     <button
+       type="button"
+-      class="hdr-btn icon-only"
++      class="hdr-btn"
+       class:is-active={activeDrawer === 'settings'}
++      aria-pressed={activeDrawer === 'settings'}
+       onclick={() => onToggleDrawer('settings')}
+       title="API 키 및 모델 설정"
+       aria-label="설정 열기"
+     >
+-      ⚙
++      설정
++    </button>
++    <button
++      type="button"
++      class="hdr-btn pin-btn"
++      class:is-active={alwaysOnTop}
++      onclick={onTogglePin}
++      title="항상 위에 고정 (Always on Top)"
++      aria-pressed={alwaysOnTop}
++      aria-label={alwaysOnTop ? '항상 위에 고정 해제' : '항상 위에 고정'}
++    >
++      <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 1h6l-1 4 3 3H9v5l-1 2-1-2V8H3l3-3z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" /></svg>
+     </button>
+   </nav>
+ </header>
+@@ -91,13 +96,13 @@
+   .header-bar {
+     height: 44px;
+     min-height: 44px;
+-    padding: 0 var(--space-3);
++    padding: 0 8px;
+     background: var(--bg-surface);
+     border-bottom: 1px solid var(--border-hairline);
+     display: flex;
+     align-items: center;
+     justify-content: space-between;
+-    gap: var(--space-2);
++    gap: 6px;
+     user-select: none;
+   }
+ 
+@@ -136,16 +141,16 @@
+   .header-actions {
+     display: flex;
+     align-items: center;
+-    gap: 4px;
++    gap: 3px;
+     flex-shrink: 0;
+   }
+ 
+   .hdr-btn {
+-    height: 26px;
+-    padding: 0 6px;
++    height: 30px;
++    padding: 0 5px;
+     background: var(--bg-surface);
+     border: 1px solid var(--border-hairline);
+-    font-size: 11px;
++    font-size: 12px;
+     font-weight: 500;
+     color: var(--ink-secondary);
+     display: inline-flex;
+@@ -167,17 +172,19 @@
+     font-weight: 600;
+   }
+ 
+-  .hdr-btn.icon-only {
+-    padding: 0 7px;
+-    font-size: 13px;
++  .hdr-btn.pin-btn {
++    width: 26px;
++    padding: 0;
++    justify-content: center;
++    border-color: transparent;
+   }
+ 
+-  .badge {
+-    background: var(--accent-primary);
+-    color: var(--ink-on-accent);
+-    font-size: 10px;
+-    padding: 0 4px;
+-    line-height: 1.4;
+-    border-radius: var(--radius-xs);
++  .hdr-btn:focus-visible {
++    outline: 2px solid var(--accent-primary);
++    outline-offset: 1px;
++  }
++
++  @media (max-width: 380px) {
++    .local-tag { display: none; }
+   }
+ </style>
+--- a/frontend/src/components/WorkspaceStrip.svelte
++++ b/frontend/src/components/WorkspaceStrip.svelte
+@@ -36,6 +36,7 @@
+   let copied = $state(false);
+   let copyTimer: ReturnType<typeof setTimeout> | null = null;
+   let rulesOpen = $state(false);
++  let workspaceDetailsOpen = $state(false);
+   let openMenu = $state(false);
+   let branchMenuOpen = $state(false);
+   let branchesLoading = $state(false);
+@@ -50,6 +51,7 @@
+       lastResetHash = hash;
+       branchReqSeq += 1;
+       rulesOpen = false;
++      workspaceDetailsOpen = false;
+       openMenu = false;
+       branchMenuOpen = false;
+       branchesLoading = false;
+@@ -135,9 +137,6 @@
+         aria-hidden="true"
+         title={isRemote ? '원격 미러 연결됨 (원본 코드·데이터 비수정)' : '로컬 작업 폴더 연결됨 (원본 코드·데이터 비수정)'}
+       ></span>
+-      <span class="ground-badge mono" title={`현재 그라운딩 대상 (${grounding?.kind || 'local_fs'})`}>
+-        {displayLabel}
+-      </span>
+       <button
+         type="button"
+         class="ws-path-btn mono"
+@@ -146,6 +145,36 @@
+       >
+         {copied ? '복사됨' : compactPath}
+       </button>
++
++    </div>
++    <div class="ws-actions">
++      <button type="button" class="ws-btn" aria-expanded={workspaceDetailsOpen} aria-controls="workspace-details"
++        onclick={() => {
++          workspaceDetailsOpen = !workspaceDetailsOpen;
++          openMenu = false;
++          if (!workspaceDetailsOpen) { rulesOpen = false; branchMenuOpen = false; }
++        }}>정보 {workspaceDetailsOpen ? '▴' : '▾'}</button>
++      <button
++        type="button"
++        class="ws-btn"
++        aria-expanded={openMenu}
++        {disabled}
++        onclick={() => {
++          rulesOpen = false;
++          branchMenuOpen = false;
++          openMenu = !openMenu;
++        }}
++      >
++        열기 ▾
++      </button>
++    </div>
++
++    {#if workspaceDetailsOpen}
++      <div id="workspace-details" class="ws-details" role="region" aria-label="프로젝트 정보">
++        <div class="ws-meta-row">
++      <span class="ground-badge mono" title={`현재 그라운딩 대상 (${grounding?.kind || 'local_fs'})`}>
++        {displayLabel}
++      </span>
+       {#if isRemote && (gitBranch || commitSha)}
+         <button
+           type="button"
+@@ -195,29 +224,17 @@
+             rulesOpen = !rulesOpen;
+           }}
+         >
+-          RULES {autoLoadWorkspaceRules ? ruleFiles.length : 'OFF'}
++          규칙 {autoLoadWorkspaceRules ? ruleFiles.length : '꺼짐'}
+         </button>
+       {/if}
+       <span class="ro-badge mono" title="원본 코드·로컬 데이터 비수정 (승인된 산출물만 격리 저장)">비수정</span>
+       <span class="file-count mono" title="Denylist 제외 후 인덱싱된 파일 수">
+-        {workspace.totalFiles}{workspace.truncated ? '+' : ''}
++        파일 {workspace.totalFiles}{workspace.truncated ? '+' : ''}개
+       </span>
+-    </div>
+-    <div class="ws-actions">
+-      <button
+-        type="button"
+-        class="ws-btn"
+-        aria-expanded={openMenu}
+-        {disabled}
+-        onclick={() => {
+-          rulesOpen = false;
+-          branchMenuOpen = false;
+-          openMenu = !openMenu;
+-        }}
+-      >
+-        열기 ▾
+-      </button>
+-    </div>
++        </div>
++        <div class="ws-full-path mono">{targetPath}</div>
++      </div>
++    {/if}
+ 
+     {#if openMenu}
+       <div class="action-popover" role="menu" aria-label="워크스페이스 열기 메뉴">
+@@ -369,8 +386,9 @@
+ <style>
+   .ws-strip {
+     position: relative;
+-    height: 30px;
+-    padding: 0 var(--space-3);
++    min-height: 36px;
++    padding: 4px 8px;
++    flex-wrap: wrap;
+     background: var(--bg-subtle);
+     border-bottom: 1px solid var(--border-hairline);
+     display: flex;
+@@ -414,7 +432,7 @@
+     border: 0;
+     background: transparent;
+     padding: 0;
+-    font-size: 11px;
++    font-size: 12px;
+     font-weight: 600;
+     color: var(--ink-primary);
+     overflow: hidden;
+@@ -533,7 +551,7 @@
+   }
+ 
+   .ws-btn {
+-    height: 22px;
++    height: 26px;
+     padding: 0 6px;
+     font-size: 11px;
+     background: var(--bg-surface);
+@@ -745,15 +763,44 @@
+     word-break: break-word;
+   }
+ 
+-  @media (max-width: 390px) {
+-    .file-count,
+-    .ro-badge {
+-      display: none;
+-    }
+-
+-    .branch-btn,
+-    .branch-badge {
+-      max-width: 78px;
+-    }
++  .ws-details {
++    flex: 0 0 100%;
++    min-width: 0;
++    padding: 6px 0 2px;
++    border-top: 1px solid var(--border-hairline);
++  }
++
++  .ws-meta-row {
++    display: flex;
++    align-items: center;
++    flex-wrap: wrap;
++    gap: 6px;
++  }
++
++  .ws-details .branch-badge,
++  .ws-details .branch-btn,
++  .ws-details .rules-badge,
++  .ws-details .sync-btn {
++    max-width: 100%;
++    min-height: 24px;
++    height: auto;
++    padding: 3px 6px;
++    font-size: 11px;
++    white-space: normal;
++    overflow-wrap: anywhere;
++  }
++
++  .ws-full-path {
++    margin-top: 6px;
++    font-size: 11px;
++    color: var(--ink-secondary);
++    overflow-wrap: anywhere;
++    user-select: text;
++  }
++
++  .ws-btn:focus-visible,
++  .ws-path-btn:focus-visible {
++    outline: 2px solid var(--accent-primary);
++    outline-offset: 1px;
+   }
+ </style>
+--- a/frontend/src/components/ChatControlTelemetryBar.svelte
++++ b/frontend/src/components/ChatControlTelemetryBar.svelte
+@@ -109,6 +109,8 @@
+   ];
+ 
+   let detailsOpen = $state(false);
++  let optionsOpen = $state(false);
++  let modelIdentityOpen = $state(false);
+   let skillsPopoverOpen = $state(false);
+   let browserPopoverOpen = $state(false);
+   let scalePopoverOpen = $state(false);
+@@ -175,6 +177,16 @@
+     selectedProvider && selectedModelId ? `${selectedProvider}:${selectedModelId}` : ''
+   );
+ 
++  let selectedModelDisplayName = $derived(
++    modelGroups.find((group) => group.provider === selectedProvider)
++      ?.models.find((model) => model.id === selectedModelId)?.displayName || selectedModelId
++  );
++  let selectedModelFullLabel = $derived(
++    selectedModelId
++      ? `${providerLabels[selectedProvider] ?? selectedProvider} · ${selectedModelDisplayName}${selectedModelDisplayName !== selectedModelId ? ` (${selectedModelId})` : ''}`
++      : ''
++  );
++
+   let reasoningUnsupported = $derived(
+     activeSpec?.reasoningParamMode === 'none' || activeSpec?.override?.supportsReasoning === false
+   );
+@@ -210,6 +222,10 @@
+     return searchCaps.find((c) => c.engineId === activeSearchEngine)?.displayName || activeSearchEngine;
+   });
+ 
++  let optionSummary = $derived(
++    `${promptProfiles.find((p) => p.id === selectedPromptProfileId)?.name || '기본 조언자'} · 추론 ${reasoningUnsupported ? '미지원' : (REASONING_LEVEL_OPTIONS.find((o) => o.value === selectedReasoning)?.shortLabel || selectedReasoning)} · 검색 ${activeSearchEngine ? activeSearchDisplayName : '꺼짐'} · 스킬 ${enabledSkillCount} · 브라우저 ${browserChipLabel}`
++  );
++
+   function handleModelChange(ev: Event) {
+     const val = (ev.currentTarget as HTMLSelectElement).value;
+     const idx = val.indexOf(':');
+@@ -230,6 +246,7 @@
+   }
+ 
+   function toggleBrowserPopover() {
++    optionsOpen = false;
+     browserPopoverOpen = !browserPopoverOpen;
+     if (browserPopoverOpen) {
+       detailsOpen = false;
+@@ -309,15 +326,17 @@
+ <section class="ctrl-telemetry" aria-label="모델 제어 및 세션 토큰 현황">
+   <div class="controls-row">
+     <div class="ctrl-field model-field">
+-      <span class="ctrl-prefix mono">MODEL</span>
++      <span class="ctrl-prefix mono">모델</span>
+       {#if modelGroups.length === 0}
+         <button type="button" class="unconfigured-btn mono" onclick={onOpenSettings}>
+-          모델 미설정 · Settings 열기
++          모델 선택을 위한 설정 열기
+         </button>
+       {:else}
+         <select
+           class="ctrl-select model-select mono"
+           aria-label="대화 모델 선택"
++          aria-describedby={modelIdentityOpen ? 'active-model-identity' : undefined}
++          title={selectedModelFullLabel}
+           {disabled}
+           value={selectedComposite}
+           onchange={handleModelChange}
+@@ -338,9 +357,77 @@
+         </select>
+       {/if}
+     </div>
+-
++    <button type="button" class="identity-toggle" disabled={!selectedModelId}
++      aria-expanded={modelIdentityOpen} aria-controls="active-model-identity"
++      title="현재 모델의 전체 이름과 ID 확인"
++      onclick={() => modelIdentityOpen = !modelIdentityOpen}>ID {modelIdentityOpen ? '▴' : '▾'}</button>
++  </div>
++
++  {#if modelIdentityOpen && selectedModelFullLabel}
++    <div id="active-model-identity" class="model-identity mono">{selectedModelFullLabel}</div>
++  {/if}
++
++  <div class="telemetry-row">
++    <button type="button" class="options-toggle" aria-expanded={optionsOpen} aria-controls="chat-options-panel"
++      onclick={() => {
++        optionsOpen = !optionsOpen;
++        detailsOpen = false;
++        skillsPopoverOpen = false;
++        browserPopoverOpen = false;
++        scalePopoverOpen = false;
++      }}>대화 옵션 {optionsOpen ? '▴' : '▾'}</button>
++    <div class="row2-right">
++      <button
++        type="button"
++        class="telemetry-btn mono"
++        aria-expanded={detailsOpen}
++        onclick={() => {
++          optionsOpen = false;
++          detailsOpen = !detailsOpen;
++          if (detailsOpen) {
++            skillsPopoverOpen = false;
++            browserPopoverOpen = false;
++            scalePopoverOpen = false;
++          }
++        }}
++        title="클릭하여 세션 토큰·캐시·웹 검색 상세 내역 보기"
++      >
++        <span class="t-ctx" class:warn={ctxPct >= 75 && ctxPct < 90} class:err={ctxPct >= 90}>
++          문맥 {ctxPct}%
++        </span>
++      </button>
++
++      <button
++        type="button"
++        class="scale-chip mono"
++        class:scale-custom={contentScalePct !== 100}
++        aria-expanded={scalePopoverOpen}
++        onclick={() => {
++          optionsOpen = false;
++          scalePopoverOpen = !scalePopoverOpen;
++          if (scalePopoverOpen) {
++            detailsOpen = false;
++            skillsPopoverOpen = false;
++            browserPopoverOpen = false;
++          }
++        }}
++        title="본문 텍스트 크기 배율 (50% ~ 200%, 단축키 Ctrl + = / - / 0)"
++      >
++        본문 {contentScalePct}%
++      </button>
++    </div>
++    <div class="option-summary">{optionSummary}</div>
++  </div>
++
++  {#if optionsOpen}
++    <div id="chat-options-panel" class="options-panel" role="region" aria-label="대화 옵션">
++      <div class="pop-head">
++        <span>대화 옵션</span>
++        <button type="button" class="pop-close" onclick={() => optionsOpen = false}>닫기</button>
++      </div>
++      <div class="options-grid">
+     <div class="ctrl-field prompt-field">
+-      <span class="ctrl-prefix mono">PROMPT</span>
++      <span class="ctrl-prefix mono">프롬프트</span>
+       <select
+         class="ctrl-select prompt-select mono"
+         aria-label="마스터 프롬프트 프로파일 선택"
+@@ -358,9 +445,8 @@
+         {/if}
+       </select>
+     </div>
+-
+     <div class="ctrl-field reasoning-field">
+-      <span class="ctrl-prefix mono">THINK</span>
++      <span class="ctrl-prefix mono">추론</span>
+       <select
+         class="ctrl-select reasoning-select mono"
+         aria-label="추론 수준 선택"
+@@ -376,12 +462,9 @@
+         {/each}
+       </select>
+     </div>
+-  </div>
+-
+-  <div class="telemetry-row">
+-    <div class="row2-left">
++
+       <div class="ctrl-field search-field">
+-        <span class="ctrl-prefix mono">SEARCH</span>
++        <span class="ctrl-prefix mono">검색</span>
+         <select
+           class="ctrl-select search-select mono"
+           class:search-on={activeSearchEngine !== ''}
+@@ -393,7 +476,7 @@
+             : '웹 검색엔진 전환 시 새 세션을 열지 않고 다음 턴 스키마/하네스에 즉시 반영됨'}
+           onchange={(ev) => onSelectSearchEngine?.((ev.currentTarget as HTMLSelectElement).value)}
+         >
+-          <option value="">OFF</option>
++          <option value="">꺼짐</option>
+           {#each configuredSearchEngines as eng (eng.engineId)}
+             <option value={eng.engineId}>{eng.displayName}</option>
+           {/each}
+@@ -409,6 +492,7 @@
+         onclick={() => {
+           skillsPopoverOpen = !skillsPopoverOpen;
+           if (skillsPopoverOpen) {
++            optionsOpen = false;
+             detailsOpen = false;
+             browserPopoverOpen = false;
+             scalePopoverOpen = false;
+@@ -416,7 +500,7 @@
+         }}
+         title="활성 전역 스킬 빠르게 켜고 끄기 (다음 턴 Layer 6 즉시 반영)"
+       >
+-        SKILLS {enabledSkillCount}▾
++        스킬 {enabledSkillCount} ▾
+       </button>
+ 
+       <button
+@@ -426,59 +510,13 @@
+         class:browser-local={browserMode === BrowserMode.ModeLocalPreview}
+         aria-expanded={browserPopoverOpen}
+         onclick={toggleBrowserPopover}
+-        title="Agent Browser (웹페이지·로컬 UI 직접 열람 전용 · 키워드 웹 검색은 좌측 SEARCH 사용)"
++        title="Agent Browser (웹페이지·로컬 UI 직접 열람 전용 · 키워드 웹 검색은 대화 옵션의 검색 사용)"
+       >
+-        BROWSER {browserChipLabel}▾
++        브라우저 {browserChipLabel} ▾
+       </button>
++      </div>
+     </div>
+-
+-    <div class="row2-right">
+-      <button
+-        type="button"
+-        class="telemetry-btn mono"
+-        aria-expanded={detailsOpen}
+-        onclick={() => {
+-          detailsOpen = !detailsOpen;
+-          if (detailsOpen) {
+-            skillsPopoverOpen = false;
+-            browserPopoverOpen = false;
+-            scalePopoverOpen = false;
+-          }
+-        }}
+-        title="클릭하여 세션 토큰·캐시·웹 검색 상세 내역 보기"
+-      >
+-        <span class="t-ctx" class:warn={ctxPct >= 75 && ctxPct < 90} class:err={ctxPct >= 90}>
+-          CTX {ctxPct}%
+-        </span>
+-        <span class="t-sep t-sep-io" aria-hidden="true">│</span>
+-        <span class="t-io">
+-          IN {formatTokenCount(inToks)}
+-        </span>
+-        <span class="t-sep t-sep-cache" aria-hidden="true">│</span>
+-        <span class="t-cache" class:hit={cacheRead > 0}>
+-          CACHE {hitPct}%
+-        </span>
+-      </button>
+-
+-      <button
+-        type="button"
+-        class="scale-chip mono"
+-        class:scale-custom={contentScalePct !== 100}
+-        aria-expanded={scalePopoverOpen}
+-        onclick={() => {
+-          scalePopoverOpen = !scalePopoverOpen;
+-          if (scalePopoverOpen) {
+-            detailsOpen = false;
+-            skillsPopoverOpen = false;
+-            browserPopoverOpen = false;
+-          }
+-        }}
+-        title="본문 텍스트 크기 배율 (50% ~ 200%, 단축키 Ctrl + = / - / 0)"
+-      >
+-        {contentScalePct}%
+-      </button>
+-    </div>
+-  </div>
++  {/if}
+ 
+   <div class="ctx-gauge-track" aria-hidden="true">
+     <div
+@@ -492,7 +530,7 @@
+   {#if detailsOpen}
+     <div class="telemetry-popover mono" role="dialog" aria-label="세션 토큰 및 캐시 상세">
+       <div class="pop-head">
+-        <span>SESSION TELEMETRY</span>
++        <span>세션 사용량</span>
+         <button type="button" class="pop-close" onclick={() => (detailsOpen = false)}>닫기</button>
+       </div>
+       <div class="pop-grid">
+@@ -539,7 +577,7 @@
+   {#if browserPopoverOpen}
+     <div class="telemetry-popover browser-popover mono" role="dialog" aria-label="Agent Browser 모드 선택">
+       <div class="pop-head">
+-        <span>AGENT BROWSER</span>
++        <span>브라우저</span>
+         <div class="pop-head-actions">
+           <button
+             type="button"
+@@ -697,7 +735,7 @@
+   {#if skillsPopoverOpen}
+     <div class="telemetry-popover skills-popover mono" role="dialog" aria-label="전역 스킬 빠른 토글">
+       <div class="pop-head">
+-        <span>ACTIVE SKILLS ({enabledSkillCount})</span>
++        <span>활성 스킬 ({enabledSkillCount})</span>
+         <div class="pop-head-actions">
+           <button
+             type="button"
+@@ -740,7 +778,7 @@
+   {#if scalePopoverOpen}
+     <div class="telemetry-popover scale-popover mono" role="dialog" aria-label="본문 텍스트 크기 배율">
+       <div class="pop-head">
+-        <span>CONTENT SCALE ({contentScalePct}%)</span>
++        <span>본문 크기 ({contentScalePct}%)</span>
+         <div class="pop-head-actions">
+           <button
+             type="button"
+@@ -796,262 +834,69 @@
+   }
+ 
+   .controls-row {
+-    height: 30px;
+-    padding: 0 var(--space-3);
+     display: flex;
+     align-items: center;
+     gap: 6px;
+-    border-bottom: 1px solid var(--border-hairline);
+-  }
+-
+-  .ctrl-field {
+-    display: flex;
+-    align-items: center;
+-    gap: 4px;
+-    min-width: 0;
+-  }
+-
+-  .model-field {
+-    flex: 1;
+-  }
+-
+-  .prompt-field,
+-  .reasoning-field {
+-    flex-shrink: 0;
+-  }
+-
+-  .ctrl-prefix {
+-    font-size: 9.5px;
+-    font-weight: 700;
+-    color: var(--ink-muted);
+-    letter-spacing: 0.03em;
+-    flex-shrink: 0;
+-  }
+-
++    padding: 6px 8px;
++  }
++
++  .ctrl-field { display: flex; align-items: center; gap: 6px; min-width: 0; }
++  .model-field { flex: 1; }
++  .ctrl-prefix { font-size: 11px; font-weight: 600; color: var(--ink-secondary); flex-shrink: 0; }
+   .ctrl-select {
+-    height: 22px;
+-    padding: 0 4px;
+-    border: 1px solid var(--border-hairline);
+-    border-radius: var(--radius-xs);
+-    background: var(--bg-canvas);
+-    font-size: 11px;
+-    color: var(--ink-primary);
+-    min-width: 0;
+-  }
+-
+-  .ctrl-select:focus {
+-    outline: none;
+-    border-color: var(--accent-primary);
+-  }
+-
+-  .model-select {
+-    width: 100%;
+-    text-overflow: ellipsis;
+-  }
+-
+-  .prompt-select {
+-    width: 78px;
+-    text-overflow: ellipsis;
+-  }
+-
+-  .reasoning-select {
+-    width: 66px;
+-  }
+-
++    height: 30px; min-width: 0; padding: 0 6px;
++    border: 1px solid var(--border-hairline); border-radius: var(--radius-xs);
++    background: var(--bg-surface); color: var(--ink-primary); font-size: 12px;
++  }
++  .model-select { flex: 1; width: 100%; }
++  .model-identity {
++    padding: 0 8px 7px; font-size: 11px; line-height: 1.45;
++    color: var(--ink-secondary); overflow-wrap: anywhere; user-select: text;
++  }
++  .identity-toggle, .options-toggle, .scale-chip, .skills-chip {
++    min-height: 28px; padding: 3px 7px; border: 1px solid var(--border-hairline);
++    border-radius: var(--radius-xs); background: var(--bg-surface);
++    color: var(--ink-secondary); font-size: 11.5px; white-space: nowrap;
++  }
++  .identity-toggle { padding: 3px 5px; flex-shrink: 0; }
++  .options-toggle { font-weight: 600; }
+   .telemetry-row {
+-    min-height: 26px;
+-    padding: 2px var(--space-3);
+-    background: var(--bg-canvas);
+-    display: flex;
+-    flex-wrap: wrap;
+-    align-items: center;
+-    justify-content: space-between;
+-    row-gap: 3px;
+-    column-gap: 6px;
+-  }
+-
+-  .row2-left {
+-    display: flex;
+-    flex-wrap: wrap;
+-    align-items: center;
+-    gap: 4px;
+-    flex-shrink: 1;
+-    min-width: 0;
+-  }
+-
+-  .search-field {
+-    flex-shrink: 0;
+-  }
+-
+-  .search-select {
+-    width: 56px;
+-    text-overflow: ellipsis;
+-  }
+-
+-  .skills-chip {
+-    height: 22px;
+-    padding: 0 4px;
+-    border: 1px solid var(--border-hairline);
+-    border-radius: var(--radius-xs);
+-    background: var(--bg-surface);
+-    font-size: 9.5px;
+-    font-weight: 700;
+-    color: var(--ink-secondary);
+-    white-space: nowrap;
+-    flex-shrink: 0;
+-  }
+-
+-  .skills-chip.skills-on,
+-  .skills-chip.browser-web {
+-    border-color: var(--accent-primary);
+-    background: var(--accent-tint);
+-    color: var(--accent-primary);
+-  }
+-
+-  .skills-chip.browser-local {
+-    border-color: var(--status-warn-ink);
+-    background: var(--status-warn-bg);
+-    color: var(--status-warn-ink);
+-  }
+-
+-  @media (max-width: 440px) {
+-    .t-io,
+-    .t-sep-io,
+-    .t-cache,
+-    .t-sep-cache {
+-      display: none;
+-    }
+-  }
+-
+-  .row2-right {
+-    display: flex;
+-    align-items: center;
+-    justify-content: flex-end;
+-    gap: 4px;
+-    flex: 1;
+-    min-width: 0;
+-  }
+-
+-  .scale-chip {
+-    height: 20px;
+-    padding: 0 5px;
+-    border: 1px solid var(--border-hairline);
+-    border-radius: var(--radius-xs);
+-    background: var(--bg-surface);
+-    font-size: 10px;
+-    font-weight: 700;
+-    color: var(--ink-secondary);
+-    white-space: nowrap;
+-    flex-shrink: 0;
+-  }
+-
+-  .scale-chip:hover {
+-    border-color: var(--border-strong);
+-    color: var(--ink-primary);
+-  }
+-
+-  .scale-chip.scale-custom {
+-    border-color: var(--accent-primary);
+-    background: var(--accent-tint);
+-    color: var(--accent-primary);
+-  }
+-
+-  .search-select.search-on {
+-    border-color: var(--accent-primary);
+-    background: var(--accent-tint);
+-    color: var(--accent-primary);
+-    font-weight: 700;
+-  }
+-
+-  .unconfigured-btn {
+-    height: 22px;
+-    padding: 0 7px;
+-    border: 1px solid #f3d4a5;
+-    background: var(--status-warn-bg);
+-    color: var(--status-warn-ink);
+-    font-size: 10.5px;
+-    font-weight: 600;
+-    overflow: hidden;
+-    text-overflow: ellipsis;
+-    white-space: nowrap;
+-  }
+-
++    padding: 3px 8px 6px; display: flex; align-items: center;
++    flex-wrap: wrap; gap: 4px 6px; background: var(--bg-canvas);
++  }
++  .row2-right { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex: 1; min-width: 0; }
++  .option-summary {
++    flex: 0 0 100%; min-width: 0; font-size: 11px; line-height: 1.45;
++    color: var(--ink-secondary); overflow-wrap: anywhere;
++  }
+   .telemetry-btn {
+-    flex: 1;
+-    min-width: 0;
+-    height: 24px;
+-    padding: 0 2px;
+-    border: 0;
+-    border-radius: 0;
+-    background: transparent;
+-    display: flex;
+-    align-items: center;
+-    justify-content: flex-end;
+-    gap: 5px;
+-    font-size: 10.5px;
+-    color: var(--ink-secondary);
+-    text-align: right;
+-  }
+-
+-  .telemetry-btn:hover {
+-    background: var(--bg-subtle);
+-    color: var(--ink-primary);
+-  }
+-
+-  .t-ctx,
+-  .t-io {
+-    overflow: hidden;
+-    text-overflow: ellipsis;
+-    white-space: nowrap;
+-  }
+-
+-  .t-ctx.warn {
+-    color: var(--status-warn-ink);
+-    font-weight: 600;
+-  }
+-
+-  .t-ctx.err {
+-    color: var(--status-err-ink);
+-    font-weight: 700;
+-  }
+-
+-  .t-sep {
+-    color: var(--border-strong);
+-    flex-shrink: 0;
+-  }
+-
+-  .t-cache {
+-    flex-shrink: 0;
+-    padding: 0 4px;
+-    font-size: 10px;
+-    border-radius: var(--radius-xs);
+-  }
+-
+-  .t-cache.hit {
+-    background: var(--status-ro-bg);
+-    color: var(--status-ro-ink);
+-    font-weight: 700;
+-  }
+-
+-  .ctx-gauge-track {
+-    height: 2px;
+-    width: 100%;
+-    background: var(--bg-subtle);
+-  }
+-
+-  .ctx-gauge-fill {
+-    height: 100%;
+-    background: var(--accent-primary);
+-    transition: width 120ms linear;
+-  }
+-
+-  .ctx-gauge-fill.warn {
+-    background: var(--status-warn-ink);
+-  }
+-
+-  .ctx-gauge-fill.err {
+-    background: var(--status-err-ink);
+-  }
++    min-height: 28px; padding: 3px 4px; border: 0; background: transparent;
++    color: var(--ink-secondary); font-size: 11.5px; white-space: nowrap;
++  }
++  .telemetry-btn:hover { color: var(--ink-primary); background: var(--bg-subtle); }
++  .t-ctx.warn { color: var(--status-warn-ink); font-weight: 600; }
++  .t-ctx.err { color: var(--status-err-ink); font-weight: 700; }
++  .scale-chip.scale-custom, .skills-chip.skills-on, .skills-chip.browser-web,
++  .search-select.search-on { border-color: var(--accent-primary); background: var(--accent-tint); color: var(--accent-primary); }
++  .skills-chip.browser-local { border-color: var(--status-warn-ink); background: var(--status-warn-bg); color: var(--status-warn-ink); }
++  .unconfigured-btn { min-height: 30px; padding: 4px 7px; border: 1px solid var(--border-hairline); color: var(--status-warn-ink); background: var(--status-warn-bg); font-size: 12px; }
++  .options-panel {
++    position: absolute; top: 100%; left: 8px; right: 8px; z-index: 25;
++    padding: 10px; background: var(--bg-surface); border: 1px solid var(--border-strong);
++    box-shadow: var(--shadow-elevated); max-height: 50vh; overflow-y: auto;
++  }
++  .options-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
++  .prompt-field { grid-column: 1 / -1; }
++  .prompt-select, .reasoning-select, .search-select { flex: 1; width: 100%; }
++  .skills-chip { white-space: normal; overflow-wrap: anywhere; }
++  .ctrl-select:focus-visible, .identity-toggle:focus-visible, .options-toggle:focus-visible,
++  .telemetry-btn:focus-visible, .scale-chip:focus-visible, .skills-chip:focus-visible {
++    outline: 2px solid var(--accent-primary); outline-offset: 1px;
++  }
++  .ctx-gauge-track { height: 2px; width: 100%; background: var(--bg-subtle); }
++  .ctx-gauge-fill { height: 100%; background: var(--accent-primary); transition: width 120ms linear; }
++  .ctx-gauge-fill.warn { background: var(--status-warn-ink); }
++  .ctx-gauge-fill.err { background: var(--status-err-ink); }
+ 
+   .telemetry-popover {
+     position: absolute;
+--- a/frontend/src/components/SettingsDrawer.svelte
++++ b/frontend/src/components/SettingsDrawer.svelte
+@@ -1298,15 +1298,23 @@
+           <label class="field">
+             <span class="field-lbl">모델 목록 ({currentModels.length}개)</span>
+             <select
++              title={selectedSpec ? `${selectedSpec.displayName || selectedModelID} (${selectedModelID})` : selectedModelID}
++              aria-describedby="settings-model-identity"
+               bind:value={selectedModelID}
+               onchange={() =>
+                 syncOverrideFromModel(currentModels.find((m) => m.id === selectedModelID) ?? null)}
+             >
+               {#each currentModels as m (m.id)}
+-                <option value={m.id}>{m.displayName} ({m.id})</option>
++                <option value={m.id}>{m.displayName && m.displayName !== m.id ? `${m.displayName} (${m.id})` : m.id}</option>
+               {/each}
+             </select>
+           </label>
++          <div id="settings-model-identity" class="model-identity mono">
++            {#if selectedSpec?.displayName && selectedSpec.displayName !== selectedModelID}
++              <span>{selectedSpec.displayName}</span>
++            {/if}
++            <span>{selectedModelID}</span>
++          </div>
+         {/if}
+ 
+         {#if selectedSpec}
+@@ -2293,7 +2301,7 @@
+     top: 0;
+     right: 0;
+     bottom: 0;
+-    width: min(370px, 88vw);
++    width: min(480px, calc(100vw - 16px));
+     z-index: 50;
+     background: var(--bg-surface);
+     border-left: 1px solid var(--border-strong);
+@@ -2338,17 +2346,38 @@
+   }
+ 
+   .settings-tab {
+-    height: 32px;
+-    padding: 0 2px;
++    min-height: 32px;
++    padding: 6px 8px;
+     border: 0;
+     border-right: 1px solid var(--border-hairline);
+     border-radius: 0;
+     background: transparent;
+-    font-size: 10.5px;
++    font-size: 11.5px;
+     color: var(--ink-secondary);
+-    white-space: nowrap;
+-    overflow: hidden;
+-    text-overflow: ellipsis;
++    white-space: normal;
++    overflow-wrap: anywhere;
++  }
++
++  @media (max-width: 400px) {
++    .settings-tabs {
++      grid-template-columns: repeat(3, minmax(0, 1fr));
++    }
++
++    .settings-tab:nth-child(3n) {
++      border-right: 0;
++    }
++  }
++
++  .model-identity {
++    display: flex;
++    flex-direction: column;
++    gap: 2px;
++    min-width: 0;
++    font-size: 11px;
++    line-height: 1.4;
++    color: var(--ink-secondary);
++    overflow-wrap: anywhere;
++    user-select: text;
+   }
+ 
+   .diag-path {
+@@ -2418,6 +2447,8 @@
+ 
+   .card-head {
+     display: flex;
++    flex-wrap: wrap;
++    gap: 6px;
+     align-items: center;
+     justify-content: space-between;
+     font-size: 12px;

@@ -39,6 +39,7 @@ type WorkspaceSummary struct {
 	HandoffDir             string                  `json:"handoffDir"`
 	HandoffCount           int                     `json:"handoffCount"`
 	Grounding              GroundingContext        `json:"grounding"`
+	GitIgnoreWarning       string                  `json:"gitIgnoreWarning,omitempty"`
 	LegacyMigrationWarning *LegacyMigrationWarning `json:"legacyMigrationWarning,omitempty"`
 }
 
@@ -303,6 +304,11 @@ func (w *Workspace) openSafeRegularFileOpts(relPath string, bypassGitIgnore bool
 	if err != nil {
 		return nil, "", err
 	}
+	if !bypassGitIgnore {
+		if werr := w.ensureGitIgnoreVerifiedForPath(norm, false); werr != nil {
+			return nil, "", werr
+		}
+	}
 	if IsHardDenied(norm) || (!bypassGitIgnore && w.isIgnored(norm, false)) {
 		return nil, "", fmt.Errorf("%w: %s", ErrDeniedPath, norm)
 	}
@@ -347,6 +353,11 @@ func (w *Workspace) openSafeRegularFileOpts(relPath string, bypassGitIgnore bool
 		return nil, "", fmt.Errorf("%w: canonical escape for %s", ErrPathEscape, norm)
 	}
 	resolvedRel := filepath.ToSlash(relCanon)
+	if !bypassGitIgnore && resolvedRel != norm {
+		if werr := w.ensureGitIgnoreVerifiedForPath(resolvedRel, false); werr != nil {
+			return nil, "", werr
+		}
+	}
 	if IsHardDenied(resolvedRel) || (!bypassGitIgnore && w.isIgnored(resolvedRel, false)) {
 		return nil, "", fmt.Errorf("%w: %s", ErrDeniedPath, resolvedRel)
 	}

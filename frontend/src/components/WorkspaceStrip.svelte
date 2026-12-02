@@ -36,6 +36,7 @@
   let copied = $state(false);
   let copyTimer: ReturnType<typeof setTimeout> | null = null;
   let rulesOpen = $state(false);
+  let workspaceDetailsOpen = $state(false);
   let openMenu = $state(false);
   let branchMenuOpen = $state(false);
   let branchesLoading = $state(false);
@@ -50,6 +51,7 @@
       lastResetHash = hash;
       branchReqSeq += 1;
       rulesOpen = false;
+      workspaceDetailsOpen = false;
       openMenu = false;
       branchMenuOpen = false;
       branchesLoading = false;
@@ -135,9 +137,6 @@
         aria-hidden="true"
         title={isRemote ? '원격 미러 연결됨 (원본 코드·데이터 비수정)' : '로컬 작업 폴더 연결됨 (원본 코드·데이터 비수정)'}
       ></span>
-      <span class="ground-badge mono" title={`현재 그라운딩 대상 (${grounding?.kind || 'local_fs'})`}>
-        {displayLabel}
-      </span>
       <button
         type="button"
         class="ws-path-btn mono"
@@ -146,6 +145,36 @@
       >
         {copied ? '복사됨' : compactPath}
       </button>
+
+    </div>
+    <div class="ws-actions">
+      <button type="button" class="ws-btn" aria-expanded={workspaceDetailsOpen} aria-controls="workspace-details"
+        onclick={() => {
+          workspaceDetailsOpen = !workspaceDetailsOpen;
+          openMenu = false;
+          if (!workspaceDetailsOpen) { rulesOpen = false; branchMenuOpen = false; }
+        }}>정보 {workspaceDetailsOpen ? '▴' : '▾'}</button>
+      <button
+        type="button"
+        class="ws-btn"
+        aria-expanded={openMenu}
+        {disabled}
+        onclick={() => {
+          rulesOpen = false;
+          branchMenuOpen = false;
+          openMenu = !openMenu;
+        }}
+      >
+        열기 ▾
+      </button>
+    </div>
+
+    {#if workspaceDetailsOpen}
+      <div id="workspace-details" class="ws-details" role="region" aria-label="프로젝트 정보">
+        <div class="ws-meta-row">
+      <span class="ground-badge mono" title={`현재 그라운딩 대상 (${grounding?.kind || 'local_fs'})`}>
+        {displayLabel}
+      </span>
       {#if isRemote && (gitBranch || commitSha)}
         <button
           type="button"
@@ -195,29 +224,20 @@
             rulesOpen = !rulesOpen;
           }}
         >
-          RULES {autoLoadWorkspaceRules ? ruleFiles.length : 'OFF'}
+          규칙 {autoLoadWorkspaceRules ? ruleFiles.length : '꺼짐'}
         </button>
       {/if}
       <span class="ro-badge mono" title="원본 코드·로컬 데이터 비수정 (승인된 산출물만 격리 저장)">비수정</span>
       <span class="file-count mono" title="Denylist 제외 후 인덱싱된 파일 수">
-        {workspace.totalFiles}{workspace.truncated ? '+' : ''}
+        파일 {workspace.totalFiles}{workspace.truncated ? '+' : ''}개
       </span>
-    </div>
-    <div class="ws-actions">
-      <button
-        type="button"
-        class="ws-btn"
-        aria-expanded={openMenu}
-        {disabled}
-        onclick={() => {
-          rulesOpen = false;
-          branchMenuOpen = false;
-          openMenu = !openMenu;
-        }}
-      >
-        열기 ▾
-      </button>
-    </div>
+        </div>
+        <div class="ws-full-path mono">{targetPath}</div>
+        {#if workspace.gitIgnoreWarning}
+          <div class="ws-gitignore-warn mono" role="status">{workspace.gitIgnoreWarning}</div>
+        {/if}
+      </div>
+    {/if}
 
     {#if openMenu}
       <div class="action-popover" role="menu" aria-label="워크스페이스 열기 메뉴">
@@ -369,8 +389,9 @@
 <style>
   .ws-strip {
     position: relative;
-    height: 30px;
-    padding: 0 var(--space-3);
+    min-height: 36px;
+    padding: 4px 8px;
+    flex-wrap: wrap;
     background: var(--bg-subtle);
     border-bottom: 1px solid var(--border-hairline);
     display: flex;
@@ -414,7 +435,7 @@
     border: 0;
     background: transparent;
     padding: 0;
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 600;
     color: var(--ink-primary);
     overflow: hidden;
@@ -533,7 +554,7 @@
   }
 
   .ws-btn {
-    height: 22px;
+    height: 26px;
     padding: 0 6px;
     font-size: 11px;
     background: var(--bg-surface);
@@ -745,15 +766,55 @@
     word-break: break-word;
   }
 
-  @media (max-width: 390px) {
-    .file-count,
-    .ro-badge {
-      display: none;
-    }
+  .ws-details {
+    flex: 0 0 100%;
+    min-width: 0;
+    padding: 6px 0 2px;
+    border-top: 1px solid var(--border-hairline);
+  }
 
-    .branch-btn,
-    .branch-badge {
-      max-width: 78px;
-    }
+  .ws-meta-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .ws-details .branch-badge,
+  .ws-details .branch-btn,
+  .ws-details .rules-badge,
+  .ws-details .sync-btn {
+    max-width: 100%;
+    min-height: 24px;
+    height: auto;
+    padding: 3px 6px;
+    font-size: 11px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .ws-full-path {
+    margin-top: 6px;
+    font-size: 11px;
+    color: var(--ink-secondary);
+    overflow-wrap: anywhere;
+    user-select: text;
+  }
+
+  .ws-gitignore-warn {
+    margin-top: 6px;
+    padding: 4px 6px;
+    font-size: 10.5px;
+    line-height: 1.4;
+    background: var(--status-warn-bg);
+    color: var(--status-warn-ink);
+    border: 1px solid #f0d7a8;
+    overflow-wrap: anywhere;
+  }
+
+  .ws-btn:focus-visible,
+  .ws-path-btn:focus-visible {
+    outline: 2px solid var(--accent-primary);
+    outline-offset: 1px;
   }
 </style>

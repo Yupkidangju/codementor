@@ -1,0 +1,13 @@
+{
+    "time":  "2026-12-02T10:49:18.8677368+09:00",
+    "os":  "Microsoft Windows NT 10.0.26300.0",
+    "go":  "go version go1.27.1 windows/amd64",
+    "node":  "v24.22.1",
+    "npm":  "11.19.1",
+    "gcc":  "C:\\LocalDev\\tools\\mingw64\\bin\\gcc.exe",
+    "head":  "56723aef59dc092cdb9e6977015c2f3ea28f910a",
+    "exeSHA256":  "EED373207A401429E18C889F5DC0FFE93CFB2F93B933D3B924B2BADBEB1352F6",
+    "exeVersion":  "0.8.1",
+    "exeBytes":  24331264
+}
+

@@ -1,0 +1,59 @@
+{
+  "audit": 16,
+  "dateKST": "2026-12-02",
+  "decision": "HOLD",
+  "activeConfirmed": {
+    "Critical": 0,
+    "Major": 4,
+    "Minor": 2
+  },
+  "closedOriginalIDs": [
+    "A15-DBG-001",
+    "A15-SEC-001",
+    "A15-SEC-002",
+    "FIN-F012",
+    "A15-DBG-004",
+    "A15-DBG-005"
+  ],
+  "partiallyFixedNeedsFixIDs": [
+    "A15-DBG-002",
+    "A15-DBG-003",
+    "A15-IMP-002"
+  ],
+  "newFindingIDs": [
+    "A16-SEC-001",
+    "A16-IMP-001",
+    "A16-IMP-002"
+  ],
+  "nativeUIAcceptancePending": [
+    "A15-IMP-001: minimum width, expanded controls, DPI, keyboard",
+    "A15-DBG-004: native Windows IME sequence (handler finding closed)"
+  ],
+  "frontend": {
+    "test": 0,
+    "build": 0,
+    "time": "2026-12-02T14:05:57.0612666+09:00",
+    "check": 0
+  },
+  "go": {
+    "vet": 0,
+    "race": 0,
+    "time": "2026-12-02T13:58:21.4897142+09:00"
+  },
+  "native": {
+    "status": "completed",
+    "syso": 0,
+    "build": 0,
+    "sha256": "987A8A45DED909BC0DA65EBD47B75EE87658058A36BC6A6BC40D9999E4B19750",
+    "bytes": 24394240,
+    "originalSha256": "987A8A45DED909BC0DA65EBD47B75EE87658058A36BC6A6BC40D9999E4B19750",
+    "matchesOriginal": true,
+    "time": "2026-12-02T14:07:29.8662565+09:00"
+  },
+  "integrity": {
+    "inputsChecked": 41,
+    "inputMismatches": 0,
+    "gitStatusUnchangedBeforeDelivery": true,
+    "originalExeUnchanged": true
+  }
+}

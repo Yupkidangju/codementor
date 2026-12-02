@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"codementor/internal/session"
+	"github.com/coder/websocket"
 )
 
 func publicTestResolver(_ context.Context, host string) ([]net.IP, error) {
@@ -1211,5 +1212,165 @@ renderAll();
 		if anchor.StatusCode != 200 {
 			t.Fatalf("expected fragment status 200 preserved from committed document, got %d (%s)", anchor.StatusCode, anchor.Summary)
 		}
+	})
+}
+
+func TestCDPClientDecoupledWorkerPoolBurstAndOverflow(t *testing.T) {
+	for _, burst := range []int{1, 16, 17, 48} {
+		t.Run(fmt.Sprintf("burst_%d", burst), func(t *testing.T) {
+			var acks atomic.Int32
+			ready := make(chan struct{})
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				conn, err := websocket.Accept(w, r, nil)
+				if err != nil {
+					return
+				}
+				defer conn.CloseNow()
+				ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+				defer cancel()
+
+				select {
+				case <-ready:
+				case <-ctx.Done():
+					return
+				}
+
+				var writeMu sync.Mutex
+				// Burst all Fetch.requestPaused events before replying to any RPC.
+				for i := 0; i < burst; i++ {
+					msg, _ := json.Marshal(map[string]any{
+						"method": "Fetch.requestPaused",
+						"params": map[string]any{"requestId": fmt.Sprintf("req-%d", i)},
+					})
+					writeMu.Lock()
+					werr := conn.Write(ctx, websocket.MessageText, msg)
+					writeMu.Unlock()
+					if werr != nil {
+						return
+					}
+				}
+
+				for i := 0; i < burst; i++ {
+					_, raw, rerr := conn.Read(ctx)
+					if rerr != nil {
+						return
+					}
+					var req struct {
+						ID int64 `json:"id"`
+					}
+					if err := json.Unmarshal(raw, &req); err != nil || req.ID == 0 {
+						continue
+					}
+					acks.Add(1)
+					rep, _ := json.Marshal(map[string]any{
+						"id":     req.ID,
+						"result": map[string]any{},
+					})
+					writeMu.Lock()
+					werr := conn.Write(ctx, websocket.MessageText, rep)
+					writeMu.Unlock()
+					if werr != nil {
+						return
+					}
+				}
+				<-ctx.Done()
+			}))
+			defer srv.Close()
+
+			wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			cdp, err := dialCDP(ctx, wsURL)
+			if err != nil {
+				t.Fatalf("dialCDP: %v", err)
+			}
+			defer cdp.Close()
+
+			var handled atomic.Int32
+			doneCh := make(chan struct{})
+			cdp.SetEventHandlers(nil, func(method, sessionID string, params json.RawMessage) {
+				if method != "Fetch.requestPaused" {
+					return
+				}
+				if callErr := cdp.Call(ctx, sessionID, "Fetch.continueRequest", map[string]any{"ok": true}, nil); callErr == nil {
+					if int(handled.Add(1)) == burst {
+						close(doneCh)
+					}
+				}
+			})
+			close(ready)
+
+			select {
+			case <-doneCh:
+			case <-time.After(3 * time.Second):
+				t.Fatalf("A15-DBG-005 deadlock/timeout on burst_%d: handled=%d acks=%d", burst, handled.Load(), acks.Load())
+			}
+			if int(acks.Load()) != burst || int(handled.Load()) != burst {
+				t.Fatalf("expected all %d concurrent callbacks completed, handled=%d acks=%d", burst, handled.Load(), acks.Load())
+			}
+		})
+	}
+
+	t.Run("queue_overflow_fail_closed", func(t *testing.T) {
+		ready := make(chan struct{})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, err := websocket.Accept(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer conn.CloseNow()
+			ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+			defer cancel()
+
+			select {
+			case <-ready:
+			case <-ctx.Done():
+				return
+			}
+
+			// Blast more events than workers(16) + queue(256) while workers are blocked.
+			for i := 0; i < 320; i++ {
+				msg, _ := json.Marshal(map[string]any{
+					"method": "Fetch.requestPaused",
+					"params": map[string]any{"requestId": fmt.Sprintf("flood-%d", i)},
+				})
+				if err := conn.Write(ctx, websocket.MessageText, msg); err != nil {
+					return
+				}
+			}
+			<-ctx.Done()
+		}))
+		defer srv.Close()
+
+		wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		cdp, err := dialCDP(ctx, wsURL)
+		if err != nil {
+			t.Fatalf("dialCDP overflow: %v", err)
+		}
+
+		releaseWorkers := make(chan struct{})
+		workersClosed := false
+		defer func() {
+			if !workersClosed {
+				close(releaseWorkers)
+			}
+		}()
+		cdp.SetEventHandlers(nil, func(method, sessionID string, params json.RawMessage) {
+			<-releaseWorkers
+		})
+		close(ready)
+
+		// Call must unblock with ErrCDPEventQueueOverflow (never hang or silently drop).
+		callCtx, callCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer callCancel()
+		err = cdp.Call(callCtx, "", "Runtime.evaluate", map[string]any{"expression": "1"}, nil)
+		if !errors.Is(err, ErrCDPEventQueueOverflow) {
+			t.Fatalf("A15-DBG-005 expected ErrCDPEventQueueOverflow on queue saturation, got: %v", err)
+		}
+		close(releaseWorkers)
+		workersClosed = true
+		_ = cdp.Close()
 	})
 }

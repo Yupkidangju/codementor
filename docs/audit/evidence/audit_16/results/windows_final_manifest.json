@@ -1,0 +1,60 @@
+{
+  "time": "2026-12-02T14:09:51.4493804+09:00",
+  "files": [
+    {
+      "name": "frontend-status.json",
+      "bytes": 112,
+      "sha256": "97DD722D139EC06EED8149B7C3C7673B5CC17981B3541DBA71E9F09CD877278D"
+    },
+    {
+      "name": "frontend-test.log",
+      "bytes": 3392,
+      "sha256": "9F932E162A996CCC4942F77087AED7802CA869483C9DFB6FD88DF4B6C0E73F83"
+    },
+    {
+      "name": "frontend-build.log",
+      "bytes": 31482,
+      "sha256": "B29F9B0D5B6051339C5428C164BD74C58DAEDC23DBC51AABF1268548DF715B77"
+    },
+    {
+      "name": "native-build-status.json",
+      "bytes": 355,
+      "sha256": "7E57C4C30E626C2BCADD9D279344FF021F96B93C5E97DA3BB73A6E436B55FF7A"
+    },
+    {
+      "name": "native-build.log",
+      "bytes": 0,
+      "sha256": "E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855"
+    },
+    {
+      "name": "native-syso.log",
+      "bytes": 0,
+      "sha256": "E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855"
+    },
+    {
+      "name": "environment.json",
+      "bytes": 261,
+      "sha256": "8796E4028AF64D74D43EEB6835DB1BF639FD66FCEC879E6B7127C1B658FFE082"
+    },
+    {
+      "name": "pre-delivery-integrity.json",
+      "bytes": 13908,
+      "sha256": "0A365FC673031C9FCA25C73935731A3E9AD1492673639647CE2471449E676C81"
+    },
+    {
+      "name": "run-targeted.ps1",
+      "bytes": 3038,
+      "sha256": "2CAB7E29FD7D038BC64241E5198F0C5BEBB47DBD95490A9D22B84C8B57B17060"
+    },
+    {
+      "name": "run-go-baseline.ps1",
+      "bytes": 3597,
+      "sha256": "38783179E3470FF1CE4B07588F0B0D3E83E55D23FF8E9B33A30548C28BD68358"
+    },
+    {
+      "name": "run-native-build.ps1",
+      "bytes": 2590,
+      "sha256": "6F6215F9219A6923840994612FC59917CBB6DC84C9F43FC229B70092818A1257"
+    }
+  ]
+}

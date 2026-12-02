@@ -1,0 +1,36 @@
+package export
+
+import (
+	"archive/zip"
+	"bytes"
+	"io"
+	"strings"
+	"testing"
+)
+
+// One bounded audit probe. It does not touch app data, project source, or network.
+// Install only in an isolated source copy or Go overlay.
+func TestAudit15MathAccentPreservation(t *testing.T) {
+	docXML := func(tex string) string {
+		t.Helper()
+		b, err := BuildDOCX(DocxExportRequest{Blocks: []ExportBlock{{Kind: BlockParagraph, Runs: []TextRun{{MathTex: tex, Text: tex}}}}})
+		if err != nil { t.Fatal(err) }
+		zr, err := zip.NewReader(bytes.NewReader(b), int64(len(b)))
+		if err != nil { t.Fatal(err) }
+		for _, f := range zr.File {
+			if f.Name != "word/document.xml" { continue }
+			r, err := f.Open(); if err != nil { t.Fatal(err) }
+			x, err := io.ReadAll(r); r.Close(); if err != nil { t.Fatal(err) }
+			return string(x)
+		}
+		t.Fatal("missing word/document.xml"); return ""
+	}
+	base := docXML(`x`)
+	for _, tex := range []string{`\hat{x}`, `\bar{x}`, `\overline{x}`, `\vec{x}`} {
+		x := docXML(tex)
+		t.Logf("input=%s equal_to_plain_x=%v math=%s", tex, x == base, latexToOMML(tex))
+		if x == base { t.Errorf("operator meaning lost: %s exports identically to plain x", tex) }
+	}
+	if !strings.Contains(docXML(`\frac{r}{s}`), "<m:f>") { t.Error("fraction control lost") }
+	if !strings.Contains(docXML(`\sqrt{n^2+z^2}`), "<m:rad>") { t.Error("radical control lost") }
+}

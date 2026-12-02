@@ -1,0 +1,47 @@
+{
+  "proposal": "B: screenshot-based header redesign",
+  "sourceHead": "56723aef59dc092cdb9e6977015c2f3ea28f910a",
+  "sourceModified": false,
+  "modifiedCandidateFiles": 4,
+  "gitApplyCheck": "pass",
+  "baselineFrontend": {
+    "checkExit": 0,
+    "testExit": 0,
+    "buildExit": 0,
+    "evidence": "../evidence/frontend-check-status.json"
+  },
+  "candidate": {
+    "isolatedViteSvelteBuildExit": 0,
+    "warnings": [
+      "inlineDynamicImports ignored because codeSplitting:false (harness bundler configuration)"
+    ],
+    "fullAppSvelteCheck": {
+      "exitCode": 0,
+      "errors": 0,
+      "warnings": 0,
+      "scope": "entire original frontend src/bindings copy overlaid with four candidate files",
+      "dependencies": "existing original node_modules junction; original tsconfig/package.json"
+    }
+  },
+  "standalone": {
+    "beforeCompile": "pass",
+    "afterCompile": "pass",
+    "inlineScriptSyntax": "pass",
+    "externalHtmlResourceReferences": 0,
+    "sourceAndCandidateHashMatch": true,
+    "bridge": "synthetic-all-operations-reject",
+    "beforeHtmlSha256": "9e96459b9ae99a1b4ce1ff90e4a7c37f0b76155ca4b1ed80a0dabd3ebdb7264f",
+    "afterHtmlSha256": "1877319f48a422960ca391e2f9226705895c9de565a23f07ae3dc5a51083d094"
+  },
+  "observed": {
+    "userProvidedOriginalScreenshot": "reviewed",
+    "candidateBrowserExecution": "not-observed",
+    "candidateNativeWindowsUi": "not-observed"
+  },
+  "limitations": [
+    "Actual App, Composer and backend integration omitted",
+    "No native Wails E2E",
+    "Synthetic callbacks do not persist settings or validate backend behavior",
+    "No actual Windows IME, DPI, keyboard focus or native select popup observation"
+  ]
+}

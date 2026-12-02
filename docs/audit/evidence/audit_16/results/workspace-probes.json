@@ -1,0 +1,80 @@
+[
+  {
+    "case": "globstar",
+    "path": "private/hidden.txt",
+    "gitIgnored": true,
+    "readAllowed": false,
+    "attachmentAllowed": false,
+    "searchListed": false,
+    "indexed": false,
+    "truncated": false,
+    "readContent": "",
+    "operationsExecuted": true,
+    "error": "path is blocked by security denylist or gitignore: private/hidden.txt"
+  },
+  {
+    "case": "globstar",
+    "path": "private/a/hidden.txt",
+    "gitIgnored": true,
+    "readAllowed": false,
+    "attachmentAllowed": false,
+    "searchListed": false,
+    "indexed": false,
+    "truncated": false,
+    "readContent": "",
+    "operationsExecuted": true,
+    "error": "path is blocked by security denylist or gitignore: private/a/hidden.txt"
+  },
+  {
+    "case": "globstar",
+    "path": "private/a/b/hidden.txt",
+    "gitIgnored": true,
+    "readAllowed": false,
+    "attachmentAllowed": false,
+    "searchListed": false,
+    "indexed": false,
+    "truncated": false,
+    "readContent": "",
+    "operationsExecuted": true,
+    "error": "path is blocked by security denylist or gitignore: private/a/b/hidden.txt"
+  },
+  {
+    "case": "scope_limit",
+    "path": "p255/hidden.txt",
+    "gitIgnored": true,
+    "readAllowed": false,
+    "attachmentAllowed": false,
+    "searchListed": false,
+    "indexed": false,
+    "truncated": false,
+    "readContent": "",
+    "operationsExecuted": true,
+    "error": "path is blocked by security denylist or gitignore: p255/hidden.txt"
+  },
+  {
+    "case": "scope_limit",
+    "path": "p256/hidden.txt",
+    "gitIgnored": true,
+    "readAllowed": false,
+    "attachmentAllowed": false,
+    "searchListed": false,
+    "indexed": false,
+    "truncated": false,
+    "readContent": "",
+    "operationsExecuted": true,
+    "error": "path is blocked by security denylist or gitignore: p256/hidden.txt (p256: .gitignore scope limit (256) exceeded)"
+  },
+  {
+    "case": "parser_long_comment",
+    "path": "hidden.txt",
+    "gitIgnored": true,
+    "readAllowed": false,
+    "attachmentAllowed": false,
+    "searchListed": false,
+    "indexed": false,
+    "truncated": false,
+    "readContent": "",
+    "operationsExecuted": true,
+    "error": "path is blocked by security denylist or gitignore: hidden.txt"
+  }
+]

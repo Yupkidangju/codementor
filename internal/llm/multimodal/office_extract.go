@@ -436,7 +436,7 @@ func decodeDocxOMMLElement(dec *xml.Decoder, rootLocal string) (string, error) {
 						cur = "num"
 					case "den":
 						cur = "den"
-					case "oMath", "f", "rad", "sSup", "sSub", "sSubSup", "d":
+					case "oMath", "f", "rad", "sSup", "sSub", "sSubSup", "d", "acc", "bar":
 						sub, serr := parseNode(el.Name.Local)
 						if serr != nil {
 							return "", serr
@@ -489,7 +489,7 @@ func decodeDocxOMMLElement(dec *xml.Decoder, rootLocal string) (string, error) {
 						cur = "deg"
 					case "e":
 						cur = "e"
-					case "oMath", "f", "rad", "sSup", "sSub", "sSubSup", "d":
+					case "oMath", "f", "rad", "sSup", "sSub", "sSubSup", "d", "acc", "bar":
 						sub, serr := parseNode(el.Name.Local)
 						if serr != nil {
 							return "", serr
@@ -541,7 +541,7 @@ func decodeDocxOMMLElement(dec *xml.Decoder, rootLocal string) (string, error) {
 						cur = "sub"
 					case "sup":
 						cur = "sup"
-					case "oMath", "f", "rad", "sSup", "sSub", "sSubSup", "d":
+					case "oMath", "f", "rad", "sSup", "sSub", "sSubSup", "d", "acc", "bar":
 						nested, serr := parseNode(el.Name.Local)
 						if serr != nil {
 							return "", serr
@@ -615,7 +615,7 @@ func decodeDocxOMMLElement(dec *xml.Decoder, rootLocal string) (string, error) {
 								end = a.Value
 							}
 						}
-					case "f", "rad", "sSup", "sSub", "sSubSup", "d":
+					case "f", "rad", "sSup", "sSub", "sSubSup", "d", "acc", "bar":
 						nested, serr := parseNode(el.Name.Local)
 						if serr != nil {
 							return "", serr
@@ -635,6 +635,125 @@ func decodeDocxOMMLElement(dec *xml.Decoder, rootLocal string) (string, error) {
 				}
 			}
 
+		case "acc":
+			chr := "\u0302"
+			var baseStr strings.Builder
+			inElem := false
+			for {
+				tok, err := dec.Token()
+				if err != nil {
+					return "", err
+				}
+				switch el := tok.(type) {
+				case xml.StartElement:
+					switch el.Name.Local {
+					case "chr":
+						for _, a := range el.Attr {
+							if a.Name.Local == "val" && a.Value != "" {
+								chr = a.Value
+							}
+						}
+					case "e":
+						inElem = true
+					case "oMath", "f", "rad", "sSup", "sSub", "sSubSup", "d", "acc", "bar":
+						nested, serr := parseNode(el.Name.Local)
+						if serr != nil {
+							return "", serr
+						}
+						if inElem {
+							baseStr.WriteString(nested)
+						}
+					case "t":
+						var s string
+						if serr := dec.DecodeElement(&s, &el); serr != nil {
+							return "", serr
+						}
+						if inElem {
+							baseStr.WriteString(s)
+						}
+					}
+				case xml.EndElement:
+					if el.Name.Local == "e" {
+						inElem = false
+					} else if el.Name.Local == "acc" {
+						fnName := "acc"
+						switch chr {
+						case "\u0302", "^", "\u02c6":
+							fnName = "hat"
+						case "\u0304", "\u00af", "\u02c9":
+							fnName = "bar"
+						case "\u0303", "~", "\u02dc":
+							fnName = "tilde"
+						case "\u20d7", "\u2192":
+							fnName = "vec"
+						case "\u0307", "\u02d9":
+							fnName = "dot"
+						case "\u0308", "¨":
+							fnName = "ddot"
+						case "\u030c", "\u02c7":
+							fnName = "check"
+						case "\u0306", "\u02d8":
+							fnName = "breve"
+						case "\u0301", "´":
+							fnName = "acute"
+						case "\u0300", "`":
+							fnName = "grave"
+						}
+						return fnName + "(" + strings.TrimSpace(baseStr.String()) + ")", nil
+					}
+				}
+			}
+
+		case "bar":
+			pos := "top"
+			var baseStr strings.Builder
+			inElem := false
+			for {
+				tok, err := dec.Token()
+				if err != nil {
+					return "", err
+				}
+				switch el := tok.(type) {
+				case xml.StartElement:
+					switch el.Name.Local {
+					case "pos":
+						for _, a := range el.Attr {
+							if a.Name.Local == "val" && a.Value != "" {
+								pos = strings.ToLower(strings.TrimSpace(a.Value))
+							}
+						}
+					case "e":
+						inElem = true
+					case "oMath", "f", "rad", "sSup", "sSub", "sSubSup", "d", "acc", "bar":
+						nested, serr := parseNode(el.Name.Local)
+						if serr != nil {
+							return "", serr
+						}
+						if inElem {
+							baseStr.WriteString(nested)
+						}
+					case "t":
+						var s string
+						if serr := dec.DecodeElement(&s, &el); serr != nil {
+							return "", serr
+						}
+						if inElem {
+							baseStr.WriteString(s)
+						}
+					}
+				case xml.EndElement:
+					if el.Name.Local == "e" {
+						inElem = false
+					} else if el.Name.Local == "bar" {
+						fnName := "overline"
+						if pos == "bot" {
+							fnName = "underline"
+						}
+						return fnName + "(" + strings.TrimSpace(baseStr.String()) + ")", nil
+					}
+				}
+			}
+
 		default:
 			var out strings.Builder
 			localDepth := depth
@@ -647,7 +766,7 @@ func decodeDocxOMMLElement(dec *xml.Decoder, rootLocal string) (string, error) {
 				switch el := tok.(type) {
 				case xml.StartElement:
 					switch el.Name.Local {
-					case "f", "rad", "sSup", "sSub", "sSubSup", "d", "oMath":
+					case "f", "rad", "sSup", "sSub", "sSubSup", "d", "acc", "bar", "oMath":
 						nested, serr := parseNode(el.Name.Local)
 						if serr != nil {
 							return "", serr

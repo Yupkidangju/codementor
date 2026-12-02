@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -37,132 +38,285 @@ var priorityMapDocs = []string{
 	"pyproject.toml",
 }
 
+func inspectGitIgnoreScope(root *os.Root, matcher *GitIgnoreMatcher, dirRel string) (bool, string) {
+	if root == nil || matcher == nil {
+		return true, ""
+	}
+	cleanDir := normalizeGitIgnoreScopeDir(dirRel)
+	if reason, bad := matcher.UnverifiedReason(cleanDir); bad {
+		return false, reason
+	}
+	if matcher.IsChecked(cleanDir) {
+		return true, ""
+	}
+
+	if cleanDir != "" {
+		dirInfo, derr := root.Lstat(cleanDir)
+		if derr != nil {
+			if errors.Is(derr, os.ErrNotExist) {
+				return true, ""
+			}
+			reason := fmt.Sprintf("lstat %s: %v", cleanDir, derr)
+			matcher.MarkUnverified(cleanDir, reason)
+			return false, reason
+		}
+		if isReparseOrSymlink(dirInfo) || !dirInfo.IsDir() {
+			return true, ""
+		}
+	}
+
+	giRel := ".gitignore"
+	if cleanDir != "" {
+		giRel = cleanDir + "/.gitignore"
+	}
+	info, lerr := root.Lstat(giRel)
+	if lerr != nil {
+		if errors.Is(lerr, os.ErrNotExist) {
+			matcher.MarkChecked(cleanDir)
+			return true, ""
+		}
+		reason := fmt.Sprintf("lstat %s: %v", giRel, lerr)
+		matcher.MarkUnverified(cleanDir, reason)
+		return false, reason
+	}
+	if isReparseOrSymlink(info) {
+		reason := fmt.Sprintf("symlink/reparse %s blocked", giRel)
+		matcher.MarkUnverified(cleanDir, reason)
+		return false, reason
+	}
+	if info.IsDir() {
+		// Directory named .gitignore (non-reparse) is skipped safely without treating it as rules.
+		matcher.MarkChecked(cleanDir)
+		return true, ""
+	}
+	if !info.Mode().IsRegular() {
+		reason := fmt.Sprintf("non-regular %s rejected", giRel)
+		matcher.MarkUnverified(cleanDir, reason)
+		return false, reason
+	}
+
+	cnt, total := matcher.BudgetUsage()
+	if cnt >= maxGitIgnoreFiles {
+		reason := fmt.Sprintf(".gitignore scope limit (%d) exceeded", maxGitIgnoreFiles)
+		matcher.MarkUnverified(cleanDir, reason)
+		return false, reason
+	}
+	if info.Size() > maxGitIgnoreBytes {
+		reason := fmt.Sprintf("%s exceeds %d byte limit", giRel, maxGitIgnoreBytes)
+		matcher.MarkUnverified(cleanDir, reason)
+		return false, reason
+	}
+	if total+info.Size() > maxGitIgnoreTotalBytes {
+		reason := fmt.Sprintf("cumulative .gitignore size exceeds %d byte limit", maxGitIgnoreTotalBytes)
+		matcher.MarkUnverified(cleanDir, reason)
+		return false, reason
+	}
+
+	f, err := root.Open(giRel)
+	if err != nil {
+		reason := fmt.Sprintf("open %s: %v", giRel, err)
+		matcher.MarkUnverified(cleanDir, reason)
+		return false, reason
+	}
+	defer f.Close()
+	fInfo, serr := f.Stat()
+	if serr != nil || isReparseOrSymlink(fInfo) || !fInfo.Mode().IsRegular() || !os.SameFile(info, fInfo) {
+		reason := fmt.Sprintf("identity/reparse check failed for %s", giRel)
+		matcher.MarkUnverified(cleanDir, reason)
+		return false, reason
+	}
+	if fInfo.Size() > maxGitIgnoreBytes || total+fInfo.Size() > maxGitIgnoreTotalBytes {
+		reason := fmt.Sprintf("%s size exceeds limit", giRel)
+		matcher.MarkUnverified(cleanDir, reason)
+		return false, reason
+	}
+
+	limit := int64(maxGitIgnoreBytes)
+	if rem := maxGitIgnoreTotalBytes - total; rem < limit {
+		limit = rem
+	}
+	if limit < 0 {
+		limit = 0
+	}
+	data, rerr := io.ReadAll(io.LimitReader(f, limit+1))
+	if rerr != nil {
+		reason := fmt.Sprintf("read %s: %v", giRel, rerr)
+		matcher.MarkUnverified(cleanDir, reason)
+		return false, reason
+	}
+	if int64(len(data)) > limit {
+		reason := fmt.Sprintf("%s exceeded bounded read cap (%d bytes)", giRel, limit)
+		matcher.MarkUnverified(cleanDir, reason)
+		return false, reason
+	}
+	matcher.RecordScopeLoaded(int64(len(data)))
+	if aerr := matcher.AddScopeChecked(cleanDir, bytes.NewReader(data)); aerr != nil {
+		return false, aerr.Error()
+	}
+	return true, ""
+}
+
+func (w *Workspace) ensureGitIgnoreVerifiedForPath(norm string, targetIsDir bool) error {
+	if w == nil || w.root == nil {
+		return nil
+	}
+	clean := normalizeGitIgnoreRel(norm)
+	ancestors := []string{""}
+	if clean != "" {
+		segs := strings.Split(clean, "/")
+		limit := len(segs) - 1
+		if targetIsDir {
+			limit = len(segs)
+		}
+		for i := 0; i < limit; i++ {
+			ancestors = append(ancestors, strings.Join(segs[:i+1], "/"))
+		}
+	}
+
+	w.mu.RLock()
+	m := w.gitignore
+	if m == nil {
+		w.mu.RUnlock()
+		return nil
+	}
+	if reason, bad := m.UnverifiedReason(clean); bad {
+		w.mu.RUnlock()
+		return fmt.Errorf("%w: %s (%s)", ErrDeniedPath, clean, reason)
+	}
+	allChecked := true
+	for _, anc := range ancestors {
+		if !m.IsChecked(anc) {
+			allChecked = false
+			break
+		}
+	}
+	w.mu.RUnlock()
+	if allChecked {
+		return nil
+	}
+
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	m = w.gitignore
+	if m == nil {
+		return nil
+	}
+	if reason, bad := m.UnverifiedReason(clean); bad {
+		return fmt.Errorf("%w: %s (%s)", ErrDeniedPath, clean, reason)
+	}
+	for _, anc := range ancestors {
+		if !m.IsChecked(anc) {
+			if ok, reason := inspectGitIgnoreScope(w.root, m, anc); !ok {
+				if sum := m.WarningSummary(); sum != "" {
+					w.summary.GitIgnoreWarning = sum
+				}
+				return fmt.Errorf("%w: %s (%s)", ErrDeniedPath, clean, reason)
+			}
+		}
+	}
+	if reason, bad := m.UnverifiedReason(clean); bad {
+		if sum := m.WarningSummary(); sum != "" {
+			w.summary.GitIgnoreWarning = sum
+		}
+		return fmt.Errorf("%w: %s (%s)", ErrDeniedPath, clean, reason)
+	}
+	return nil
+}
+
 // Rescan walks the workspace via os.Root, applying Hard Denylist and root/nested .gitignore filters.
 func (w *Workspace) Rescan() error {
 	matcher := &GitIgnoreMatcher{}
-	gitIgnoreCount := 0
-	var gitIgnoreTotalBytes int64
-	loadScopedGitIgnore := func(dirRel string) {
-		if gitIgnoreCount >= maxGitIgnoreFiles || gitIgnoreTotalBytes >= maxGitIgnoreTotalBytes {
-			return
-		}
-		giRel := ".gitignore"
-		if dirRel != "" {
-			giRel = dirRel + "/.gitignore"
-		}
-		info, lerr := w.root.Lstat(giRel)
-		if lerr != nil || isReparseOrSymlink(info) || !info.Mode().IsRegular() {
-			return
-		}
-		f, err := w.root.Open(giRel)
-		if err != nil {
-			return
-		}
-		defer f.Close()
-		fInfo, serr := f.Stat()
-		if serr != nil || isReparseOrSymlink(fInfo) || !fInfo.Mode().IsRegular() || !os.SameFile(info, fInfo) {
-			return
-		}
-		limit := int64(maxGitIgnoreBytes)
-		if rem := maxGitIgnoreTotalBytes - gitIgnoreTotalBytes; rem < limit {
-			limit = rem
-		}
-		if limit <= 0 {
-			return
-		}
-		data, rerr := io.ReadAll(io.LimitReader(f, limit))
-		if rerr != nil {
-			return
-		}
-		gitIgnoreCount++
-		gitIgnoreTotalBytes += int64(len(data))
-		matcher.AddScope(dirRel, bytes.NewReader(data))
-	}
-
-	loadScopedGitIgnore("")
+	rootOK, _ := inspectGitIgnoreScope(w.root, matcher, "")
 
 	var entries []FileEntry
 	skipped := 0
 	truncated := false
 	handoffCount := 0
 
-	rootFS := w.root.FS()
-	err := fs.WalkDir(rootFS, ".", func(rel string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			skipped++
-			return nil
-		}
-		if rel == "." {
-			return nil
-		}
-
-		// Never follow symlinks or Windows reparse points (junctions) during indexing.
-		lstatInfo, lerr := w.root.Lstat(rel)
-		if d.Type()&os.ModeSymlink != 0 || d.Type()&os.ModeIrregular != 0 || lerr != nil || isReparseOrSymlink(lstatInfo) {
-			skipped++
-			if d.IsDir() || (lstatInfo != nil && lstatInfo.IsDir()) {
-				return fs.SkipDir
+	if !rootOK {
+		skipped++
+	} else {
+		rootFS := w.root.FS()
+		err := fs.WalkDir(rootFS, ".", func(rel string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				skipped++
+				return nil
 			}
-			return nil
-		}
+			if rel == "." {
+				return nil
+			}
 
-		if IsHardDenied(rel) || matcher.Match(rel, d.IsDir()) {
-			skipped++
+			// Never follow symlinks or Windows reparse points (junctions) during indexing.
+			lstatInfo, lerr := w.root.Lstat(rel)
+			if d.Type()&os.ModeSymlink != 0 || d.Type()&os.ModeIrregular != 0 || lerr != nil || isReparseOrSymlink(lstatInfo) {
+				skipped++
+				if d.IsDir() || (lstatInfo != nil && lstatInfo.IsDir()) {
+					return fs.SkipDir
+				}
+				return nil
+			}
+
+			if IsHardDenied(rel) || matcher.Match(rel, d.IsDir()) {
+				skipped++
+				if d.IsDir() {
+					return fs.SkipDir
+				}
+				return nil
+			}
+
 			if d.IsDir() {
-				return fs.SkipDir
+				if ok, _ := inspectGitIgnoreScope(w.root, matcher, rel); !ok {
+					skipped++
+					return fs.SkipDir
+				}
+				return nil
 			}
-			return nil
-		}
 
-		if d.IsDir() {
-			loadScopedGitIgnore(rel)
-			return nil
-		}
+			if !lstatInfo.Mode().IsRegular() {
+				skipped++
+				return nil
+			}
 
-		if !lstatInfo.Mode().IsRegular() {
-			skipped++
-			return nil
-		}
+			if len(entries) >= MaxIndexedFiles {
+				truncated = true
+				return fs.SkipAll
+			}
 
-		if len(entries) >= MaxIndexedFiles {
-			truncated = true
-			return fs.SkipAll
-		}
+			info := lstatInfo
 
-		info := lstatInfo
-
-		kind, mime, supported := ClassifyFile(rel, nil)
-		if !supported {
-			// Check first 512 bytes for extensionless text files without loading large binaries.
-			if info.Size() <= 256*1024 {
-				if head := w.readHeadSafe(rel, 512); len(head) > 0 {
-					kind, mime, supported = ClassifyFile(rel, head)
+			kind, mime, supported := ClassifyFile(rel, nil)
+			if !supported {
+				// Check first 512 bytes for extensionless text files without loading large binaries.
+				if info.Size() <= 256*1024 {
+					if head := w.readHeadSafeWithMatcher(rel, 512, matcher); len(head) > 0 {
+						kind, mime, supported = ClassifyFile(rel, head)
+					}
 				}
 			}
-		}
-		if !supported {
-			skipped++
+			if !supported {
+				skipped++
+				return nil
+			}
+
+			if strings.HasPrefix(rel, HandoffDirName+"/") && strings.HasSuffix(strings.ToLower(rel), ".md") {
+				handoffCount++
+			}
+
+			entries = append(entries, FileEntry{
+				RelPath:       rel,
+				Name:          d.Name(),
+				IsDir:         false,
+				SizeBytes:     info.Size(),
+				Kind:          kind,
+				MimeType:      mime,
+				EstimatedToks: EstimateTokens(kind, info.Size(), 0),
+				ModifiedAt:    info.ModTime().Format(time.RFC3339),
+			})
 			return nil
-		}
-
-		if strings.HasPrefix(rel, HandoffDirName+"/") && strings.HasSuffix(strings.ToLower(rel), ".md") {
-			handoffCount++
-		}
-
-		entries = append(entries, FileEntry{
-			RelPath:       rel,
-			Name:          d.Name(),
-			IsDir:         false,
-			SizeBytes:     info.Size(),
-			Kind:          kind,
-			MimeType:      mime,
-			EstimatedToks: EstimateTokens(kind, info.Size(), 0),
-			ModifiedAt:    info.ModTime().Format(time.RFC3339),
 		})
-		return nil
-	})
-	if err != nil {
-		return fmt.Errorf("walk workspace: %w", err)
+		if err != nil {
+			return fmt.Errorf("walk workspace: %w", err)
+		}
 	}
 
 	sort.Slice(entries, func(i, j int) bool {
@@ -207,14 +361,18 @@ func (w *Workspace) Rescan() error {
 		HandoffDir:             handoffDir,
 		HandoffCount:           handoffCount,
 		Grounding:              grounding,
+		GitIgnoreWarning:       matcher.WarningSummary(),
 		LegacyMigrationWarning: warnCopy,
 	}
 	w.mu.Unlock()
 	return nil
 }
 
-func (w *Workspace) readHeadSafe(rel string, n int) []byte {
-	f, _, err := w.openSafeRegularFile(rel)
+func (w *Workspace) readHeadSafeWithMatcher(rel string, n int, scanMatcher *GitIgnoreMatcher) []byte {
+	if scanMatcher != nil && scanMatcher.Match(rel, false) {
+		return nil
+	}
+	f, _, err := w.openSafeRegularFileOpts(rel, true)
 	if err != nil {
 		return nil
 	}
@@ -358,6 +516,11 @@ func (w *Workspace) FindEntry(relPath string) (FileEntry, bool) {
 	}
 	w.mu.RLock()
 	defer w.mu.RUnlock()
+	if w.gitignore != nil {
+		if _, bad := w.gitignore.UnverifiedReason(norm); bad {
+			return FileEntry{}, false
+		}
+	}
 	for _, f := range w.files {
 		if strings.EqualFold(f.RelPath, norm) {
 			return f, true

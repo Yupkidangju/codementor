@@ -1,7 +1,10 @@
 {
   "name": "frontend",
   "private": true,
-  "version": "0.8.1",
+  "version": "0.8.2",
+  "engines": {
+    "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
+  },
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -9,7 +12,7 @@
     "build": "vite build --mode production",
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.json",
-    "test": "node --experimental-strip-types ./scripts/test-markdown.mjs && node --experimental-strip-types ./scripts/test-skill-markdown.mjs && node --experimental-strip-types ./scripts/test-clipboard.mjs && node --experimental-strip-types ./scripts/test-export.mjs && node --experimental-strip-types ./scripts/test-browser-ui.mjs && node --experimental-strip-types ./scripts/test-mermaid-repair.mjs"
+    "test": "node --experimental-strip-types ./scripts/test-markdown.mjs && node --experimental-strip-types ./scripts/test-skill-markdown.mjs && node --experimental-strip-types ./scripts/test-clipboard.mjs && node --experimental-strip-types ./scripts/test-export.mjs && node --experimental-strip-types ./scripts/test-browser-ui.mjs && node --experimental-strip-types ./scripts/test-mermaid-repair.mjs && node --experimental-strip-types ./scripts/test-async-state.mjs"
   },
   "dependencies": {
     "@wailsio/runtime": "3.1.0",

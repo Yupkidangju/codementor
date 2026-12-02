@@ -1,0 +1,141 @@
+{
+  "schemaVersion": 1,
+  "runAt": "2026-12-02T01:52:57.931Z",
+  "sourceHead": "56723aef59dc092cdb9e6977015c2f3ea28f910a",
+  "method": "Exact function bodies extracted from unchanged snapshot; TypeScript type erasure only; controlled asynchronous backend replies. This is not native GUI observation.",
+  "manifest": [
+    {
+      "file": "frontend/src/components/SettingsDrawer.svelte",
+      "sha256": "cf197c1518c21f8f9f1bd3ba6f8fca52a946d92682abece6752678987da0578a"
+    },
+    {
+      "file": "frontend/src/App.svelte",
+      "sha256": "71e59ecbf5f3a135f363b1456cf077ddb7c152c1c9eca48e169fccbef412202d"
+    },
+    {
+      "file": "frontend/src/components/Composer.svelte",
+      "sha256": "014ed378ac36116bbb386f066de338f388866b4c8a8900e64b4d2f3209eaa87c"
+    },
+    {
+      "file": "frontend/src/components/HandoffDrawer.svelte",
+      "sha256": "f1fa8de4f3bcc4c4746ac1c3a3a001506ffe05a905cab1fb5a83a17d7161aa3d"
+    },
+    {
+      "file": "frontend/src/components/SkillAuthorModal.svelte",
+      "sha256": "a2e7e2798cc41453726cb8089e8573465f4f082ca3528be6c228065c03a53a7c"
+    }
+  ],
+  "outcomes": [
+    {
+      "id": "FE-PROBE-01",
+      "evidence": "source-extracted asynchronous execution; synthetic backend",
+      "before": {
+        "selectedProvider": "anthropic",
+        "selectedModelID": "claude-current",
+        "busy": true
+      },
+      "after": {
+        "selectedProvider": "anthropic",
+        "selectedModelID": "gemini-new",
+        "appliedOverride": "gemini-new",
+        "infoMsg": "1개 모델을 API에서 동적으로 불러왔습니다."
+      },
+      "expected": "Current Anthropic selection remains claude-current; Gemini result updates only Gemini cache",
+      "reproduced": true
+    },
+    {
+      "id": "FE-PROBE-02",
+      "evidence": "source-extracted asynchronous execution; synthetic backend",
+      "before": {
+        "sessionId": "new"
+      },
+      "after": {
+        "sessionId": "old"
+      },
+      "expected": "Newly selected session remains new",
+      "reproduced": true
+    },
+    {
+      "id": "FE-PROBE-03",
+      "evidence": "source-extracted event handler execution; synthetic KeyboardEvent shape",
+      "ime": {
+        "submissions": 1,
+        "prevented": 1
+      },
+      "normalEnter": {
+        "submissions": 1,
+        "prevented": 1
+      },
+      "expected": "IME confirmation ignored by send handler; normal Enter submits",
+      "reproduced": true
+    },
+    {
+      "id": "FE-PROBE-04",
+      "evidence": "source-extracted asynchronous execution; synthetic backend",
+      "before": {
+        "title": "B unsaved title",
+        "content": "B unsaved notes",
+        "saving": true
+      },
+      "after": {
+        "title": "A title",
+        "content": "A content",
+        "selectedDocId": "A",
+        "mode": "edit",
+        "saving": false
+      },
+      "expected": "New draft B preserved or navigation blocked during A save",
+      "reproduced": true
+    },
+    {
+      "id": "FE-PROBE-06",
+      "evidence": "source-extracted asynchronous execution; two concurrent checkbox additions with controlled preview replies",
+      "requests": [
+        [
+          "first.txt"
+        ],
+        [
+          "second.txt"
+        ]
+      ],
+      "midway": [
+        "first.txt"
+      ],
+      "after": [
+        "second.txt"
+      ],
+      "expected": [
+        "first.txt",
+        "second.txt"
+      ],
+      "reproduced": true
+    },
+    {
+      "id": "FE-PROBE-05",
+      "evidence": "source-extracted Settings edit -> modal state -> save payload; synthetic backend, no disk mutation",
+      "originalResources": [
+        "references/rules.md"
+      ],
+      "savedRequest": {
+        "draft": {
+          "name": "audit-skill",
+          "description": "one word changed",
+          "license": "",
+          "compatibility": "",
+          "metadata": null,
+          "allowedTools": [
+            "read_file"
+          ],
+          "body": "Read references/rules.md",
+          "resources": null,
+          "rawMarkdown": "audit-skill / one word changed / Read references/rules.md",
+          "valid": true
+        },
+        "overwrite": true,
+        "enable": false
+      },
+      "expected": "Editing SKILL.md preserves existing resources unless explicitly removed",
+      "reproduced": true
+    }
+  ]
+}

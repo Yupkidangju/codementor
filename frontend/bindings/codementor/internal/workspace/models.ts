@@ -88,5 +88,6 @@ export interface WorkspaceSummary {
     "handoffDir": string;
     "handoffCount": number;
     "grounding": GroundingContext;
+    "gitIgnoreWarning"?: string;
     "legacyMigrationWarning"?: LegacyMigrationWarning | null;
 }

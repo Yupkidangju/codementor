@@ -1,0 +1,10 @@
+{
+    "status":  "completed",
+    "syso":  0,
+    "build":  0,
+    "sha256":  "987A8A45DED909BC0DA65EBD47B75EE87658058A36BC6A6BC40D9999E4B19750",
+    "bytes":  24394240,
+    "originalSha256":  "987A8A45DED909BC0DA65EBD47B75EE87658058A36BC6A6BC40D9999E4B19750",
+    "matchesOriginal":  true,
+    "time":  "2026-12-02T14:07:29.8662565+09:00"
+}

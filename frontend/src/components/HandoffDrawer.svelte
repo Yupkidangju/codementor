@@ -3,6 +3,11 @@
   import type { HandoffDraft } from '../../bindings/codementor/internal/app/index.js';
   import { bridge, extractErrorMessage } from '../lib/bridge.js';
   import {
+    isHandoffDirty,
+    resolveHandoffNav,
+    shouldApplyHandoffRead,
+  } from '../lib/asyncGuard.js';
+  import {
     copyMarkdownRaw,
     copyPlainTextPreservingTables,
     copyRichHTML,
@@ -59,6 +64,9 @@
   let selectedRelPath = $state('');
   let expectedSha = $state('');
   let savedContent = $state('');
+  let initialSlug = $state('');
+  let pendingNavAction = $state<(() => void) | null>(null);
+  let editorGen = 0;
   let previewEl: HTMLDivElement | null = $state(null);
   let copyMenuOpen = $state(false);
   let saveMenuOpen = $state(false);
@@ -169,8 +177,10 @@
     const hash = workspaceHash;
     if (hash !== lastResetHash) {
       lastResetHash = hash;
+      editorGen++;
       mode = 'list';
       slug = '';
+      initialSlug = '';
       title = '';
       content = '';
       selectedDocId = '';
@@ -183,6 +193,7 @@
       saving = false;
       statusMsg = '';
       errorMsg = '';
+      pendingNavAction = null;
       conflictModalOpen = false;
       deleteModalOpen = false;
       deleteConflictModalOpen = false;
@@ -190,7 +201,17 @@
   });
 
   let slugValid = $derived(SLUG_REGEX.test(slug));
-  let isDirty = $derived(content !== savedContent || title !== savedTitle);
+  let isDirty = $derived(
+    isHandoffDirty({
+      mode,
+      title,
+      savedTitle,
+      content,
+      savedContent,
+      slug,
+      initialSlug,
+    })
+  );
   let todayPrefix = $derived.by(() => {
     const d = new Date();
     const y = d.getFullYear();
@@ -201,18 +222,25 @@
 
   $effect(() => {
     if (open && incomingDraft) {
-      mode = 'new';
-      slug = incomingDraft.slug || 'session-handoff';
-      title = incomingDraft.title || '';
-      content = incomingDraft.content || '';
-      savedContent = '';
-      savedTitle = '';
-      selectedDocId = '';
-      selectedRelPath = '';
-      previewMode = false;
-      errorMsg = '';
-      statusMsg = '대화 내용을 기반으로 초안을 불러왔습니다.';
+      const nextDraft = incomingDraft;
       onClearDraft();
+      requestHandoffNav(() => {
+        editorGen++;
+        mode = 'new';
+        const nextSlug = nextDraft.slug || 'session-handoff';
+        slug = nextSlug;
+        initialSlug = nextSlug;
+        title = nextDraft.title || '';
+        content = nextDraft.content || '';
+        savedContent = '';
+        savedTitle = '';
+        selectedDocId = '';
+        selectedRelPath = '';
+        previewMode = false;
+        pendingNavAction = null;
+        errorMsg = '';
+        statusMsg = '대화 내용을 기반으로 초안을 불러왔습니다.';
+      });
     }
   });
 
@@ -220,16 +248,88 @@
     if (open && openDocId) {
       const targetId = openDocId;
       onClearOpenDocId?.();
-      void openExistingDoc(targetId);
+      requestHandoffNav(() => {
+        void doOpenExistingDoc(targetId);
+      });
     }
   });
 
-  function startNewDoc() {
+  function requestHandoffNav(actionFn: () => void, forceDiscard = false) {
+    const decision = resolveHandoffNav({
+      saving,
+      dirty: isDirty,
+      forceDiscard,
+    });
+    if (decision === 'blocked_saving') return;
+    if (decision === 'confirm_dirty') {
+      pendingNavAction = actionFn;
+      return;
+    }
+    pendingNavAction = null;
+    actionFn();
+  }
+
+  function resetEditorToList() {
+    editorGen++;
+    pendingNavAction = null;
+    mode = 'list';
+    slug = '';
+    initialSlug = '';
+    title = '';
+    content = '';
+    savedTitle = '';
+    savedContent = '';
+    selectedDocId = '';
+    selectedRelPath = '';
+    expectedSha = '';
+    externalDrift = false;
+    previewMode = false;
+    errorMsg = '';
+    statusMsg = '';
+  }
+
+  export function requestLeave(actionFn: () => void) {
+    requestHandoffNav(() => {
+      if (isDirty) {
+        resetEditorToList();
+      }
+      actionFn();
+    });
+  }
+
+  export function handleEscape(onAllowClose: () => void) {
+    if (copyMenuOpen || saveMenuOpen) {
+      copyMenuOpen = false;
+      saveMenuOpen = false;
+      return;
+    }
+    if (conflictModalOpen || deleteModalOpen || deleteConflictModalOpen) {
+      if (!saving) {
+        conflictModalOpen = false;
+        deleteModalOpen = false;
+        deleteConflictModalOpen = false;
+      }
+      return;
+    }
+    if (pendingNavAction) {
+      if (!saving) {
+        pendingNavAction = null;
+      }
+      return;
+    }
+    requestLeave(onAllowClose);
+  }
+
+  function doStartNewDoc() {
+    editorGen++;
+    pendingNavAction = null;
     mode = 'new';
     slug = 'review-notes';
+    initialSlug = 'review-notes';
     title = '';
-    content = '## 1. 관찰된 사실\n- \n\n## 2. 권장 변경 사항\n1. \n';
-    savedContent = '';
+    const template = '## 1. 관찰된 사실\n- \n\n## 2. 권장 변경 사항\n1. \n';
+    content = template;
+    savedContent = template;
     savedTitle = '';
     selectedDocId = '';
     selectedRelPath = '';
@@ -239,11 +339,21 @@
     statusMsg = '';
   }
 
-  async function openExistingDoc(docId: string) {
+  function startNewDoc() {
+    requestHandoffNav(doStartNewDoc);
+  }
+
+  async function doOpenExistingDoc(docId: string) {
+    if (saving) return;
+    const gen = ++editorGen;
+    pendingNavAction = null;
     errorMsg = '';
     statusMsg = '';
     try {
       const detail = await bridge.handoff.ReadHandoffDoc(docId);
+      if (!shouldApplyHandoffRead({ gen, currentGen: editorGen, open })) {
+        return;
+      }
       mode = 'edit';
       selectedDocId = detail.docId;
       selectedRelPath = detail.relPath;
@@ -251,37 +361,58 @@
       content = detail.content;
       savedTitle = detail.title;
       savedContent = detail.content;
+      initialSlug = '';
       expectedSha = detail.sha256;
       externalDrift = detail.externalDrift;
       previewMode = false;
     } catch (err) {
+      if (!shouldApplyHandoffRead({ gen, currentGen: editorGen, open })) {
+        return;
+      }
       errorMsg = extractErrorMessage(err);
     }
   }
 
+  function openExistingDoc(docId: string) {
+    requestHandoffNav(() => {
+      void doOpenExistingDoc(docId);
+    });
+  }
+
   async function createDoc() {
     if (!slugValid || content.trim() === '' || saving) return;
+    const reqGen = editorGen;
+    const submittedTitle = title;
+    const submittedContent = content;
     saving = true;
     errorMsg = '';
     statusMsg = '';
     try {
       const created = await bridge.handoff.CreateHandoffDoc({
         slug,
-        title,
-        content,
+        title: submittedTitle,
+        content: submittedContent,
       });
+      if (reqGen !== editorGen) return;
       mode = 'edit';
       selectedDocId = created.docId;
       selectedRelPath = created.relPath;
-      title = created.title;
-      content = created.content;
       savedTitle = created.title;
       savedContent = created.content;
+      if (title === submittedTitle) {
+        title = created.title;
+      }
+      if (content === submittedContent) {
+        content = created.content;
+      }
+      initialSlug = '';
+      pendingNavAction = null;
       expectedSha = created.sha256;
       externalDrift = false;
       statusMsg = `생성됨: ${created.relPath}`;
       onDocsChanged();
     } catch (err) {
+      if (reqGen !== editorGen) return;
       const msg = extractErrorMessage(err);
       if (msg.includes('ERR_HANDOFF_EXISTS') || msg.toLowerCase().includes('already exists')) {
         errorMsg = `오늘 날짜로 동일한 slug("${slug}")의 Hand-off 문서가 이미 존재합니다. slug를 변경(예: ${slug}-2)해 새 문서를 만들거나, 왼쪽 목록에서 기존 문서를 선택해 수정하세요.`;
@@ -289,31 +420,46 @@
         errorMsg = msg;
       }
     } finally {
-      saving = false;
+      if (reqGen === editorGen) {
+        saving = false;
+      }
     }
   }
 
   async function saveEdit(forceAfterConflict: boolean) {
     if (!selectedDocId || saving) return;
+    const reqGen = editorGen;
+    const submittedTitle = title;
+    const submittedContent = content;
     saving = true;
     errorMsg = '';
     statusMsg = '';
     try {
       const updated = await bridge.handoff.UpdateHandoffDoc({
         docId: selectedDocId,
-        title,
-        content,
+        title: submittedTitle,
+        content: submittedContent,
         expectedSha256: expectedSha,
         forceAfterConflict,
       });
+      if (reqGen !== editorGen) return;
       savedTitle = updated.title;
       savedContent = updated.content;
+      if (title === submittedTitle) {
+        title = updated.title;
+      }
+      if (content === submittedContent) {
+        content = updated.content;
+      }
+      initialSlug = '';
+      pendingNavAction = null;
       expectedSha = updated.sha256;
       externalDrift = false;
       conflictModalOpen = false;
       statusMsg = '저장되었습니다.';
       onDocsChanged();
     } catch (err) {
+      if (reqGen !== editorGen) return;
       const msg = extractErrorMessage(err);
       if (msg.includes('modified externally') || msg.includes('ERR_HANDOFF_CONFLICT')) {
         conflictModalOpen = true;
@@ -321,12 +467,15 @@
         errorMsg = msg;
       }
     } finally {
-      saving = false;
+      if (reqGen === editorGen) {
+        saving = false;
+      }
     }
   }
 
   async function deleteDoc(forceAfterConflict = false) {
     if (!selectedDocId || saving) return;
+    const reqGen = editorGen;
     saving = true;
     errorMsg = '';
     statusMsg = '';
@@ -336,20 +485,14 @@
       } else {
         await bridge.handoff.DeleteHandoffDoc(selectedDocId);
       }
+      if (reqGen !== editorGen) return;
       deleteModalOpen = false;
       deleteConflictModalOpen = false;
-      mode = 'list';
-      selectedDocId = '';
-      selectedRelPath = '';
-      title = '';
-      content = '';
-      savedTitle = '';
-      savedContent = '';
-      expectedSha = '';
-      externalDrift = false;
+      resetEditorToList();
       statusMsg = '소유 Hand-off 문서를 삭제했습니다.';
       onDocsChanged();
     } catch (err) {
+      if (reqGen !== editorGen) return;
       deleteModalOpen = false;
       const msg = extractErrorMessage(err);
       if (
@@ -362,7 +505,9 @@
         errorMsg = msg;
       }
     } finally {
-      saving = false;
+      if (reqGen === editorGen) {
+        saving = false;
+      }
     }
   }
 
@@ -377,7 +522,13 @@
 </script>
 
 {#if open}
-  <button type="button" class="drawer-backdrop" aria-label="Hand-off 드로어 닫기" onclick={onClose}></button>
+  <button
+    type="button"
+    class="drawer-backdrop"
+    aria-label="Hand-off 드로어 닫기"
+    disabled={saving}
+    onclick={() => requestLeave(onClose)}
+  ></button>
   <aside class="drawer" aria-label="Hand-off 문서 관리" data-drawer="handoff">
     <header class="drawer-head">
       <div class="head-title">
@@ -386,10 +537,24 @@
       </div>
       <div class="head-actions">
         {#if mode !== 'list'}
-          <button type="button" class="sm-btn" onclick={() => (mode = 'list')}>목록</button>
+          <button
+            type="button"
+            class="sm-btn"
+            disabled={saving}
+            onclick={() => requestHandoffNav(resetEditorToList)}
+          >
+            목록
+          </button>
         {/if}
-        <button type="button" class="sm-btn primary" onclick={startNewDoc}>+ 새 문서</button>
-        <button type="button" class="sm-btn" onclick={onClose}>닫기</button>
+        <button type="button" class="sm-btn primary" disabled={saving} onclick={startNewDoc}>+ 새 문서</button>
+        <button
+          type="button"
+          class="sm-btn"
+          disabled={saving}
+          onclick={() => requestLeave(onClose)}
+        >
+          닫기
+        </button>
       </div>
     </header>
 
@@ -397,6 +562,34 @@
       <div class="remote-ho-banner">
         <span class="remote-ho-text">로컬 앱 보관함 저장 (레포 무오염)</span>
         <button type="button" class="sm-btn" onclick={openHandoffFolder}>폴더 열기</button>
+      </div>
+    {/if}
+
+    {#if pendingNavAction}
+      <div class="confirm-bar" role="alertdialog" aria-label="미저장 변경 확인">
+        <span>저장되지 않은 변경이 있습니다. 버리고 이동할까요?</span>
+        <div class="confirm-actions">
+          <button
+            type="button"
+            class="sm-btn"
+            disabled={saving}
+            onclick={() => (pendingNavAction = null)}
+          >
+            계속 편집
+          </button>
+          <button
+            type="button"
+            class="sm-btn danger-outline"
+            disabled={saving}
+            onclick={() => {
+              const act = pendingNavAction;
+              pendingNavAction = null;
+              act?.();
+            }}
+          >
+            변경 버리기
+          </button>
+        </div>
       </div>
     {/if}
 
@@ -442,6 +635,7 @@
                 type="text"
                 class="mono slug-input"
                 placeholder="auth-review"
+                disabled={saving}
                 bind:value={slug}
               />
               <span class="slug-ext mono">.md</span>
@@ -813,6 +1007,24 @@
   .banner.ok {
     background: var(--status-ro-bg);
     color: var(--status-ro-ink);
+  }
+
+  .confirm-bar {
+    padding: 7px var(--space-3);
+    background: var(--status-warn-bg);
+    color: var(--status-warn-ink);
+    border-bottom: 1px solid #f0d7a8;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 11px;
+    font-weight: 600;
+  }
+
+  .confirm-actions {
+    display: flex;
+    gap: 6px;
+    justify-content: flex-end;
   }
 
   .list-scroll {

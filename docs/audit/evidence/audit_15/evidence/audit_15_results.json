@@ -1,0 +1,106 @@
+{
+  "schemaVersion": 1,
+  "dateKST": "2026-12-02",
+  "verdict": "HOLD",
+  "sourceHead": "56723aef59dc092cdb9e6977015c2f3ea28f910a",
+  "counts": {
+    "Critical": 1,
+    "Major": 7,
+    "Minor": 2
+  },
+  "findings": [
+    {
+      "id": "A15-DBG-001",
+      "severity": "Critical",
+      "title": "스킬 일반 편집 시 리소스 소실",
+      "status": "Needs Fix"
+    },
+    {
+      "id": "A15-SEC-001",
+      "severity": "Major",
+      "title": "gitignore globstar 의미 누락",
+      "status": "Needs Fix"
+    },
+    {
+      "id": "A15-SEC-002",
+      "severity": "Major",
+      "title": "불완전한 제외 정책의 접근 허용",
+      "status": "Needs Fix"
+    },
+    {
+      "id": "A15-DBG-002",
+      "severity": "Major",
+      "title": "비동기 사용자 선택 경합",
+      "status": "Needs Fix"
+    },
+    {
+      "id": "A15-DBG-003",
+      "severity": "Major",
+      "title": "Hand-off 미저장 초안 덮어쓰기",
+      "status": "Needs Fix"
+    },
+    {
+      "id": "FIN-F012 Re-audit #1",
+      "severity": "Major",
+      "title": "수식 의미 기호 소실",
+      "status": "Needs Fix"
+    },
+    {
+      "id": "A15-DBG-004",
+      "severity": "Major",
+      "title": "IME 조합 Enter 전송",
+      "status": "Needs Fix"
+    },
+    {
+      "id": "A15-DBG-005",
+      "severity": "Major",
+      "title": "CDP 동시 이벤트 수신 정체",
+      "status": "Needs Fix"
+    },
+    {
+      "id": "A15-IMP-001",
+      "severity": "Minor",
+      "title": "상단 과밀과 모델명 잘림",
+      "status": "Needs Fix"
+    },
+    {
+      "id": "A15-IMP-002",
+      "severity": "Minor",
+      "title": "환경·계약 문서 갱신 누락",
+      "status": "Needs Fix"
+    }
+  ],
+  "baseline": {
+    "goVetExit": 0,
+    "goRaceExit": 0,
+    "packages": 15,
+    "topLevelTests": 158,
+    "testsIncludingSubtests": 229,
+    "skipped": 0,
+    "frontendCheckExit": 0,
+    "frontendTestExit": 0,
+    "frontendBuildExit": 0,
+    "nativeProductionCompileExit": 0,
+    "nativeSHA256": "EED373207A401429E18C889F5DC0FFE93CFB2F93B933D3B924B2BADBEB1352F6",
+    "nativeIdenticalToOriginal": true
+  },
+  "uiProposal": {
+    "variant": "B",
+    "status": "PROPOSAL_ONLY_NOT_APPLIED",
+    "modifiedComponents": 4,
+    "patchCheck": "PASS",
+    "componentBundleExit": 0,
+    "fullCandidateSvelteCheckExit": 0,
+    "errors": 0,
+    "warnings": 0,
+    "candidateGUIObserved": false,
+    "sourceScreenshot": "user-provided"
+  },
+  "limits": [
+    "No actual native UI/IME/DPI observation",
+    "Synthetic IPC and loopback fixtures used",
+    "No live commercial provider or Git credentials used",
+    "No CVE database scan or fresh install matrix"
+  ],
+  "sourceModified": false
+}

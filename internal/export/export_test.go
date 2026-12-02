@@ -703,3 +703,77 @@ func TestBuildDOCXMathOMMLAndBlankTitleHeader(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildDOCXMathPreservesAccentsBarsAndUnknownCommands(t *testing.T) {
+	docxBytes, err := BuildDOCX(DocxExportRequest{
+		Title: "Math Accents",
+		Blocks: []ExportBlock{
+			{
+				Kind: BlockParagraph,
+				Runs: []TextRun{
+					{Text: "hat(x)", MathTex: `\hat{x}`},
+					{Text: ", bar(y)", MathTex: `\bar{y}`},
+					{Text: ", overline(x+y)", MathTex: `\overline{x+y}`},
+					{Text: ", vec(v)", MathTex: `\vec{v}`},
+					{Text: ", tilde(z)", MathTex: `\tilde{z}`},
+					{Text: ", unknown ", MathTex: `\customop{w} + \unknown`},
+					{Text: ", control ", MathTex: `E = mc^2`},
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("BuildDOCX semantic math: %v", err)
+	}
+
+	zr, err := zip.NewReader(bytes.NewReader(docxBytes), int64(len(docxBytes)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var docXML string
+	for _, f := range zr.File {
+		if f.Name == "word/document.xml" {
+			rc, err := f.Open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var sb strings.Builder
+			buf := make([]byte, 4096)
+			for {
+				n, rerr := rc.Read(buf)
+				if n > 0 {
+					sb.Write(buf[:n])
+				}
+				if rerr != nil {
+					break
+				}
+			}
+			_ = rc.Close()
+			docXML = sb.String()
+		}
+	}
+	for _, must := range []string{
+		`<m:acc><m:accPr><m:chr m:val="&#x0302;"/></m:accPr><m:e>`,
+		`<m:acc><m:accPr><m:chr m:val="&#x0304;"/></m:accPr><m:e>`,
+		`<m:acc><m:accPr><m:chr m:val="&#x20D7;"/></m:accPr><m:e>`,
+		`<m:acc><m:accPr><m:chr m:val="&#x0303;"/></m:accPr><m:e>`,
+		`<m:bar><m:barPr><m:pos m:val="top"/></m:barPr><m:e>`,
+		`\customop(`,
+		`\unknown`,
+		`<m:sSup>`,
+	} {
+		if !strings.Contains(docXML, must) {
+			t.Fatalf("FIN-F012: expected %s in document.xml:\n%s", must, docXML)
+		}
+	}
+
+	extracted, err := multimodal.ExtractDocx(docxBytes)
+	if err != nil {
+		t.Fatalf("ExtractDocx round-trip: %v", err)
+	}
+	for _, want := range []string{"hat(x)", "bar(y)", "overline(x+y)", "vec(v)", "tilde(z)", `\customop(w)`, `\unknown`, "mc^2"} {
+		if !strings.Contains(extracted, want) {
+			t.Fatalf("FIN-F012: expected ExtractDocx round-trip %q, got:\n%s", want, extracted)
+		}
+	}
+}

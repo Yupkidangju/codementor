@@ -24,7 +24,8 @@
   import type { Status as BrowserStatus } from '../../bindings/codementor/internal/browser/models.js';
   import type { LegacyRemoteHistoryCandidate } from '../../bindings/codementor/internal/app/models.js';
   import type { SecretStatus, SlotStatus } from '../../bindings/codementor/internal/secret/models.js';
-  import type { SkillDraft, SkillMeta } from '../../bindings/codementor/internal/skills/models.js';
+  import type { SkillDraft, SkillMeta, SkillResourceMeta } from '../../bindings/codementor/internal/skills/models.js';
+  import { shouldApplyModelFetch } from '../lib/asyncGuard.js';
   import {
     bridge,
     extractErrorMessage,
@@ -58,7 +59,7 @@
     onStatusesUpdated: (statuses: SecretStatus[]) => void;
     onSearchStatusesUpdated: (statuses: SlotStatus[]) => void;
     onSkillsUpdated: (skills: SkillMeta[]) => void;
-    onOpenSkillAuthor: (draft: SkillDraft | null, editingExisting: boolean) => void;
+    onOpenSkillAuthor: (draft: SkillDraft | null, editingExisting: boolean, existingResources?: SkillResourceMeta[]) => void;
     onWorkspaceDisconnected?: () => void;
     onBusyChange?: (busy: boolean) => void;
     onVaultCleared: () => void;
@@ -335,16 +336,22 @@
     ovReasoning = ov?.supportsReasoning ?? prof?.supportsReasoning ?? false;
   }
 
+  let modelFetchSeq = 0;
+
   function switchProvider(p: ProviderID) {
+    modelFetchSeq++;
     selectedProvider = p;
     rawKeyInput = '';
     errMsg = '';
     infoMsg = '';
+    busy = false;
     syncProviderFields(p);
   }
 
   async function saveKeyAndFetch() {
     if (!rawKeyInput.trim() || busy) return;
+    const targetProvider = selectedProvider;
+    const fetchSeq = ++modelFetchSeq;
     busy = true;
     errMsg = '';
     infoMsg = '';
@@ -352,41 +359,85 @@
     // Immediately wipe input state in WebView memory before awaiting IPC.
     rawKeyInput = '';
     try {
-      await bridge.config.SetProviderAPIKey(selectedProvider, keyToSubmit, baseURLInput);
+      await bridge.config.SetProviderAPIKey(targetProvider, keyToSubmit, baseURLInput);
       const [statuses, updatedCfg] = await Promise.all([
         bridge.config.GetSecretStatuses(),
         bridge.config.GetConfig(),
       ]);
       onStatusesUpdated(statuses ?? []);
       onConfigUpdated(updatedCfg);
-      infoMsg = 'DPAPI 암호화 저장 완료. 모델 목록을 불러오는 중...';
-      await fetchModelsInternal();
+      if (
+        shouldApplyModelFetch({
+          fetchSeq,
+          currentFetchSeq: modelFetchSeq,
+          reqProvider: targetProvider,
+          activeProvider: selectedProvider,
+        })
+      ) {
+        infoMsg = 'DPAPI 암호화 저장 완료. 모델 목록을 불러오는 중...';
+      }
+      await fetchModelsInternal(targetProvider, fetchSeq);
     } catch (err) {
-      errMsg = extractErrorMessage(err);
+      if (
+        shouldApplyModelFetch({
+          fetchSeq,
+          currentFetchSeq: modelFetchSeq,
+          reqProvider: targetProvider,
+          activeProvider: selectedProvider,
+        })
+      ) {
+        errMsg = extractErrorMessage(err);
+      }
     } finally {
-      busy = false;
+      if (fetchSeq === modelFetchSeq) {
+        busy = false;
+      }
     }
   }
 
   async function deleteKey() {
     if (busy) return;
+    const targetProvider = selectedProvider;
+    const actionSeq = ++modelFetchSeq;
     busy = true;
     errMsg = '';
     infoMsg = '';
     try {
-      await bridge.config.DeleteProviderAPIKey(selectedProvider);
+      await bridge.config.DeleteProviderAPIKey(targetProvider);
       const statuses = await bridge.config.GetSecretStatuses();
       onStatusesUpdated(statuses ?? []);
-      infoMsg = '저장된 키를 삭제했습니다.';
+      if (
+        shouldApplyModelFetch({
+          fetchSeq: actionSeq,
+          currentFetchSeq: modelFetchSeq,
+          reqProvider: targetProvider,
+          activeProvider: selectedProvider,
+        })
+      ) {
+        infoMsg = '저장된 키를 삭제했습니다.';
+      }
     } catch (err) {
-      errMsg = extractErrorMessage(err);
+      if (
+        shouldApplyModelFetch({
+          fetchSeq: actionSeq,
+          currentFetchSeq: modelFetchSeq,
+          reqProvider: targetProvider,
+          activeProvider: selectedProvider,
+        })
+      ) {
+        errMsg = extractErrorMessage(err);
+      }
     } finally {
-      busy = false;
+      if (actionSeq === modelFetchSeq) {
+        busy = false;
+      }
     }
   }
 
   async function fetchModels() {
     if (busy) return;
+    const targetProvider = selectedProvider;
+    const fetchSeq = ++modelFetchSeq;
     busy = true;
     errMsg = '';
     infoMsg = '';
@@ -397,23 +448,45 @@
         media: config.media,
         endpoints: {
           ...config.endpoints,
-          [selectedProvider]: baseURLInput,
+          [targetProvider]: baseURLInput,
         },
         autoLoadWorkspaceRules,
       });
       onConfigUpdated(updatedCfg);
-      await fetchModelsInternal();
+      await fetchModelsInternal(targetProvider, fetchSeq);
     } catch (err) {
-      errMsg = extractErrorMessage(err);
+      if (
+        shouldApplyModelFetch({
+          fetchSeq,
+          currentFetchSeq: modelFetchSeq,
+          reqProvider: targetProvider,
+          activeProvider: selectedProvider,
+        })
+      ) {
+        errMsg = extractErrorMessage(err);
+      }
     } finally {
-      busy = false;
+      if (fetchSeq === modelFetchSeq) {
+        busy = false;
+      }
     }
   }
 
-  async function fetchModelsInternal() {
-    const models = (await bridge.config.FetchModels(selectedProvider)) ?? [];
+  async function fetchModelsInternal(targetProvider: ProviderID, fetchSeq: number) {
+    const models = (await bridge.config.FetchModels(targetProvider)) ?? [];
     const latestCache = await bridge.config.GetModelCache();
+    // Always persist latest cache in background even if the user switched provider tabs (A15-DBG-002).
     onCacheUpdated(latestCache);
+    if (
+      !shouldApplyModelFetch({
+        fetchSeq,
+        currentFetchSeq: modelFetchSeq,
+        reqProvider: targetProvider,
+        activeProvider: selectedProvider,
+      })
+    ) {
+      return;
+    }
     if (models.length > 0 && !models.some((m) => m.id === selectedModelID)) {
       selectedModelID = models[0].id;
     }
@@ -721,7 +794,8 @@
           valid: det.meta.valid,
           validationErrors: det.meta.validationError ? [det.meta.validationError] : null,
         },
-        true
+        true,
+        det.resources ?? []
       );
     } catch (err) {
       errMsg = extractErrorMessage(err);
@@ -1298,15 +1372,23 @@
           <label class="field">
             <span class="field-lbl">모델 목록 ({currentModels.length}개)</span>
             <select
+              title={selectedSpec ? `${selectedSpec.displayName || selectedModelID} (${selectedModelID})` : selectedModelID}
+              aria-describedby="settings-model-identity"
               bind:value={selectedModelID}
               onchange={() =>
                 syncOverrideFromModel(currentModels.find((m) => m.id === selectedModelID) ?? null)}
             >
               {#each currentModels as m (m.id)}
-                <option value={m.id}>{m.displayName} ({m.id})</option>
+                <option value={m.id}>{m.displayName && m.displayName !== m.id ? `${m.displayName} (${m.id})` : m.id}</option>
               {/each}
             </select>
           </label>
+          <div id="settings-model-identity" class="model-identity mono">
+            {#if selectedSpec?.displayName && selectedSpec.displayName !== selectedModelID}
+              <span>{selectedSpec.displayName}</span>
+            {/if}
+            <span>{selectedModelID}</span>
+          </div>
         {/if}
 
         {#if selectedSpec}
@@ -2293,7 +2375,7 @@
     top: 0;
     right: 0;
     bottom: 0;
-    width: min(370px, 88vw);
+    width: min(480px, calc(100vw - 16px));
     z-index: 50;
     background: var(--bg-surface);
     border-left: 1px solid var(--border-strong);
@@ -2338,17 +2420,42 @@
   }
 
   .settings-tab {
-    height: 32px;
-    padding: 0 2px;
+    min-height: 32px;
+    padding: 6px 8px;
     border: 0;
     border-right: 1px solid var(--border-hairline);
     border-radius: 0;
     background: transparent;
-    font-size: 10.5px;
+    font-size: 11.5px;
     color: var(--ink-secondary);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  @media (max-width: 400px) {
+    .settings-tabs {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+
+    .settings-tab:nth-child(3n) {
+      border-right: 0;
+    }
+
+    .settings-tab:nth-child(-n+3) {
+      border-bottom: 1px solid var(--border-hairline);
+    }
+  }
+
+  .model-identity {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    font-size: 11px;
+    line-height: 1.4;
+    color: var(--ink-secondary);
+    overflow-wrap: anywhere;
+    user-select: text;
   }
 
   .diag-path {
@@ -2418,6 +2525,8 @@
 
   .card-head {
     display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
     align-items: center;
     justify-content: space-between;
     font-size: 12px;

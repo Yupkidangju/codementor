@@ -499,7 +499,8 @@ func TestVerifyRootAccessibleAndGitIgnoreSafety(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// SEC-F007: Oversized .gitignore (> 512 KiB) must be bounded cleanly without unbounded read.
+	// SEC-F007 + A15-SEC-002: Oversized .gitignore (> 512 KiB) must be bounded cleanly without OOM
+	// and fail-closed on the unverified root scope while exposing GitIgnoreWarning.
 	var gi strings.Builder
 	gi.WriteString("ignored_head.txt\n")
 	gi.WriteString(strings.Repeat("# comment padding line for gitignore limit check\n", 14000)) // > 512 KiB
@@ -517,11 +518,27 @@ func TestVerifyRootAccessibleAndGitIgnoreSafety(t *testing.T) {
 	if err := ws.VerifyRootAccessible(); err != nil {
 		t.Fatalf("expected valid root accessible, got: %v", err)
 	}
-	if _, ok := ws.FindEntry("ignored_head.txt"); ok {
-		t.Fatal("expected ignored_head.txt within 512KiB prefix to be ignored")
+	sum := ws.Summary()
+	if sum.GitIgnoreWarning == "" {
+		t.Fatal("A15-SEC-002: expected GitIgnoreWarning when root .gitignore exceeds 512 KiB limit")
 	}
-	if _, ok := ws.FindEntry("ignored_tail.txt"); !ok {
-		t.Fatal("expected ignored_tail.txt past 512KiB LimitReader bound not to be matched")
+	if sum.TotalFiles != 0 {
+		t.Fatalf("A15-SEC-002: expected unverified root scope to exclude subtree from index, got TotalFiles=%d", sum.TotalFiles)
+	}
+	if _, ok := ws.FindEntry("ignored_head.txt"); ok {
+		t.Fatal("expected ignored_head.txt excluded under unverified root scope")
+	}
+	if _, ok := ws.FindEntry("ignored_tail.txt"); ok {
+		t.Fatal("A15-SEC-002: expected ignored_tail.txt excluded fail-closed past 512KiB limit")
+	}
+	if _, err := ws.ReadFileLines("ignored_tail.txt", 1, 5); !errors.Is(err, ErrDeniedPath) {
+		t.Fatalf("A15-SEC-002: expected ReadFileLines(ignored_tail.txt) denied fail-closed, got err=%v", err)
+	}
+	if _, err := ws.InspectAttachment("main.go"); !errors.Is(err, ErrDeniedPath) {
+		t.Fatalf("A15-SEC-002: expected InspectAttachment under unverified root denied fail-closed, got err=%v", err)
+	}
+	if _, _, err := ws.SearchText(context.Background(), "package", ""); !errors.Is(err, ErrDeniedPath) {
+		t.Fatalf("A15-SEC-002: expected SearchText under unverified root denied fail-closed, got err=%v", err)
 	}
 
 	// Replacing directory target or pointing to missing path must fail VerifyRootAccessible.
@@ -937,5 +954,258 @@ func TestNestedGitIgnoreAndAccurateTotalLinesAcrossEarlyByteCap(t *testing.T) {
 	}
 	if !longRes.Truncated || longRes.EndLine >= 200 || !longRes.TotalLinesKnown || longRes.TotalLines != 200 {
 		t.Fatalf("FIN-F015: expected Truncated=true EndLine<200 TotalLinesKnown=true TotalLines=200, got %+v", longRes)
+	}
+}
+
+func TestGitIgnoreGlobstarLongCommentsAndFailClosed256ScopeLimit(t *testing.T) {
+	// 1. A15-SEC-001: middle /**/, leading **/, trailing /**, long # comments (>64 KiB), and ! negation.
+	dir := t.TempDir()
+	mustWrite := func(rel, body string) {
+		t.Helper()
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var gi strings.Builder
+	gi.WriteString("private/**/hidden.txt\n")
+	gi.WriteString("# " + strings.Repeat("c", 70000) + "\n")
+	gi.WriteString("secret_after_comment.txt\n")
+	gi.WriteString("neg/**/drop.txt\n")
+	gi.WriteString("!neg/keep/drop.txt\n")
+	mustWrite(".gitignore", gi.String())
+
+	mustWrite("private/hidden.txt", "SECRET_DEPTH0")
+	mustWrite("private/a/hidden.txt", "SECRET_DEPTH1")
+	mustWrite("private/a/b/hidden.txt", "SECRET_DEPTH2")
+	mustWrite("private/a/allowed.txt", "ALLOWED_PRIVATE_CONTROL")
+	mustWrite("public/hidden.txt", "ALLOWED_PUBLIC_CONTROL")
+	mustWrite("secret_after_comment.txt", "SECRET_AFTER_LONG_COMMENT")
+	mustWrite("neg/sub/drop.txt", "DROPPED_NEG")
+	mustWrite("neg/keep/drop.txt", "KEPT_BY_NEGATION")
+
+	ws, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer ws.Close()
+
+	if sum := ws.Summary(); sum.GitIgnoreWarning != "" {
+		t.Fatalf("expected valid long-comment + globstar .gitignore to produce no warning, got %q", sum.GitIgnoreWarning)
+	}
+	for _, blocked := range []string{
+		"private/hidden.txt",
+		"private/a/hidden.txt",
+		"private/a/b/hidden.txt",
+		"secret_after_comment.txt",
+		"neg/sub/drop.txt",
+	} {
+		if _, ok := ws.FindEntry(blocked); ok {
+			t.Fatalf("A15-SEC-001: expected %s omitted from index", blocked)
+		}
+		if _, err := ws.ReadFileLines(blocked, 1, 5); !errors.Is(err, ErrDeniedPath) {
+			t.Fatalf("A15-SEC-001: expected ReadFileLines(%s) ErrDeniedPath, got %v", blocked, err)
+		}
+		if _, err := ws.InspectAttachment(blocked); !errors.Is(err, ErrDeniedPath) {
+			t.Fatalf("A15-SEC-001: expected InspectAttachment(%s) ErrDeniedPath, got %v", blocked, err)
+		}
+	}
+	for _, secretToken := range []string{"SECRET_DEPTH0", "SECRET_DEPTH1", "SECRET_DEPTH2", "SECRET_AFTER_LONG_COMMENT", "DROPPED_NEG"} {
+		hits, _, serr := ws.SearchText(context.Background(), secretToken, "")
+		if serr != nil || len(hits) != 0 {
+			t.Fatalf("A15-SEC-001: expected SearchText(%s) = 0 hits, got hits=%v err=%v", secretToken, hits, serr)
+		}
+	}
+	for _, allowed := range []string{"private/a/allowed.txt", "public/hidden.txt", "neg/keep/drop.txt"} {
+		if res, err := ws.ReadFileLines(allowed, 1, 5); err != nil || strings.TrimSpace(res.Content) == "" {
+			t.Fatalf("A15-SEC-001 control: expected %s readable, res=%+v err=%v", allowed, res, err)
+		}
+	}
+
+	// 2. Non-comment rule line > 64 KiB must fail closed on that scope and set GitIgnoreWarning.
+	badLineDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(badLineDir, ".gitignore"), []byte(strings.Repeat("x", 70000)+"\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(badLineDir, "payload.txt"), []byte("SHOULD_NOT_LEAK"), 0o600)
+	wsBadLine, err := Open(badLineDir)
+	if err != nil {
+		t.Fatalf("Open badLineDir: %v", err)
+	}
+	defer wsBadLine.Close()
+	if wsBadLine.Summary().GitIgnoreWarning == "" || wsBadLine.Summary().TotalFiles != 0 {
+		t.Fatalf("A15-SEC-002: expected fail-closed warning & 0 indexed files for >64KiB non-comment line, got %+v", wsBadLine.Summary())
+	}
+	if _, err := wsBadLine.ReadFileLines("payload.txt", 1, 5); !errors.Is(err, ErrDeniedPath) {
+		t.Fatalf("A15-SEC-002: expected payload.txt blocked fail-closed, got %v", err)
+	}
+
+	// 3. A15-SEC-002: 257 .gitignore scopes (p000..p256) => p255 enforced normally, p256 unverified & Fail-Closed.
+	dir257 := t.TempDir()
+	for i := 0; i <= 256; i++ {
+		sub := fmt.Sprintf("p%03d", i)
+		subPath := filepath.Join(dir257, sub)
+		if err := os.MkdirAll(subPath, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(subPath, ".gitignore"), []byte("secret.txt\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(subPath, "secret.txt"), []byte("TOP_SECRET_"+sub), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(subPath, "allowed.txt"), []byte("ALLOWED_"+sub), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ws257, err := Open(dir257)
+	if err != nil {
+		t.Fatalf("Open 257 scopes: %v", err)
+	}
+	defer ws257.Close()
+
+	sum257 := ws257.Summary()
+	if sum257.GitIgnoreWarning == "" || !strings.Contains(sum257.GitIgnoreWarning, "p256") {
+		t.Fatalf("A15-SEC-002: expected GitIgnoreWarning referencing p256, got %q", sum257.GitIgnoreWarning)
+	}
+	if _, ok := ws257.FindEntry("p256/secret.txt"); ok {
+		t.Fatal("A15-SEC-002: expected p256/secret.txt excluded from index")
+	}
+	if _, ok := ws257.FindEntry("p256/allowed.txt"); ok {
+		t.Fatal("A15-SEC-002: expected p256/allowed.txt excluded fail-closed under unverified scope p256")
+	}
+	if _, err := ws257.ReadFileLines("p256/secret.txt", 1, 5); !errors.Is(err, ErrDeniedPath) {
+		t.Fatalf("A15-SEC-002: expected direct ReadFileLines(p256/secret.txt) ErrDeniedPath, got %v", err)
+	}
+	if _, err := ws257.InspectAttachment("p256/secret.txt"); !errors.Is(err, ErrDeniedPath) {
+		t.Fatalf("A15-SEC-002: expected InspectAttachment(p256/secret.txt) ErrDeniedPath, got %v", err)
+	}
+	if _, _, err := ws257.SearchTextWithOptions(context.Background(), SearchTextOptions{Query: "TOP_SECRET", PathPrefix: "p256"}); !errors.Is(err, ErrDeniedPath) {
+		t.Fatalf("A15-SEC-002: expected SearchText(PathPrefix=p256) ErrDeniedPath, got %v", err)
+	}
+	if res, err := ws257.ReadFileLines("p255/allowed.txt", 1, 5); err != nil || !strings.Contains(res.Content, "ALLOWED_p255") {
+		t.Fatalf("A15-SEC-002 control: expected p255/allowed.txt readable, res=%+v err=%v", res, err)
+	}
+	if _, err := ws257.ReadFileLines("p255/secret.txt", 1, 5); !errors.Is(err, ErrDeniedPath) {
+		t.Fatalf("A15-SEC-002 control: expected p255/secret.txt blocked by p255/.gitignore, got %v", err)
+	}
+
+	// 4. On-demand ancestor verification when a path was skipped before Rescan checked its directory (MaxIndexedFiles truncation simulation).
+	dirTrunc := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(dirTrunc, "late", "nested"), 0o755)
+	_ = os.WriteFile(filepath.Join(dirTrunc, "late", "nested", "data.txt"), []byte("SENSITIVE_LATE"), 0o600)
+	wsTrunc, err := Open(dirTrunc)
+	if err != nil {
+		t.Fatalf("Open dirTrunc: %v", err)
+	}
+	defer wsTrunc.Close()
+	// Simulate an unvisited subtree from truncated Rescan, then drop an ignored rule + >64KiB invalid rule.
+	_ = os.WriteFile(filepath.Join(dirTrunc, "late", ".gitignore"), []byte("nested/\n"), 0o600)
+	wsTrunc.mu.Lock()
+	delete(wsTrunc.gitignore.checkedDirs, "late")
+	delete(wsTrunc.gitignore.checkedDirs, "late/nested")
+	wsTrunc.mu.Unlock()
+	if _, err := wsTrunc.ReadFileLines("late/nested/data.txt", 1, 5); !errors.Is(err, ErrDeniedPath) {
+		t.Fatalf("A15-SEC-002 on-demand: expected late/nested/data.txt blocked on-demand after ancestor inspection, got %v", err)
+	}
+}
+
+func TestGitIgnoreBasenameDoubleStarSubdirectory(t *testing.T) {
+	dir := t.TempDir()
+	mustWrite := func(rel, body string) {
+		t.Helper()
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	mustWrite(".gitignore", "report**.txt\nsingle*.txt\n/anchored**.txt\n")
+	paths := []string{
+		"report-root.txt",
+		"deep/report-child.txt",
+		"deep/single-child.txt",
+		"deep/public.txt",
+		"anchored-root.txt",
+		"deep/anchored-child.txt",
+	}
+	for _, rel := range paths {
+		mustWrite(rel, "MARKER_"+strings.ReplaceAll(rel, "/", "_")+"\n")
+	}
+
+	ws, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer ws.Close()
+
+	blockedPaths := []string{
+		"report-root.txt",
+		"deep/report-child.txt",
+		"deep/single-child.txt",
+		"anchored-root.txt",
+	}
+	allowedPaths := []string{
+		"deep/public.txt",
+		"deep/anchored-child.txt",
+	}
+
+	for _, rel := range blockedPaths {
+		if _, ok := ws.FindEntry(rel); ok {
+			t.Fatalf("A16-SEC-001: expected %s omitted from index", rel)
+		}
+		if _, err := ws.ReadFileLines(rel, 1, 5); !errors.Is(err, ErrDeniedPath) {
+			t.Fatalf("A16-SEC-001: expected ReadFileLines(%s) ErrDeniedPath, got %v", rel, err)
+		}
+		if _, err := ws.InspectAttachment(rel); !errors.Is(err, ErrDeniedPath) {
+			t.Fatalf("A16-SEC-001: expected InspectAttachment(%s) ErrDeniedPath, got %v", rel, err)
+		}
+		marker := "MARKER_" + strings.ReplaceAll(rel, "/", "_")
+		hits, _, serr := ws.SearchText(context.Background(), marker, "")
+		if serr != nil || len(hits) != 0 {
+			t.Fatalf("A16-SEC-001: expected SearchText(%s) = 0 hits, got hits=%v err=%v", marker, hits, serr)
+		}
+	}
+	for _, rel := range allowedPaths {
+		if _, ok := ws.FindEntry(rel); !ok {
+			t.Fatalf("A16-SEC-001 control: expected %s in index", rel)
+		}
+		if res, err := ws.ReadFileLines(rel, 1, 5); err != nil || !strings.Contains(res.Content, "MARKER_") {
+			t.Fatalf("A16-SEC-001 control: expected ReadFileLines(%s) readable, res=%+v err=%v", rel, res, err)
+		}
+		if _, err := ws.InspectAttachment(rel); err != nil {
+			t.Fatalf("A16-SEC-001 control: expected InspectAttachment(%s) allowed, got %v", rel, err)
+		}
+		marker := "MARKER_" + strings.ReplaceAll(rel, "/", "_")
+		hits, _, serr := ws.SearchText(context.Background(), marker, "")
+		if serr != nil || len(hits) != 1 || hits[0].RelPath != rel {
+			t.Fatalf("A16-SEC-001 control: expected SearchText(%s) 1 hit on %s, got hits=%v err=%v", marker, rel, hits, serr)
+		}
+	}
+
+	if _, lookErr := exec.LookPath("git"); lookErr == nil {
+		if out, err := exec.Command("git", "-C", dir, "init", "--quiet").CombinedOutput(); err != nil {
+			t.Fatalf("git init failed: %v: %s", err, string(out))
+		}
+		expectedIgnored := map[string]bool{
+			"report-root.txt":         true,
+			"deep/report-child.txt":   true,
+			"deep/single-child.txt":   true,
+			"anchored-root.txt":       true,
+			"deep/public.txt":         false,
+			"deep/anchored-child.txt": false,
+		}
+		for rel, wantIgnored := range expectedIgnored {
+			cmd := exec.Command("git", "-C", dir, "check-ignore", "--no-index", "--quiet", "--", rel)
+			gotIgnored := cmd.Run() == nil
+			if gotIgnored != wantIgnored {
+				t.Fatalf("git check-ignore(%s) = %v, want %v (parity mismatch)", rel, gotIgnored, wantIgnored)
+			}
+		}
 	}
 }

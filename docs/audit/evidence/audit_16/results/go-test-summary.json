@@ -1,0 +1,72 @@
+{
+  "packages": [
+    {
+      "Package": "codementor/internal/advisor",
+      "Elapsed": 2.7880000000000003
+    },
+    {
+      "Package": "codementor/internal/app",
+      "Elapsed": 13.441
+    },
+    {
+      "Package": "codementor/internal/browser",
+      "Elapsed": 23.097
+    },
+    {
+      "Package": "codementor/internal/export",
+      "Elapsed": 4.579
+    },
+    {
+      "Package": "codementor/internal/gitremote",
+      "Elapsed": 2.667
+    },
+    {
+      "Package": "codementor/internal/handoff",
+      "Elapsed": 1.991
+    },
+    {
+      "Package": "codementor/internal/llm",
+      "Elapsed": 2.376
+    },
+    {
+      "Package": "codementor/internal/llm/catalog",
+      "Elapsed": 2.658
+    },
+    {
+      "Package": "codementor/internal/llm/multimodal",
+      "Elapsed": 10.301
+    },
+    {
+      "Package": "codementor/internal/llm/providers",
+      "Elapsed": 2.672
+    },
+    {
+      "Package": "codementor/internal/search",
+      "Elapsed": 2.75
+    },
+    {
+      "Package": "codementor/internal/secret",
+      "Elapsed": 1.925
+    },
+    {
+      "Package": "codementor/internal/session",
+      "Elapsed": 2.282
+    },
+    {
+      "Package": "codementor/internal/skills",
+      "Elapsed": 3.274
+    },
+    {
+      "Package": "codementor/internal/workspace",
+      "Elapsed": 7.714
+    }
+  ],
+  "topLevelTestsPassed": 163,
+  "testsIncludingSubtestsPassed": 239,
+  "skipped": [],
+  "failed": [],
+  "nonJsonLines": [],
+  "privilegeOrSkipNotes": [
+    "    workspace_test.go:122: skipping OS symlink creation (likely requires Windows Developer Mode or privilege): symlink C:\\Users\\temp\\AppData\\Local\\Temp\\TestSymlinkEscapeBlockedByOsRoot739414219\\001\\outside_secret.txt C:\\Users\\temp\\AppData\\Local\\Temp\\TestSymlinkEscapeBlockedByOsRoot739414219\\001\\repo\\escape.txt: A required privilege is not held by the client.\n"
+  ]
+}

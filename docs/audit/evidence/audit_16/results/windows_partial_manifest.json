@@ -1,0 +1,55 @@
+{
+  "time": "2026-12-02T13:59:40.3349138+09:00",
+  "files": [
+    {
+      "name": "go-status.json",
+      "bytes": 92,
+      "sha256": "D6A69DD977AB1050B7BB4292E65487C7B26C8F66DBED4616661D1880D4809C48"
+    },
+    {
+      "name": "go-tests.jsonl",
+      "bytes": 440688,
+      "sha256": "D2507CCA8FDA5818E1122E84A22B882607A7970264087916E23B63436FFFA5C8"
+    },
+    {
+      "name": "go-vet.log",
+      "bytes": 0,
+      "sha256": "E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855"
+    },
+    {
+      "name": "targeted-status.json",
+      "bytes": 123,
+      "sha256": "087B5A0A48D507F0D119F7E09378BAF194BCC13FAC9BB48030C3F688302888E9"
+    },
+    {
+      "name": "targeted-probes.log",
+      "bytes": 5510,
+      "sha256": "9014F8AB9B72A47A2D3988D722A7B1BAA127875A1A41E8265443AA7F819B4A95"
+    },
+    {
+      "name": "workspace-probes.json",
+      "bytes": 4606,
+      "sha256": "DE939E28F19C4FB31FB28AAB6BFD9EAE2A58DF202C7D02D372D2D80DD286873C"
+    },
+    {
+      "name": "basename-probes.json",
+      "bytes": 2842,
+      "sha256": "2B487936AC9EE34D93AC5112F43BFA27F9BC73ED8EF957544CC9B17BEC4CE9B1"
+    },
+    {
+      "name": "frontend-check.log",
+      "bytes": 1450,
+      "sha256": "1E41019CEF4F1B047F6FA8352A3A8F8F3BDA66E680BE617A4C0FE22680A34B83"
+    },
+    {
+      "name": "candidate-delta-verification.json",
+      "bytes": 6204,
+      "sha256": "6E453B8FDD87624752C56E2976A44B6DD573B0842544AFBC8ACD33A1B3C833DD"
+    },
+    {
+      "name": "audit-evidence-layout-correction.json",
+      "bytes": 1058,
+      "sha256": "91770FE82BD586DA1E0FC00CA2E95B6DEECBB1BC85F866C8029FB47247B69DEE"
+    }
+  ]
+}

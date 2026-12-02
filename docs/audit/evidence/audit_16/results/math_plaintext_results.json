@@ -1,0 +1,49 @@
+{
+  "observation": "Exact unmodified frontend mathFormat.ts in snapshot16; Node v24.22.3",
+  "results": [
+    {
+      "tex": "x",
+      "plain": "x"
+    },
+    {
+      "tex": "\\hat{x}",
+      "plain": "hat(x)"
+    },
+    {
+      "tex": "\\bar{x}",
+      "plain": "bar(x)"
+    },
+    {
+      "tex": "\\overline{x}",
+      "plain": "overline(x)"
+    },
+    {
+      "tex": "\\vec{x}",
+      "plain": "vec(x)"
+    },
+    {
+      "tex": "\\frac{r}{s}",
+      "plain": "r/s"
+    },
+    {
+      "tex": "\\sqrt{n^2+z^2}",
+      "plain": "√(n²+z²)"
+    },
+    {
+      "tex": "\\underline{x+y}",
+      "plain": "underline(x+y)"
+    },
+    {
+      "tex": "\\hat{\\bar{x}}",
+      "plain": "hat(bar(x))"
+    },
+    {
+      "tex": "\\vec{x}_i",
+      "plain": "vec(x)ᵢ"
+    },
+    {
+      "tex": "\\unknown{x}",
+      "plain": "\\unknown(x)"
+    }
+  ]
+}
