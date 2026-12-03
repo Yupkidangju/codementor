@@ -83,7 +83,15 @@
       [ProviderID.ProviderOpenAICompat]: 'https://api.openai.com',
     },
     modelProfiles: {},
-    window: { width: 420, height: 680, alwaysOnTop: false, contentScalePct: 100 },
+    window: {
+      width: 1920,
+      height: 1080,
+      alwaysOnTop: false,
+      contentScalePct: 100,
+      layoutVersion: 2,
+      rightPanelWidth: 480,
+      rightPanelCollapsed: false,
+    },
     media: {
       maxUploadMiB: 200,
       inlineThresholdMiB: 15,
@@ -155,12 +163,66 @@
   let promptProfiles = $state<PromptProfile[]>([]);
   let turnPromptProfileId = $state<string>('builtin_default');
 
+  type PanelTab = Exclude<DrawerID, 'none'>;
+  const DEFAULT_RIGHT_PANEL_WIDTH = 480;
+  const MIN_RIGHT_PANEL_WIDTH = 400;
+  const MAX_RIGHT_PANEL_WIDTH = 680;
+  const MIN_LEFT_CANVAS_WIDTH = 520;
+  const SPLITTER_WIDTH = 4;
+
+  function clampRightPanelWidth(w: number): number {
+    if (!Number.isFinite(w) || w <= 0) return DEFAULT_RIGHT_PANEL_WIDTH;
+    return Math.max(MIN_RIGHT_PANEL_WIDTH, Math.min(MAX_RIGHT_PANEL_WIDTH, Math.round(w)));
+  }
+
+  let viewportWidth = $state(typeof window !== 'undefined' ? window.innerWidth : 1920);
+  let isWideLayout = $derived(viewportWidth >= 1024);
+  let rightPanelTab = $state<PanelTab>('sessions');
+  let rightPanelWidth = $state(DEFAULT_RIGHT_PANEL_WIDTH);
+  let rightPanelCollapsed = $state(false);
+  let isResizingPanel = $state(false);
+  let panelSaveSeq = 0;
+  let settingsTabSeq = $state(0);
+  let effectiveRightPanelWidth = $derived(
+    Math.max(
+      MIN_RIGHT_PANEL_WIDTH,
+      Math.min(
+        rightPanelWidth,
+        Math.max(MIN_RIGHT_PANEL_WIDTH, viewportWidth - MIN_LEFT_CANVAS_WIDTH - SPLITTER_WIDTH)
+      )
+    )
+  );
+
   let activeDrawer = $state<DrawerID>('none');
   let handoffDrawerRef = $state<{
     requestLeave: (actionFn: () => void) => void;
     handleEscape: (onAllowClose: () => void) => void;
+    dismissTransientOverlays?: () => void;
   } | null>(null);
   let settingsInitialTab = $state<SettingsTab>('model');
+
+  let wasWide = typeof window !== 'undefined' ? window.innerWidth >= 1024 : true;
+  $effect(() => {
+    if (isWideLayout && !wasWide) {
+      wasWide = true;
+      if (activeDrawer !== 'none') {
+        rightPanelTab = activeDrawer;
+        rightPanelCollapsed = false;
+        activeDrawer = 'none';
+      }
+    } else if (!isWideLayout && wasWide) {
+      wasWide = false;
+      if (
+        !rightPanelCollapsed &&
+        ((rightPanelTab === 'handoff' && workspace !== null && handoffDirty) ||
+          (rightPanelTab === 'settings' && settingsBusy))
+      ) {
+        activeDrawer = rightPanelTab;
+      } else {
+        activeDrawer = 'none';
+      }
+    }
+  });
   let skillAuthorOpen = $state(false);
   let skillAuthorDraft = $state<SkillDraft | null>(null);
   let skillAuthorEditingExisting = $state(false);
@@ -172,6 +234,8 @@
   let remoteModalInitSsh = $state<SSHHostKeyPrompt | null>(null);
   let remoteModalBusy = $state(false);
   let settingsBusy = $state(false);
+  let handoffDirty = $state(false);
+  let handoffSaving = $state(false);
   let gitProgress = $state<GitProgressEvent | null>(null);
   let gitSyncing = $state(false);
   let handoffDraft = $state<HandoffDraft | null>(null);
@@ -269,11 +333,13 @@
     serverBudget = null;
     handoffDraft = null;
     handoffOpenDocId = '';
+    handoffDirty = false;
+    handoffSaving = false;
     if (zoomVisual?.kind === 'image') {
       zoomVisual = null;
     }
     invalidateBrowserCaptures();
-    if (activeDrawer === 'files' || activeDrawer === 'handoff' || activeDrawer === 'sessions') {
+    if (!isWideLayout && (activeDrawer === 'files' || activeDrawer === 'handoff' || activeDrawer === 'sessions')) {
       activeDrawer = 'none';
     }
   }
@@ -685,6 +751,12 @@
           }
           return;
         }
+        if (isWideLayout) {
+          if (isHandoffCurrentlyOpen()) {
+            handoffDrawerRef?.dismissTransientOverlays?.();
+          }
+          return;
+        }
         if (activeDrawer !== 'none') {
           if (activeDrawer === 'settings' && settingsBusy) {
             return;
@@ -707,21 +779,37 @@
         void refreshPreviewMeta(attachedPaths);
       }
     };
+    const onResize = () => {
+      viewportWidth = window.innerWidth;
+    };
+    onResize();
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('focus', onFocus);
+    window.addEventListener('resize', onResize);
 
     return () => {
       unsub();
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('focus', onFocus);
+      window.removeEventListener('resize', onResize);
     };
   });
 
   async function bootstrapState() {
     inManualWorkspaceTransition = true;
     const opSeq = ++workspaceOpSeq;
+    const bootstrapErrs: string[] = [];
     try {
-      const [restored, cache, winState, profiles, sCaps, skillList, initBrowserSt] = await Promise.all([
+      const [
+        restoredRes,
+        cacheRes,
+        winStateRes,
+        profilesRes,
+        sCapsRes,
+        skillListRes,
+        initBrowserRes,
+        cfgRes,
+      ] = await Promise.allSettled([
         bridge.workspace.RestoreLastWorkspace(),
         bridge.config.GetModelCache(),
         bridge.window.GetWindowState(),
@@ -729,37 +817,86 @@
         bridge.search.GetSearchCapabilities(),
         bridge.skills.ListSkills(),
         bridge.browser.GetStatus(),
+        bridge.config.GetConfig(),
       ]);
-      const cfg = await bridge.config.GetConfig();
       if (opSeq !== workspaceOpSeq) return;
-      config = cfg;
-      applyBrowserStatus(initBrowserSt ?? null);
-      modelCache = cache ?? {};
-      alwaysOnTop = winState.alwaysOnTop;
-      contentScalePct = normalizeContentScale(winState.contentScalePct || cfg.window?.contentScalePct || 100);
-      promptProfiles = profiles ?? [];
-      searchCaps = sCaps ?? [];
-      applySkillsSnapshot(skillList ?? []);
+
+      let cfg = config;
+      if (cfgRes.status === 'fulfilled') {
+        cfg = cfgRes.value;
+        config = cfg;
+      } else {
+        bootstrapErrs.push(extractErrorMessage(cfgRes.reason));
+      }
+
+      if (initBrowserRes.status === 'fulfilled') {
+        applyBrowserStatus(initBrowserRes.value ?? null);
+      } else {
+        bootstrapErrs.push(extractErrorMessage(initBrowserRes.reason));
+      }
+
+      if (cacheRes.status === 'fulfilled') {
+        modelCache = cacheRes.value ?? {};
+      } else {
+        bootstrapErrs.push(extractErrorMessage(cacheRes.reason));
+      }
+
+      if (winStateRes.status === 'fulfilled') {
+        const winState = winStateRes.value;
+        alwaysOnTop = winState.alwaysOnTop;
+        contentScalePct = normalizeContentScale(winState.contentScalePct || cfg.window?.contentScalePct || 100);
+        rightPanelWidth = clampRightPanelWidth(
+          winState.rightPanelWidth ?? cfg.window?.rightPanelWidth ?? DEFAULT_RIGHT_PANEL_WIDTH
+        );
+        rightPanelCollapsed = Boolean(winState.rightPanelCollapsed ?? cfg.window?.rightPanelCollapsed ?? false);
+      } else {
+        alwaysOnTop = Boolean(cfg.window?.alwaysOnTop);
+        contentScalePct = normalizeContentScale(cfg.window?.contentScalePct || 100);
+        rightPanelWidth = clampRightPanelWidth(cfg.window?.rightPanelWidth ?? DEFAULT_RIGHT_PANEL_WIDTH);
+        rightPanelCollapsed = Boolean(cfg.window?.rightPanelCollapsed ?? false);
+        bootstrapErrs.push(extractErrorMessage(winStateRes.reason));
+      }
+
+      if (profilesRes.status === 'fulfilled') {
+        promptProfiles = profilesRes.value ?? [];
+      } else {
+        bootstrapErrs.push(extractErrorMessage(profilesRes.reason));
+      }
+
+      if (sCapsRes.status === 'fulfilled') {
+        searchCaps = sCapsRes.value ?? [];
+      } else {
+        bootstrapErrs.push(extractErrorMessage(sCapsRes.reason));
+      }
+
+      if (skillListRes.status === 'fulfilled') {
+        applySkillsSnapshot(skillListRes.value ?? []);
+      } else {
+        bootstrapErrs.push(extractErrorMessage(skillListRes.reason));
+      }
+
       syncTurnControlsFromConfig(cfg);
 
-      if (restored.connected && restored.summary) {
-        lastManualSync = { hash: restored.summary.workspaceHash, at: Date.now() };
-        await applyOpenedWorkspace(restored.summary, opSeq);
+      if (restoredRes.status === 'fulfilled') {
+        const restored = restoredRes.value;
+        if (restored.connected && restored.summary) {
+          lastManualSync = { hash: restored.summary.workspaceHash, at: Date.now() };
+          await applyOpenedWorkspace(restored.summary, opSeq);
+        } else {
+          clearWorkspaceUIState();
+          if (restored.clearedReason) {
+            errorBanner = restored.clearedReason;
+          }
+        }
       } else {
         clearWorkspaceUIState();
-        if (restored.clearedReason) {
-          errorBanner = restored.clearedReason;
-        }
+        bootstrapErrs.push(extractErrorMessage(restoredRes.reason));
+      }
+
+      if (!errorBanner && bootstrapErrs.length > 0) {
+        errorBanner = bootstrapErrs[0];
       }
     } catch (err) {
-      try {
-        const cfg = await bridge.config.GetConfig();
-        config = cfg;
-        contentScalePct = normalizeContentScale(cfg.window?.contentScalePct || 100);
-        syncTurnControlsFromConfig(cfg);
-      } catch {
-        // Keep defaultConfig if GetConfig itself failed.
-      }
       errorBanner = extractErrorMessage(err);
     } finally {
       if (opSeq === workspaceOpSeq) {
@@ -767,22 +904,32 @@
       }
     }
 
-    try {
-      const [lStatuses, sStatuses] = await Promise.all([
-        bridge.config.GetSecretStatuses(),
-        bridge.search.GetSearchStatuses(),
-      ]);
-      secretStatuses = lStatuses ?? [];
-      searchStatuses = sStatuses ?? [];
-      vaultCorruptError = '';
-    } catch (err) {
-      const msg = extractErrorMessage(err);
+    const [lStatusRes, sStatusRes] = await Promise.allSettled([
+      bridge.config.GetSecretStatuses(),
+      bridge.search.GetSearchStatuses(),
+    ]);
+    let vaultErr = '';
+    if (lStatusRes.status === 'fulfilled') {
+      secretStatuses = lStatusRes.value ?? [];
+    } else {
+      const msg = extractErrorMessage(lStatusRes.reason);
       if (msg.includes('corrupted') || msg.includes('cannot be decrypted')) {
-        vaultCorruptError = msg;
-      } else {
+        vaultErr = msg;
+      } else if (!errorBanner) {
         errorBanner = msg;
       }
     }
+    if (sStatusRes.status === 'fulfilled') {
+      searchStatuses = sStatusRes.value ?? [];
+    } else {
+      const msg = extractErrorMessage(sStatusRes.reason);
+      if (!vaultErr && (msg.includes('corrupted') || msg.includes('cannot be decrypted'))) {
+        vaultErr = msg;
+      } else if (!errorBanner) {
+        errorBanner = msg;
+      }
+    }
+    vaultCorruptError = vaultErr;
   }
 
   async function refreshWorkspaceSideData(wsHash: string, opSeq?: number) {
@@ -871,7 +1018,21 @@
     }
   }
 
-  async function selectWorkspace() {
+  function guardHandoffBeforeWorkspaceChange(actionFn: () => void) {
+    if (handoffSaving) return;
+    if (workspace !== null && handoffDirty) {
+      navigatePanel('handoff');
+      if (handoffDrawerRef) {
+        handoffDrawerRef.requestLeave(actionFn);
+      } else {
+        actionFn();
+      }
+      return;
+    }
+    actionFn();
+  }
+
+  async function doSelectWorkspace() {
     if (isBusy) return;
     errorBanner = '';
     inManualWorkspaceTransition = true;
@@ -893,7 +1054,14 @@
     }
   }
 
-  async function openRecentWorkspace(path: string) {
+  function selectWorkspace() {
+    if (isBusy) return;
+    guardHandoffBeforeWorkspaceChange(() => {
+      void doSelectWorkspace();
+    });
+  }
+
+  async function doOpenRecentWorkspace(path: string) {
     if (isBusy) return;
     errorBanner = '';
     inManualWorkspaceTransition = true;
@@ -917,7 +1085,14 @@
     }
   }
 
-  async function closeWorkspace() {
+  function openRecentWorkspace(path: string) {
+    if (isBusy) return;
+    guardHandoffBeforeWorkspaceChange(() => {
+      void doOpenRecentWorkspace(path);
+    });
+  }
+
+  async function doCloseWorkspace() {
     if (!workspace || isBusy) return;
     errorBanner = '';
     inManualWorkspaceTransition = true;
@@ -934,6 +1109,13 @@
         inManualWorkspaceTransition = false;
       }
     }
+  }
+
+  function closeWorkspace() {
+    if (!workspace || isBusy) return;
+    guardHandoffBeforeWorkspaceChange(() => {
+      void doCloseWorkspace();
+    });
   }
 
   async function handleRemoteOpened(sum: WorkspaceSummary) {
@@ -954,14 +1136,17 @@
   }
 
   function openRemoteModalFresh() {
-    gitProgress = null;
-    remoteModalInitUrl = '';
-    remoteModalInitBranch = '';
-    remoteModalInitSsh = null;
-    remoteModalOpen = true;
+    if (isBusy || gitSyncing) return;
+    guardHandoffBeforeWorkspaceChange(() => {
+      gitProgress = null;
+      remoteModalInitUrl = '';
+      remoteModalInitBranch = '';
+      remoteModalInitSsh = null;
+      remoteModalOpen = true;
+    });
   }
 
-  async function openRecentRemote(url: string, branch: string) {
+  async function doOpenRecentRemote(url: string, branch: string) {
     if (isBusy || gitSyncing) return;
     errorBanner = '';
     gitSyncing = true;
@@ -1003,6 +1188,13 @@
     }
   }
 
+  function openRecentRemote(url: string, branch: string) {
+    if (isBusy || gitSyncing) return;
+    guardHandoffBeforeWorkspaceChange(() => {
+      void doOpenRecentRemote(url, branch);
+    });
+  }
+
   async function syncCurrentRemoteRepo() {
     if (!workspace || isBusy || gitSyncing) return;
     errorBanner = '';
@@ -1031,7 +1223,7 @@
     }
   }
 
-  async function switchRemoteBranch(branch: string) {
+  async function doSwitchRemoteBranch(branch: string) {
     if (!workspace || isBusy || gitSyncing) return;
     errorBanner = '';
     gitSyncing = true;
@@ -1066,6 +1258,13 @@
         inManualWorkspaceTransition = false;
       }
     }
+  }
+
+  function switchRemoteBranch(branch: string) {
+    if (!workspace || isBusy || gitSyncing) return;
+    guardHandoffBeforeWorkspaceChange(() => {
+      void doSwitchRemoteBranch(branch);
+    });
   }
 
   async function retryLegacyMigration() {
@@ -1125,6 +1324,8 @@
     skillDraftsByMsg = {};
     handoffDraft = null;
     handoffOpenDocId = '';
+    handoffDirty = false;
+    handoffSaving = false;
     const cfg = await bridge.config.GetConfig();
     if (opSeq !== undefined && opSeq !== workspaceOpSeq) return;
     config = cfg;
@@ -1319,6 +1520,13 @@
       const next = !alwaysOnTop;
       await bridge.window.SetAlwaysOnTop(next);
       alwaysOnTop = next;
+      config = {
+        ...config,
+        window: {
+          ...config.window,
+          alwaysOnTop: next,
+        },
+      };
     } catch (err) {
       errorBanner = extractErrorMessage(err);
     }
@@ -1345,35 +1553,157 @@
     }
   }
 
-  function navigateDrawer(next: DrawerID, beforeOpen?: () => void) {
+  async function persistPanelLayout(nextWidth: number, nextCollapsed: boolean) {
+    const clampedW = clampRightPanelWidth(nextWidth);
+    const seq = ++panelSaveSeq;
+    try {
+      const st = await bridge.window.SavePanelLayout(clampedW, nextCollapsed);
+      if (seq === panelSaveSeq) {
+        rightPanelWidth = clampRightPanelWidth(st.rightPanelWidth);
+        rightPanelCollapsed = Boolean(st.rightPanelCollapsed);
+      }
+    } catch (err) {
+      errorBanner = extractErrorMessage(err);
+    }
+  }
+
+  function handleSplitterPointerDown(ev: PointerEvent) {
+    if (ev.button !== 0 || !isWideLayout || rightPanelCollapsed) return;
+    ev.preventDefault();
+    const target = ev.currentTarget as HTMLElement | null;
+    target?.setPointerCapture?.(ev.pointerId);
+    const startX = ev.clientX;
+    const startW = effectiveRightPanelWidth;
+    isResizingPanel = true;
+
+    const onMove = (moveEv: PointerEvent) => {
+      const delta = startX - moveEv.clientX;
+      const maxAllowed = Math.min(
+        MAX_RIGHT_PANEL_WIDTH,
+        Math.max(MIN_RIGHT_PANEL_WIDTH, window.innerWidth - MIN_LEFT_CANVAS_WIDTH - SPLITTER_WIDTH)
+      );
+      rightPanelWidth = Math.max(MIN_RIGHT_PANEL_WIDTH, Math.min(maxAllowed, Math.round(startW + delta)));
+    };
+
+    const finish = () => {
+      if (!isResizingPanel) return;
+      isResizingPanel = false;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', finish);
+      window.removeEventListener('pointercancel', finish);
+      void persistPanelLayout(rightPanelWidth, rightPanelCollapsed);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', finish);
+    window.addEventListener('pointercancel', finish);
+  }
+
+  function resetSplitterWidth() {
+    rightPanelWidth = DEFAULT_RIGHT_PANEL_WIDTH;
+    void persistPanelLayout(DEFAULT_RIGHT_PANEL_WIDTH, rightPanelCollapsed);
+  }
+
+  function handleSplitterKeyDown(ev: KeyboardEvent) {
+    if (!isWideLayout || rightPanelCollapsed) return;
+    const maxAllowed = Math.min(
+      MAX_RIGHT_PANEL_WIDTH,
+      Math.max(MIN_RIGHT_PANEL_WIDTH, viewportWidth - MIN_LEFT_CANVAS_WIDTH - SPLITTER_WIDTH)
+    );
+    if (ev.key === 'ArrowLeft') {
+      ev.preventDefault();
+      rightPanelWidth = Math.min(maxAllowed, effectiveRightPanelWidth + 20);
+      void persistPanelLayout(rightPanelWidth, rightPanelCollapsed);
+    } else if (ev.key === 'ArrowRight') {
+      ev.preventDefault();
+      rightPanelWidth = Math.max(MIN_RIGHT_PANEL_WIDTH, effectiveRightPanelWidth - 20);
+      void persistPanelLayout(rightPanelWidth, rightPanelCollapsed);
+    } else if (ev.key === 'Home') {
+      ev.preventDefault();
+      resetSplitterWidth();
+    }
+  }
+
+  function isSettingsCurrentlyOpen(): boolean {
+    if (isWideLayout) {
+      return !rightPanelCollapsed && rightPanelTab === 'settings';
+    }
+    return activeDrawer === 'settings';
+  }
+
+  function isHandoffCurrentlyOpen(): boolean {
+    if (isWideLayout) {
+      return !rightPanelCollapsed && rightPanelTab === 'handoff';
+    }
+    return activeDrawer === 'handoff';
+  }
+
+  let dockLockReason = $derived(
+    isSettingsCurrentlyOpen() && settingsBusy
+      ? '설정 작업(모델 조회/저장) 완료 후 이동할 수 있습니다'
+      : isHandoffCurrentlyOpen() && handoffSaving
+        ? 'Hand-off 문서 저장 완료 후 이동할 수 있습니다'
+        : ''
+  );
+
+  function isDockTabLocked(tab: DrawerID): boolean {
+    if (isSettingsCurrentlyOpen() && tab !== 'settings' && settingsBusy) return true;
+    if (isHandoffCurrentlyOpen() && tab !== 'handoff' && handoffSaving) return true;
+    return false;
+  }
+
+  function navigatePanel(next: DrawerID, beforeOpen?: () => void) {
     const apply = () => {
       beforeOpen?.();
+      if (isWideLayout) {
+        if (next === 'none') {
+          if (!rightPanelCollapsed) {
+            rightPanelCollapsed = true;
+            void persistPanelLayout(rightPanelWidth, true);
+          }
+          return;
+        }
+        rightPanelTab = next;
+        if (rightPanelCollapsed) {
+          rightPanelCollapsed = false;
+          void persistPanelLayout(rightPanelWidth, false);
+        }
+        return;
+      }
       activeDrawer = next;
     };
-    if (activeDrawer === 'settings' && next !== 'settings' && settingsBusy) {
+    if (isSettingsCurrentlyOpen() && next !== 'settings' && settingsBusy) {
       return;
     }
-    if (activeDrawer === 'handoff' && next !== 'handoff') {
-      if (handoffDrawerRef) {
-        handoffDrawerRef.requestLeave(apply);
-      }
+    if (isHandoffCurrentlyOpen() && next !== 'handoff' && handoffSaving) {
       return;
     }
     apply();
   }
 
+  function toggleRightPanelCollapsed() {
+    if (!isWideLayout) return;
+    if (rightPanelCollapsed) {
+      rightPanelCollapsed = false;
+      void persistPanelLayout(rightPanelWidth, false);
+      return;
+    }
+    navigatePanel('none');
+  }
+
   function toggleDrawer(drawer: DrawerID) {
+    if (isWideLayout) {
+      navigatePanel(drawer);
+      return;
+    }
     const target: DrawerID = activeDrawer === drawer ? 'none' : drawer;
-    navigateDrawer(target, () => {
-      if (target === 'settings' && activeDrawer !== 'settings') {
-        settingsInitialTab = 'model';
-      }
-    });
+    navigatePanel(target);
   }
 
   function openSettingsTab(tab: SettingsTab) {
-    navigateDrawer('settings', () => {
+    navigatePanel('settings', () => {
       settingsInitialTab = tab;
+      settingsTabSeq += 1;
     });
   }
 
@@ -1840,10 +2170,12 @@
 
   async function draftHandoff(messageId: string) {
     if (!activeSession) return;
+    if (isSettingsCurrentlyOpen() && settingsBusy) return;
     try {
       const draft = await bridge.handoff.DraftHandoffFromSession(activeSession.sessionId, messageId);
-      handoffDraft = draft;
-      activeDrawer = 'handoff';
+      navigatePanel('handoff', () => {
+        handoffDraft = draft;
+      });
     } catch (err) {
       errorBanner = extractErrorMessage(err);
     }
@@ -1978,236 +2310,405 @@
   }
 
   function openHandoffDoc(docId: string) {
-    handoffOpenDocId = docId;
-    activeDrawer = 'handoff';
+    navigatePanel('handoff', () => {
+      handoffOpenDocId = docId;
+    });
   }
 </script>
 
-<main class="shell" style={`--content-scale: ${contentScalePct / 100};`}>
-  <HeaderBar
-    {activeDrawer}
-    {alwaysOnTop}
-    hasWorkspace={workspace !== null}
-    handoffCount={handoffDocs.length}
-    sessionCount={sessions.length}
-    {isLocalEndpoint}
-    onTogglePin={togglePin}
-    onToggleDrawer={toggleDrawer}
-  />
+<main
+  class="shell"
+  class:is-wide={isWideLayout}
+  class:is-resizing={isResizingPanel}
+  style={`--content-scale: ${contentScalePct / 100};`}
+>
+  <div class="workbench-body" class:is-wide={isWideLayout}>
+    <section class="chat-pane" class:is-wide-canvas={isWideLayout}>
+      {#if isWideLayout}
+        <HeaderBar
+          layoutMode="wide"
+          {activeDrawer}
+          {alwaysOnTop}
+          hasWorkspace={workspace !== null}
+          handoffCount={handoffDocs.length}
+          {handoffDirty}
+          sessionCount={sessions.length}
+          {isLocalEndpoint}
+          {contentScalePct}
+          {rightPanelCollapsed}
+          rightPanelLocked={Boolean(dockLockReason)}
+          onChangeContentScale={changeContentScale}
+          onTogglePin={togglePin}
+          onToggleDrawer={toggleDrawer}
+          onToggleRightPanel={toggleRightPanelCollapsed}
+        >
+          <WorkspaceStrip
+            layoutMode="wide"
+            {workspace}
+            disabled={isBusy || gitSyncing}
+            syncing={gitSyncing}
+            autoLoadWorkspaceRules={config.autoLoadWorkspaceRules}
+            onSelectWorkspace={selectWorkspace}
+            onOpenRemoteModal={openRemoteModalFresh}
+            onSyncRemoteRepo={syncCurrentRemoteRepo}
+            onSwitchRemoteBranch={switchRemoteBranch}
+            onCloseWorkspace={closeWorkspace}
+            onOpenSettings={() => openSettingsTab('general')}
+          />
+          <LocalPreviewBanner
+            layoutMode="wide"
+            status={browserStatus}
+            onDisconnect={() => void disconnectBrowser()}
+          />
+        </HeaderBar>
+      {:else}
+        <HeaderBar
+          layoutMode="compact"
+          {activeDrawer}
+          {alwaysOnTop}
+          hasWorkspace={workspace !== null}
+          handoffCount={handoffDocs.length}
+          {handoffDirty}
+          sessionCount={sessions.length}
+          {isLocalEndpoint}
+          onTogglePin={togglePin}
+          onToggleDrawer={toggleDrawer}
+        />
 
-  <WorkspaceStrip
-    {workspace}
-    disabled={isBusy || gitSyncing}
-    syncing={gitSyncing}
-    autoLoadWorkspaceRules={config.autoLoadWorkspaceRules}
-    onSelectWorkspace={selectWorkspace}
-    onOpenRemoteModal={openRemoteModalFresh}
-    onSyncRemoteRepo={syncCurrentRemoteRepo}
-    onSwitchRemoteBranch={switchRemoteBranch}
-    onCloseWorkspace={closeWorkspace}
-    onOpenSettings={() => openSettingsTab('general')}
-  />
+        <WorkspaceStrip
+          layoutMode="compact"
+          {workspace}
+          disabled={isBusy || gitSyncing}
+          syncing={gitSyncing}
+          autoLoadWorkspaceRules={config.autoLoadWorkspaceRules}
+          onSelectWorkspace={selectWorkspace}
+          onOpenRemoteModal={openRemoteModalFresh}
+          onSyncRemoteRepo={syncCurrentRemoteRepo}
+          onSwitchRemoteBranch={switchRemoteBranch}
+          onCloseWorkspace={closeWorkspace}
+          onOpenSettings={() => openSettingsTab('general')}
+        />
 
-  <LocalPreviewBanner status={browserStatus} onDisconnect={() => void disconnectBrowser()} />
+        <LocalPreviewBanner
+          layoutMode="compact"
+          status={browserStatus}
+          onDisconnect={() => void disconnectBrowser()}
+        />
+      {/if}
 
-  <ChatControlTelemetryBar
-    {config}
-    {modelCache}
-    {secretStatuses}
-    selectedProvider={turnProvider}
-    selectedModelId={turnModelId}
-    selectedReasoning={turnReasoning}
-    activeSpec={turnSpec}
-    effectiveInputLimit={turnEffectiveInputLimit}
-    sessionUsage={activeSession?.sessionUsage ?? null}
-    pinnedProjectMapToks={activeSession?.pinnedProjectMapToks ?? 0}
-    pinnedWorkspaceRulesToks={activeSession?.pinnedWorkspaceRulesToks ?? 0}
-    {promptProfiles}
-    selectedPromptProfileId={turnPromptProfileId}
-    {searchCaps}
-    {searchStatuses}
-    {skills}
-    {browserStatus}
-    recentLocalPreviews={config.recentLocalPreviews ?? []}
-    {contentScalePct}
-    disabled={isBusy}
-    onSelectModel={(prov, mid) => {
-      turnProvider = prov;
-      turnModelId = mid;
-      serverBudget = null;
-      attachmentOpSeq++;
-      void refreshPreviewMeta(attachedPaths);
-    }}
-    onSelectReasoning={(lvl) => (turnReasoning = lvl)}
-    onSelectPromptProfile={selectPromptProfile}
-    onSelectSearchEngine={selectSearchEngine}
-    onToggleSkill={toggleSkillGlobal}
-    onSetBrowserMode={setBrowserMode}
-    onDisconnectBrowser={disconnectBrowser}
-    onTestLocalPreview={testLocalPreview}
-    onOpenSearchSettings={() => openSettingsTab('search')}
-    onOpenBrowserSettings={() => openSettingsTab('browser')}
-    onChangeContentScale={changeContentScale}
-    onOpenSkillsSettings={() => openSettingsTab('skills')}
-    onOpenSettings={() => openSettingsTab('model')}
-  />
+      <ChatControlTelemetryBar
+        layoutMode={isWideLayout ? 'wide' : 'compact'}
+        {config}
+        {modelCache}
+        {secretStatuses}
+        selectedProvider={turnProvider}
+        selectedModelId={turnModelId}
+        selectedReasoning={turnReasoning}
+        activeSpec={turnSpec}
+        effectiveInputLimit={turnEffectiveInputLimit}
+        sessionUsage={activeSession?.sessionUsage ?? null}
+        pinnedProjectMapToks={activeSession?.pinnedProjectMapToks ?? 0}
+        pinnedWorkspaceRulesToks={activeSession?.pinnedWorkspaceRulesToks ?? 0}
+        {promptProfiles}
+        selectedPromptProfileId={turnPromptProfileId}
+        {searchCaps}
+        {searchStatuses}
+        {skills}
+        {browserStatus}
+        recentLocalPreviews={config.recentLocalPreviews ?? []}
+        {contentScalePct}
+        disabled={isBusy}
+        onSelectModel={(prov, mid) => {
+          turnProvider = prov;
+          turnModelId = mid;
+          serverBudget = null;
+          attachmentOpSeq++;
+          void refreshPreviewMeta(attachedPaths);
+        }}
+        onSelectReasoning={(lvl) => (turnReasoning = lvl)}
+        onSelectPromptProfile={selectPromptProfile}
+        onSelectSearchEngine={selectSearchEngine}
+        onToggleSkill={toggleSkillGlobal}
+        onSetBrowserMode={setBrowserMode}
+        onDisconnectBrowser={disconnectBrowser}
+        onTestLocalPreview={testLocalPreview}
+        onOpenSearchSettings={() => openSettingsTab('search')}
+        onOpenBrowserSettings={() => openSettingsTab('browser')}
+        onChangeContentScale={changeContentScale}
+        onOpenSkillsSettings={() => openSettingsTab('skills')}
+        onOpenSettings={() => openSettingsTab('model')}
+      />
 
-  <MessageFeed
-    {messages}
-    {streamingMessage}
-    {runState}
-    {runDetail}
-    {mediaStatus}
-    {errorBanner}
-    {vaultCorruptError}
-    {legacyMigrationWarning}
-    {legacyMigrationBusy}
-    hasActiveModel={turnSpec !== null || turnModelId !== ''}
-    hasWorkspace={workspace !== null}
-    recentWorkspaces={config.recentWorkspaces ?? []}
-    recentRemoteRepos={config.recentRemoteRepos ?? []}
-    {searchCaps}
-    {searchStatuses}
-    {skillDraftsByMsg}
-    {browserCaptureEpoch}
-    {browserCaptureRefreshTick}
-    onSwitchSearchEngine={selectSearchEngine}
-    onDismissError={() => (errorBanner = '')}
-    onRetryLegacyMigration={retryLegacyMigration}
-    onDismissLegacyMigration={() => (legacyMigrationWarning = null)}
-    onOpenGitSettings={() => openSettingsTab('git')}
-    onOpenSettings={() => openSettingsTab('model')}
-    onSelectWorkspace={selectWorkspace}
-    onOpenRecentWorkspace={openRecentWorkspace}
-    onOpenRemoteModal={openRemoteModalFresh}
-    onOpenRecentRemote={openRecentRemote}
-    onDraftHandoff={draftHandoff}
-    onDraftSkillFromMessage={draftSkillFromMessage}
-    onEditSkillDraft={(d) => openSkillAuthor(d, false)}
-    onApproveSkillDraft={approveSkillDraftCard}
-    onOpenHandoffDoc={openHandoffDoc}
-    onZoomVisual={(v) => (zoomVisual = v)}
-    onSaveBrowserImage={(dataUri, mimeType, suggestedName, captureId) =>
-      void saveBrowserImage(dataUri, mimeType, suggestedName, captureId)
-    }
-    onExportContent={(fmt, src, titleHint) => handleExportContent(fmt, src, titleHint)}
-    onExportBlock={handleBlockExportTrigger}
-  />
+      <MessageFeed
+        isWide={isWideLayout}
+        {messages}
+        {streamingMessage}
+        {runState}
+        {runDetail}
+        {mediaStatus}
+        {errorBanner}
+        {vaultCorruptError}
+        {legacyMigrationWarning}
+        {legacyMigrationBusy}
+        hasActiveModel={turnSpec !== null || turnModelId !== ''}
+        hasWorkspace={workspace !== null}
+        recentWorkspaces={config.recentWorkspaces ?? []}
+        recentRemoteRepos={config.recentRemoteRepos ?? []}
+        {searchCaps}
+        {searchStatuses}
+        {skillDraftsByMsg}
+        {browserCaptureEpoch}
+        {browserCaptureRefreshTick}
+        onSwitchSearchEngine={selectSearchEngine}
+        onDismissError={() => (errorBanner = '')}
+        onRetryLegacyMigration={retryLegacyMigration}
+        onDismissLegacyMigration={() => (legacyMigrationWarning = null)}
+        onOpenGitSettings={() => openSettingsTab('git')}
+        onOpenSearchSettings={() => openSettingsTab('search')}
+        onOpenSettings={() => openSettingsTab('model')}
+        onSelectWorkspace={selectWorkspace}
+        onOpenRecentWorkspace={openRecentWorkspace}
+        onOpenRemoteModal={openRemoteModalFresh}
+        onOpenRecentRemote={openRecentRemote}
+        onDraftHandoff={draftHandoff}
+        onDraftSkillFromMessage={draftSkillFromMessage}
+        onEditSkillDraft={(d) => openSkillAuthor(d, false)}
+        onApproveSkillDraft={approveSkillDraftCard}
+        onOpenHandoffDoc={openHandoffDoc}
+        onZoomVisual={(v) => (zoomVisual = v)}
+        onSaveBrowserImage={(dataUri, mimeType, suggestedName, captureId) =>
+          void saveBrowserImage(dataUri, mimeType, suggestedName, captureId)
+        }
+        onExportContent={(fmt, src, titleHint) => handleExportContent(fmt, src, titleHint)}
+        onExportBlock={handleBlockExportTrigger}
+      />
 
-  <Composer
-    {runState}
-    hasWorkspace={workspace !== null}
-    hasActiveModel={turnSpec !== null || turnModelId !== ''}
-    {attachedPaths}
-    {plannedAttachments}
-    enabledSkills={skills.filter((s) => s.enabled && s.valid)}
-    budget={combinedBudget}
-    {attachmentError}
-    {activeRemoteCount}
-    onAddAttachment={addAttachment}
-    onRemoveAttachment={removeAttachment}
-    onOpenFilesDrawer={() => navigateDrawer('files')}
-    onNewSession={createNewSession}
-    onCleanupRemoteFiles={cleanupRemoteFiles}
-    onSend={sendMessage}
-    onCancel={cancelRun}
-  />
+      <Composer
+        isWide={isWideLayout}
+        {runState}
+        hasWorkspace={workspace !== null}
+        hasActiveModel={turnSpec !== null || turnModelId !== ''}
+        {attachedPaths}
+        {plannedAttachments}
+        enabledSkills={skills.filter((s) => s.enabled && s.valid)}
+        budget={combinedBudget}
+        {attachmentError}
+        {activeRemoteCount}
+        onAddAttachment={addAttachment}
+        onRemoveAttachment={removeAttachment}
+        onOpenFilesDrawer={() => navigatePanel('files')}
+        onNewSession={createNewSession}
+        onCleanupRemoteFiles={cleanupRemoteFiles}
+        onSend={sendMessage}
+        onCancel={cancelRun}
+      />
+    </section>
 
-  <FilesDrawer
-    open={activeDrawer === 'files'}
-    {workspace}
-    tree={fileTree}
-    {attachedPaths}
-    onToggleAttachment={toggleAttachment}
-    onRescan={rescanWorkspace}
-    onClose={() => (activeDrawer = 'none')}
-  />
+    {#if isWideLayout && !rightPanelCollapsed}
+      <!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex -->
+      <div
+        class="panel-splitter"
+        class:dragging={isResizingPanel}
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="우측 패널 너비 조절"
+        aria-valuemin={MIN_RIGHT_PANEL_WIDTH}
+        aria-valuemax={MAX_RIGHT_PANEL_WIDTH}
+        aria-valuenow={effectiveRightPanelWidth}
+        tabindex="0"
+        title="드래그하여 너비 조절 (400~680px) · 더블클릭 시 480px 복원"
+        onpointerdown={handleSplitterPointerDown}
+        ondblclick={resetSplitterWidth}
+        onkeydown={handleSplitterKeyDown}
+      ></div>
+    {/if}
 
-  <HandoffDrawer
-    bind:this={handoffDrawerRef}
-    open={activeDrawer === 'handoff'}
-    workspaceHash={workspace?.workspaceHash ?? ''}
-    isRemote={isRemoteWorkspace}
-    docs={handoffDocs}
-    incomingDraft={handoffDraft}
-    openDocId={handoffOpenDocId}
-    onDocsChanged={() => workspace && refreshWorkspaceSideData(workspace.workspaceHash)}
-    onClearDraft={() => (handoffDraft = null)}
-    onClearOpenDocId={() => (handoffOpenDocId = '')}
-    onZoomVisual={(v) => (zoomVisual = v)}
-    onExportContent={(fmt, src, titleHint) => handleExportContent(fmt, src, titleHint)}
-    onExportBlock={handleBlockExportTrigger}
-    onClose={() => (activeDrawer = 'none')}
-  />
+    <aside
+      class={isWideLayout ? 'right-dock-panel' : 'compact-drawer-host'}
+      class:is-collapsed={isWideLayout && rightPanelCollapsed}
+      style={isWideLayout && !rightPanelCollapsed ? `width: ${effectiveRightPanelWidth}px;` : undefined}
+      aria-label={isWideLayout ? '우측 도킹 워크벤치 패널' : undefined}
+    >
+      {#if isWideLayout && !rightPanelCollapsed}
+        <div class="dock-tabs" role="tablist" aria-label="우측 패널 탭">
+          <button
+            type="button"
+            role="tab"
+            class="dock-tab"
+            class:is-active={rightPanelTab === 'sessions'}
+            class:is-locked={isDockTabLocked('sessions')}
+            aria-selected={rightPanelTab === 'sessions'}
+            aria-disabled={isDockTabLocked('sessions')}
+            data-panel-tab="sessions"
+            title={isDockTabLocked('sessions') ? dockLockReason : undefined}
+            onclick={() => navigatePanel('sessions')}
+          >
+            <span>대화</span>
+            {#if sessions.length > 0}
+              <span class="dock-tab-count mono">{sessions.length}</span>
+            {/if}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="dock-tab"
+            class:is-active={rightPanelTab === 'files'}
+            class:is-locked={isDockTabLocked('files')}
+            aria-selected={rightPanelTab === 'files'}
+            aria-disabled={isDockTabLocked('files')}
+            data-panel-tab="files"
+            title={isDockTabLocked('files') ? dockLockReason : undefined}
+            onclick={() => navigatePanel('files')}
+          >
+            <span>파일</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="dock-tab"
+            class:is-active={rightPanelTab === 'handoff'}
+            class:is-locked={isDockTabLocked('handoff')}
+            aria-selected={rightPanelTab === 'handoff'}
+            aria-disabled={isDockTabLocked('handoff')}
+            data-panel-tab="handoff"
+            title={isDockTabLocked('handoff') ? dockLockReason : handoffDirty ? '저장되지 않은 Hand-off 초안 있음' : undefined}
+            onclick={() => navigatePanel('handoff')}
+          >
+            <span>문서</span>
+            {#if handoffDirty}
+              <span class="unsaved-dot" aria-label="미저장 초안 있음" title="저장되지 않은 Hand-off 초안 있음">•</span>
+            {/if}
+            {#if handoffDocs.length > 0}
+              <span class="dock-tab-count mono">{handoffDocs.length}</span>
+            {/if}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="dock-tab"
+            class:is-active={rightPanelTab === 'settings'}
+            class:is-locked={isDockTabLocked('settings')}
+            aria-selected={rightPanelTab === 'settings'}
+            aria-disabled={isDockTabLocked('settings')}
+            data-panel-tab="settings"
+            title={isDockTabLocked('settings') ? dockLockReason : undefined}
+            onclick={() => navigatePanel('settings')}
+          >
+            <span>설정</span>
+          </button>
+        </div>
+      {/if}
 
-  <SessionsDrawer
-    open={activeDrawer === 'sessions'}
-    workspaceHash={workspace?.workspaceHash ?? ''}
-    {sessions}
-    activeSessionId={activeSession?.sessionId ?? ''}
-    {activeSession}
-    disabled={isBusy}
-    onSelectSession={loadSession}
-    onNewSession={createNewSession}
-    onRenameSession={renameSession}
-    onDeleteSession={deleteSession}
-    onClose={() => (activeDrawer = 'none')}
-  />
+      <div class={isWideLayout ? 'dock-tab-body' : 'compact-drawer-contents'}>
+        <SessionsDrawer
+          docked={isWideLayout}
+          open={isWideLayout ? !rightPanelCollapsed && rightPanelTab === 'sessions' : activeDrawer === 'sessions'}
+          workspaceHash={workspace?.workspaceHash ?? ''}
+          {sessions}
+          activeSessionId={activeSession?.sessionId ?? ''}
+          {activeSession}
+          disabled={isBusy}
+          onSelectSession={loadSession}
+          onNewSession={createNewSession}
+          onRenameSession={renameSession}
+          onDeleteSession={deleteSession}
+          onClose={() => navigatePanel('none')}
+        />
 
-  <SettingsDrawer
-    open={activeDrawer === 'settings'}
-    initialTab={settingsInitialTab}
-    {config}
-    {modelCache}
-    {secretStatuses}
-    {searchCaps}
-    {searchStatuses}
-    {promptProfiles}
-    {skills}
-    {skillsCatalogBytes}
-    {skillsExceedsRecommended}
-    {browserStatus}
-    {vaultCorruptError}
-    {contentScalePct}
-    onChangeContentScale={changeContentScale}
-    onConfigUpdated={(cfg) => {
-      const prevAutoRules = config.autoLoadWorkspaceRules;
-      const activeChanged =
-        cfg.activeModelKey !== config.activeModelKey ||
-        cfg.activeReasoningLevel !== config.activeReasoningLevel ||
-        cfg.activeProvider !== config.activeProvider;
-      const profileChanged = cfg.activePromptProfileId !== config.activePromptProfileId;
-      config = cfg;
-      if (cfg.window?.contentScalePct) {
-        contentScalePct = normalizeContentScale(cfg.window.contentScalePct);
-      }
-      if (activeChanged) {
-        syncTurnControlsFromConfig(cfg);
-      } else if (profileChanged) {
-        turnPromptProfileId = cfg.activePromptProfileId || 'builtin_default';
-      }
-      if (cfg.autoLoadWorkspaceRules !== prevAutoRules && workspace && !isBusy) {
-        void rescanWorkspace();
-      }
-      serverBudget = null;
-      budgetRefreshTick += 1;
-      attachmentOpSeq++;
-      void refreshPreviewMeta(attachedPaths);
-    }}
-    onBrowserStatusUpdated={(st) => applyBrowserStatus(st)}
-    onPromptProfilesUpdated={(list) => (promptProfiles = list)}
-    onCacheUpdated={(cache) => (modelCache = cache)}
-    onStatusesUpdated={(st) => (secretStatuses = st)}
-    onSearchStatusesUpdated={(st) => (searchStatuses = st)}
-    onSkillsUpdated={(list) => applySkillsSnapshot(list)}
-    onOpenSkillAuthor={openSkillAuthor}
-    onWorkspaceDisconnected={handleWorkspaceMaybeDisconnected}
-    onBusyChange={(b) => (settingsBusy = b)}
-    onVaultCleared={() => (vaultCorruptError = '')}
-    onClose={() => {
-      if (!settingsBusy) activeDrawer = 'none';
-    }}
-  />
+        <FilesDrawer
+          docked={isWideLayout}
+          open={isWideLayout ? !rightPanelCollapsed && rightPanelTab === 'files' : activeDrawer === 'files'}
+          {workspace}
+          tree={fileTree}
+          {attachedPaths}
+          onToggleAttachment={toggleAttachment}
+          onRescan={rescanWorkspace}
+          onClose={() => navigatePanel('none')}
+        />
+
+        <HandoffDrawer
+          bind:this={handoffDrawerRef}
+          docked={isWideLayout}
+          open={isWideLayout ? !rightPanelCollapsed && rightPanelTab === 'handoff' : activeDrawer === 'handoff'}
+          workspaceHash={workspace?.workspaceHash ?? ''}
+          isRemote={isRemoteWorkspace}
+          docs={handoffDocs}
+          incomingDraft={handoffDraft}
+          openDocId={handoffOpenDocId}
+          onDocsChanged={() => workspace && refreshWorkspaceSideData(workspace.workspaceHash)}
+          onClearDraft={() => (handoffDraft = null)}
+          onClearOpenDocId={() => (handoffOpenDocId = '')}
+          onZoomVisual={(v) => (zoomVisual = v)}
+          onExportContent={(fmt, src, titleHint) => handleExportContent(fmt, src, titleHint)}
+          onExportBlock={handleBlockExportTrigger}
+          onDirtyChange={(d) => (handoffDirty = d)}
+          onSavingChange={(s) => (handoffSaving = s)}
+          onClose={() => navigatePanel('none')}
+        />
+
+        <SettingsDrawer
+          docked={isWideLayout}
+          open={isWideLayout ? !rightPanelCollapsed && rightPanelTab === 'settings' : activeDrawer === 'settings'}
+          initialTab={settingsInitialTab}
+          initialTabSeq={settingsTabSeq}
+          {config}
+          {modelCache}
+          {secretStatuses}
+          {searchCaps}
+          {searchStatuses}
+          {promptProfiles}
+          {skills}
+          {skillsCatalogBytes}
+          {skillsExceedsRecommended}
+          {browserStatus}
+          {vaultCorruptError}
+          {contentScalePct}
+          onChangeContentScale={changeContentScale}
+          onConfigUpdated={(cfg) => {
+            const prevAutoRules = config.autoLoadWorkspaceRules;
+            const activeChanged =
+              cfg.activeModelKey !== config.activeModelKey ||
+              cfg.activeReasoningLevel !== config.activeReasoningLevel ||
+              cfg.activeProvider !== config.activeProvider;
+            const profileChanged = cfg.activePromptProfileId !== config.activePromptProfileId;
+            config = cfg;
+            if (cfg.window) {
+              alwaysOnTop = Boolean(cfg.window.alwaysOnTop);
+              if (cfg.window.contentScalePct) {
+                contentScalePct = normalizeContentScale(cfg.window.contentScalePct);
+              }
+            }
+            if (activeChanged) {
+              syncTurnControlsFromConfig(cfg);
+            } else if (profileChanged) {
+              turnPromptProfileId = cfg.activePromptProfileId || 'builtin_default';
+            }
+            if (cfg.autoLoadWorkspaceRules !== prevAutoRules && workspace && !isBusy) {
+              void rescanWorkspace();
+            }
+            serverBudget = null;
+            budgetRefreshTick += 1;
+            attachmentOpSeq++;
+            void refreshPreviewMeta(attachedPaths);
+          }}
+          onBrowserStatusUpdated={(st) => applyBrowserStatus(st)}
+          onPromptProfilesUpdated={(list) => (promptProfiles = list)}
+          onCacheUpdated={(cache) => (modelCache = cache)}
+          onStatusesUpdated={(st) => (secretStatuses = st)}
+          onSearchCapsUpdated={(caps) => (searchCaps = caps)}
+          onSearchStatusesUpdated={(st) => (searchStatuses = st)}
+          onSkillsUpdated={(list) => applySkillsSnapshot(list)}
+          onOpenSkillAuthor={openSkillAuthor}
+          onWorkspaceDisconnected={handleWorkspaceMaybeDisconnected}
+          onBusyChange={(b) => (settingsBusy = b)}
+          onVaultCleared={() => (vaultCorruptError = '')}
+          onClose={() => {
+            if (!settingsBusy) navigatePanel('none');
+          }}
+        />
+      </div>
+    </aside>
+  </div>
 
   <RemoteRepoModal
     open={remoteModalOpen}
@@ -2251,7 +2752,7 @@
   />
 
   <SelectionToolbar
-    zIndex={activeDrawer !== 'none' ? 56 : 30}
+    zIndex={isWideLayout ? 60 : activeDrawer !== 'none' ? 56 : 30}
     onExportFragment={(fmt, frag, plain) => void handleExportContent(fmt, frag, plain || 'selection_export')}
   />
 
@@ -2265,7 +2766,7 @@
     <div
       class="block-export-menu"
       role="menu"
-      style={`top: ${Math.min(Math.max(8, blk.clientY), Math.max(8, (typeof window !== 'undefined' ? window.innerHeight : 680) - 130))}px; left: ${Math.min(Math.max(8, blk.clientX - 132), Math.max(8, (typeof window !== 'undefined' ? window.innerWidth : 420) - 146))}px;`}
+      style={`top: ${Math.min(Math.max(8, blk.clientY), Math.max(8, (typeof window !== 'undefined' ? window.innerHeight : 680) - 138))}px; left: ${Math.min(Math.max(8, blk.clientX - 132), Math.max(8, viewportWidth - 148))}px;`}
     >
       <button type="button" role="menuitem" onclick={() => void handleExportContent('docx', blk.element, blk.suggestedTitle)}>
         Word 문서 (.docx)
@@ -2309,6 +2810,156 @@
     overflow: hidden;
     background: var(--bg-canvas);
     color: var(--ink-primary);
+  }
+
+  .shell.is-resizing {
+    cursor: col-resize;
+    user-select: none;
+  }
+
+  .workbench-body {
+    flex: 1;
+    min-height: 0;
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .workbench-body.is-wide {
+    flex-direction: row;
+  }
+
+  .chat-pane {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    container-type: inline-size;
+    container-name: chat-pane;
+  }
+
+  .chat-pane.is-wide-canvas {
+    min-width: 520px;
+  }
+
+  .panel-splitter {
+    width: var(--splitter-w);
+    flex-shrink: 0;
+    background: var(--border-hairline);
+    cursor: col-resize;
+    position: relative;
+    transition: background-color var(--motion-press);
+    touch-action: none;
+  }
+
+  .panel-splitter:hover,
+  .panel-splitter:focus-visible,
+  .panel-splitter.dragging {
+    background: var(--accent-primary);
+    outline: none;
+  }
+
+  .right-dock-panel {
+    flex-shrink: 0;
+    height: 100%;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg-surface);
+    overflow: hidden;
+  }
+
+  .right-dock-panel.is-collapsed {
+    display: none;
+  }
+
+  .dock-tabs {
+    height: var(--topbar-h);
+    min-height: var(--topbar-h);
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    border-bottom: 1px solid var(--border-hairline);
+    background: var(--bg-surface);
+    flex-shrink: 0;
+  }
+
+  .dock-tab {
+    height: 100%;
+    padding: 0 8px;
+    border: 0;
+    border-right: 1px solid var(--border-hairline);
+    border-radius: 0;
+    background: var(--bg-canvas);
+    color: var(--ink-secondary);
+    font-size: 12px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    white-space: nowrap;
+  }
+
+  .dock-tab:last-child {
+    border-right: 0;
+  }
+
+  .dock-tab:hover {
+    color: var(--ink-primary);
+    background: var(--bg-surface);
+  }
+
+  .dock-tab.is-active {
+    background: var(--bg-surface);
+    color: var(--accent-primary);
+    font-weight: 700;
+    box-shadow: inset 0 -2px 0 var(--accent-primary);
+  }
+
+  .dock-tab.is-locked {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .dock-tab:focus-visible {
+    outline: 2px solid var(--accent-primary);
+    outline-offset: -2px;
+  }
+
+  .dock-tab-count {
+    font-size: 10px;
+    padding: 0 4px;
+    background: var(--bg-subtle);
+    color: var(--ink-secondary);
+    border-radius: var(--radius-xs);
+  }
+
+  .unsaved-dot {
+    color: var(--accent-primary);
+    font-size: 14px;
+    line-height: 1;
+    font-weight: 700;
+  }
+
+  .dock-tab.is-active .dock-tab-count {
+    background: var(--accent-tint);
+    color: var(--accent-primary);
+  }
+
+  .dock-tab-body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .compact-drawer-host,
+  .compact-drawer-contents {
+    display: contents;
   }
 
   .block-export-backdrop {
@@ -2365,6 +3016,12 @@
     font-size: 11px;
     color: var(--ink-primary);
     word-break: break-all;
+  }
+
+  .shell.is-wide .export-toast {
+    left: 20px;
+    right: auto;
+    max-width: min(640px, calc(100vw - 40px));
   }
 
   .export-toast button {

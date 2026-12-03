@@ -3,6 +3,30 @@
 All notable changes to **CodeMentor** will be documented in this file.  
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.3] - 2026-12-03 (Wide Workbench UI Refactoring Release)
+
+### Changed
+- **Adaptive Wide Workbench & Compact Fallback (`1024px` Breakpoint)**:
+  - Upgraded the default desktop window to `1920 × 1080 px` (minimum `420 × 540 px`) with runtime clamping against the active display `WorkArea` (`GetScreen` / `Size` / `SetSize` / `Center`) so smaller monitors never clip off-screen.
+  - At viewport width `>= 1024px`, switches automatically from the single-column drawer overlay to a 2-column Wide Workbench: left main chat canvas + `4px` draggable/keyboard splitter (`400~680px`, default `480px`) + full-height right docked panel defaulting to the `대화` (`sessions`) tab (`대화 · 파일 · 문서 · 설정`, collapsible via header `◫`).
+  - Consolidated the top chrome into a `44px` integrated `INFO & STATUS` bar (`HeaderBar` + inline `WorkspaceStrip` + compact `LocalPreviewBanner` warning badge + `본문 n%` scale popover + `Pin` + `◫`) and a single-row `36px` `ChatControlTelemetryBar` (`모델 · 프롬프트 · 추론 · 검색 · 스킬 · 브라우저`).
+  - Applied hybrid markdown typography in wide mode: readable prose paragraphs/lists/headings stay centered within `980px` (composer `1120px`) while Mermaid diagrams, wide tables, code blocks, and KaTeX blocks expand to `100%` of the chat canvas.
+  - Preserved full `v0.8.2` compact overlay-drawer UI (`420 × 680` ergonomics) automatically whenever viewport width drops `< 1024px`.
+- **Guards & One-Time Layout Migration (`Zero Feature Addition`)**:
+  - Added `WindowPreferences` `layoutVersion` (`CurrentWindowLayoutVersion = 2`), `rightPanelWidth`, and `rightPanelCollapsed` persistence in `configStore` with one-time `1920 × 1080` upgrade for legacy `v0.8.2` configs while preserving `alwaysOnTop` and `contentScalePct`, plus minimized/maximized resize guard and shutdown flush.
+  - Added `WindowService.SavePanelLayout(rightPanelWidth, collapsed)` (`10` services, `86` methods, `17` events; security boundaries and existing tool contracts unchanged).
+  - Kept `settingsBusy` and `HandoffDrawer` `saving` locks during docked tab switching, right-panel collapse, and `openHandoffDoc` (which auto-expands a collapsed wide panel), while preserving unsaved Hand-off drafts in memory across non-destructive tab switches (`•` unsaved indicator) and prompting `requestLeave` on destructive internal/workspace transitions; kept `Escape` scoped to transient overlays only in wide mode.
+
+### Fixed (`UI-AUD-01` ~ `UI-AUD-10`)
+- **`설정 > 검색` 키 등록 가시성 및 초기화 내결함성 복구 (`UI-AUD-01`, `SettingsDrawer.svelte`, `App.svelte`)**:
+  - `bootstrapState()` 메타데이터 조회를 `Promise.allSettled`로 분리하고 `검색` 탭 진입 시 `refreshSearchMeta()` 지연 로드 및 재시도 안내를 추가했으며, `1단계 · 검색엔진 API 키 등록` 엔진 선택·키 입력 카드를 최상단에 배치하고 `.drawer-head`/`.sec-card`에 `flex-shrink: 0`을 적용
+- **`문서` 탭 비파괴 전환·미저장 점(`•`)·워크스페이스 전환 보호 (`UI-AUD-02`, `UI-AUD-06`, `HandoffDrawer.svelte`, `App.svelte`, `asyncGuard.ts`)**:
+  - `문서` 탭 미저장 초안(`isDirty`) 상태에서 우측 타 탭(`대화`/`파일`/`설정`) 및 `◫` 접기를 차단하지 않고 초안을 메모리에 유지한 채 이동 허용(`•` 인디케이터 및 `handoffDrawerRef` null 안전 분기 추가, `isHandoffDirty` CRLF 정규화)하고, `목록`/`+ 새 문서`/타 문서/워크스페이스 변경·해제(`guardHandoffBeforeWorkspaceChange`) 등 파괴적 이탈 시에만 `requestLeave` 확인을 요구하도록 수정
+- **순차 메뉴 연결 및 `Pin` 상태 영속화 정비 (`UI-AUD-03`, `UI-AUD-05`, `UI-AUD-07`, `App.svelte`, `SettingsDrawer.svelte`, `MessageItem.svelte`, `ChatControlTelemetryBar.svelte`)**:
+  - 우측 `설정` 도킹 탭 클릭 시 직전 하위 탭(`activeTab`)을 보존하고, 한도 초과 배너(`onOpenSearchSettings`) 및 제어 바 `검색` 드롭다운(`⚙ 검색 키 설정…`)이 정확히 `설정 > 검색`으로 이동하도록 수정했으며, `togglePin()` 호출 시 `config.window.alwaysOnTop`을 함께 동기화
+- **상단 팝오버 계층·좁은 와이드(`1024px`) 비클리핑·`Escape`·문구 정비 (`UI-AUD-04`, `UI-AUD-08`, `UI-AUD-09`, `UI-AUD-10`, `topbarPopover.ts`)**:
+  - `.header-bar`(`z-index: 30`)·`.ws-strip`(`z-index: 28`)·`.ctrl-telemetry`(`z-index: 25`) 스태킹 계층과 `setupTopbarPopoverListeners` 바깥 클릭/`Escape`/`stopPropagation()`·상호 배타 규칙을 적용하고, 좁은 와이드 폭에서 `LocalPreviewBanner`·보조 배지·`문맥 %`가 클리핑되지 않도록 반응형 축약 및 래핑을 보강했으며 `.search-err` → `.test-note.err` 교체 및 UI 안내 문구를 현행화
+
 ## [0.8.2] - 2026-12-02 (Audit #15–16 Hardening & Header UI Redesign Release)
 
 ### Fixed (16차 감사 `audit_report_16.md` 시정)

@@ -232,19 +232,78 @@ type ModelSpec struct {
 	Override           *ModelUserOverride `json:"override,omitempty"`
 }
 
-// WindowPreferences stores main window geometry, Always-on-Top state, and content scale.
+const (
+	// CurrentWindowLayoutVersion identifies the v0.8.3 wide workbench window layout contract.
+	CurrentWindowLayoutVersion = 2
+	DefaultWindowWidth         = 1920
+	DefaultWindowHeight        = 1080
+	MinWindowWidth             = 420
+	MinWindowHeight            = 540
+	DefaultRightPanelWidth     = 480
+	MinRightPanelWidth         = 400
+	MaxRightPanelWidth         = 680
+	DefaultContentScalePct     = 100
+)
+
+// WindowPreferences stores main window geometry, Always-on-Top state, content scale,
+// and v0.8.3 wide workbench panel layout state.
 type WindowPreferences struct {
-	Width           int  `json:"width"`
-	Height          int  `json:"height"`
-	AlwaysOnTop     bool `json:"alwaysOnTop"`
-	ContentScalePct int  `json:"contentScalePct"`
+	Width               int  `json:"width"`
+	Height              int  `json:"height"`
+	AlwaysOnTop         bool `json:"alwaysOnTop"`
+	ContentScalePct     int  `json:"contentScalePct,omitempty"`
+	LayoutVersion       int  `json:"layoutVersion,omitempty"`
+	RightPanelWidth     int  `json:"rightPanelWidth,omitempty"`
+	RightPanelCollapsed bool `json:"rightPanelCollapsed,omitempty"`
+}
+
+// NormalizeRightPanelWidth clamps w to [MinRightPanelWidth, MaxRightPanelWidth],
+// treating <= 0 as DefaultRightPanelWidth.
+func NormalizeRightPanelWidth(w int) int {
+	if w <= 0 {
+		return DefaultRightPanelWidth
+	}
+	if w < MinRightPanelWidth {
+		return MinRightPanelWidth
+	}
+	if w > MaxRightPanelWidth {
+		return MaxRightPanelWidth
+	}
+	return w
+}
+
+// NormalizeWindowPreferences normalizes window dimensions, content scale, and panel layout.
+// Configs written prior to CurrentWindowLayoutVersion (LayoutVersion < 2) undergo a one-time
+// promotion to 1920x1080 and default panel geometry while preserving AlwaysOnTop and ContentScalePct.
+func NormalizeWindowPreferences(wp WindowPreferences) WindowPreferences {
+	wp.ContentScalePct = NormalizeContentScalePct(wp.ContentScalePct)
+	if wp.LayoutVersion < CurrentWindowLayoutVersion {
+		wp.Width = DefaultWindowWidth
+		wp.Height = DefaultWindowHeight
+		wp.RightPanelWidth = DefaultRightPanelWidth
+		wp.RightPanelCollapsed = false
+		wp.LayoutVersion = CurrentWindowLayoutVersion
+		return wp
+	}
+	if wp.Width <= 0 {
+		wp.Width = DefaultWindowWidth
+	} else if wp.Width < MinWindowWidth {
+		wp.Width = MinWindowWidth
+	}
+	if wp.Height <= 0 {
+		wp.Height = DefaultWindowHeight
+	} else if wp.Height < MinWindowHeight {
+		wp.Height = MinWindowHeight
+	}
+	wp.RightPanelWidth = NormalizeRightPanelWidth(wp.RightPanelWidth)
+	return wp
 }
 
 // NormalizeContentScalePct clamps a percentage to [50, 200] rounded to the nearest 10%.
 // A zero value indicates unset preferences and defaults to 100%.
 func NormalizeContentScalePct(pct int) int {
 	if pct == 0 {
-		return 100
+		return DefaultContentScalePct
 	}
 	if pct < 50 {
 		return 50
@@ -653,10 +712,13 @@ func DefaultConfig() AppConfig {
 		},
 		ModelProfiles: map[string]ModelSpec{},
 		Window: WindowPreferences{
-			Width:           420,
-			Height:          680,
-			AlwaysOnTop:     false,
-			ContentScalePct: 100,
+			Width:               DefaultWindowWidth,
+			Height:              DefaultWindowHeight,
+			AlwaysOnTop:         false,
+			ContentScalePct:     DefaultContentScalePct,
+			LayoutVersion:       CurrentWindowLayoutVersion,
+			RightPanelWidth:     DefaultRightPanelWidth,
+			RightPanelCollapsed: false,
 		},
 		Media: MediaPreferences{
 			MaxUploadMiB:                   200,
@@ -690,22 +752,40 @@ func NewConfigStore(paths Paths) *ConfigStore {
 func (s *ConfigStore) LoadConfig() (AppConfig, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.loadConfigUnlocked()
+	cfg, _, err := s.loadConfigWithMigrationUnlocked()
+	return cfg, err
+}
+
+// LoadConfigWithMigrationState loads config.json and reports whether a one-time
+// window layout migration (LayoutVersion < CurrentWindowLayoutVersion) occurred from disk.
+func (s *ConfigStore) LoadConfigWithMigrationState() (AppConfig, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.loadConfigWithMigrationUnlocked()
 }
 
 func (s *ConfigStore) loadConfigUnlocked() (AppConfig, error) {
+	cfg, _, err := s.loadConfigWithMigrationUnlocked()
+	return cfg, err
+}
+
+func (s *ConfigStore) loadConfigWithMigrationUnlocked() (AppConfig, bool, error) {
 	raw, err := os.ReadFile(s.paths.ConfigFile)
 	if errors.Is(err, os.ErrNotExist) {
-		return DefaultConfig(), nil
+		return DefaultConfig(), false, nil
 	}
 	if err != nil {
-		return AppConfig{}, fmt.Errorf("read config.json: %w", err)
+		return AppConfig{}, false, fmt.Errorf("read config.json: %w", err)
 	}
 
 	cfg := DefaultConfig()
+	// Zero Window before unmarshal so legacy v0.8.2 configs omitting layoutVersion
+	// read LayoutVersion=0 and undergo one-time promotion cleanly while preserving AlwaysOnTop/ContentScalePct.
+	cfg.Window = WindowPreferences{}
 	if err := json.Unmarshal(raw, &cfg); err != nil {
-		return AppConfig{}, fmt.Errorf("parse config.json: %w", err)
+		return AppConfig{}, false, fmt.Errorf("parse config.json: %w", err)
 	}
+	migrated := cfg.Window.LayoutVersion < CurrentWindowLayoutVersion
 	var rawKeys map[string]json.RawMessage
 	_ = json.Unmarshal(raw, &rawKeys)
 	normalizeConfig(&cfg)
@@ -713,7 +793,7 @@ func (s *ConfigStore) loadConfigUnlocked() (AppConfig, error) {
 	if _, hasLast := rawKeys["lastWorkspace"]; !hasLast && len(cfg.RecentWorkspaces) > 0 {
 		cfg.LastWorkspace = cfg.RecentWorkspaces[0]
 	}
-	return cfg, nil
+	return cfg, migrated, nil
 }
 
 // SaveConfig normalizes and atomically persists cfg to config.json.
@@ -721,6 +801,27 @@ func (s *ConfigStore) SaveConfig(cfg AppConfig) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.saveConfigUnlocked(cfg)
+}
+
+// UpdateWindowPreferences atomically loads config.json, applies mutate to cfg.Window under
+// ConfigStore's mutex, normalizes WindowPreferences, and writes to disk only if changed or migrated.
+func (s *ConfigStore) UpdateWindowPreferences(mutate func(wp *WindowPreferences) bool) (WindowPreferences, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	cfg, migrated, err := s.loadConfigWithMigrationUnlocked()
+	if err != nil {
+		return WindowPreferences{}, err
+	}
+	before := cfg.Window
+	changed := mutate != nil && mutate(&cfg.Window)
+	cfg.Window = NormalizeWindowPreferences(cfg.Window)
+	if migrated || changed || cfg.Window != before {
+		if err := s.saveConfigUnlocked(cfg); err != nil {
+			return WindowPreferences{}, err
+		}
+	}
+	return cfg.Window, nil
 }
 
 func (s *ConfigStore) saveConfigUnlocked(cfg AppConfig) error {
@@ -1033,13 +1134,7 @@ func normalizeConfig(cfg *AppConfig) {
 	if cfg.ModelProfiles == nil {
 		cfg.ModelProfiles = map[string]ModelSpec{}
 	}
-	if cfg.Window.Width < 360 {
-		cfg.Window.Width = defaults.Window.Width
-	}
-	if cfg.Window.Height < 540 {
-		cfg.Window.Height = defaults.Window.Height
-	}
-	cfg.Window.ContentScalePct = NormalizeContentScalePct(cfg.Window.ContentScalePct)
+	cfg.Window = NormalizeWindowPreferences(cfg.Window)
 	if cfg.Media.MaxUploadMiB <= 0 {
 		cfg.Media.MaxUploadMiB = defaults.Media.MaxUploadMiB
 	}

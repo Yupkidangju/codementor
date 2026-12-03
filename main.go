@@ -7,6 +7,7 @@ import (
 
 	"codementor/internal/app"
 	"codementor/internal/gitremote"
+	"codementor/internal/session"
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
@@ -49,13 +50,14 @@ func main() {
 		},
 	})
 
+	initWin := rt.InitialWindowPrefs()
 	mainWin := wailsApp.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title:            "CodeMentor",
-		Width:            420,
-		Height:           680,
-		MinWidth:         360,
-		MinHeight:        540,
-		AlwaysOnTop:      rt.InitialAlwaysOnTop(),
+		Width:            initWin.Width,
+		Height:           initWin.Height,
+		MinWidth:         session.MinWindowWidth,
+		MinHeight:        session.MinWindowHeight,
+		AlwaysOnTop:      initWin.AlwaysOnTop,
 		EnableFileDrop:   false,
 		BackgroundColour: application.NewRGB(246, 247, 248),
 		URL:              "/",

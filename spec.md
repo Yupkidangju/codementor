@@ -1,8 +1,8 @@
 # CodeMentor Master Specification (`spec.md`)
 
-**문서 버전:** `0.8.2`  
-**기준일:** 2026-12-02  
-**상태:** v0.8.2 Release Specification (`Agent Browser` + 14~16차 감사 무결성·AI 계약·UI 제안 B 보강 반영)
+**문서 버전:** `0.8.3`  
+**기준일:** 2026-12-03  
+**상태:** v0.8.3 Wide Workbench UI Refactoring Release (기존 기능·보안 경계 불변 / 2-컬럼 와이드 워크벤치 + `< 1024px` 컴팩트 폴백)
 
 ---
 
@@ -20,7 +20,7 @@
 | 항목 | 확정 값 |
 | --- | --- |
 | **프로젝트명** | `CodeMentor` |
-| **기준 버전** | `0.8.2` |
+| **기준 버전** | `0.8.3` |
 | **제품 성격** | 원본 코드·로컬 데이터 비수정(Zero-Edit) 워크스페이스 기반 AI 코드·산출물 리뷰/설계 조언자 데스크톱 앱 |
 | **실행 형태** | 단일 GUI 데스크톱 애플리케이션 (Windows 10/11 우선 지원) |
 | **대상 사용자** | IDE나 작업창 옆에 작은 창을 띄워 독립된 제3자의 코드 리뷰, 설계 트레이드오프 검토, 산출물 평가, Hand-off 문서 초안 작성을 받고 싶은 개발자/기획자 |
@@ -42,7 +42,7 @@
 - Hard Denylist(`.env*`, `*.pem`, `*.key`, `.git/` 등)에 포함된 파일은 Read-Only 도구와 인덱서에서 100% 차단되어야 한다.
 - 앱 재실행 후에도 마스터키 입력 없이 저장된 제공자 목록과 활성 모델 프로필이 복원되어야 하며, 저장된 키 평문이 WebView로 다시 조회되거나 DOM·로컬 스토리지·로그 파일에 남지 않아야 한다. (신규 키 입력 시 Settings 쓰기 전용 입력 필드는 전송 직전 즉시 소거한다.)
 - 모델 카탈로그 새로고침(`FetchModels`)만으로 신규 출시된 모델을 코드 수정/재빌드 없이 즉시 선택해 채팅할 수 있어야 한다.
-- 기본 창 크기 `420 × 680 px`(최소 `360 × 540 px`)에서 가로 스크롤바 없이 모든 채팅, 컨텍스트 조회, Hand-off 문서 편집, 설정 기능이 동작해야 한다.
+- 기본 창 크기 `1920 × 1080 px`(실행 시 활성 모니터 `WorkArea` 내 자동 클램핑, 최소 `420 × 540 px`) 와이드 워크벤치(`>= 1024px`) 및 컴팩트 창 폴백(`< 1024px`) 모두에서 가로 스크롤바 없이 모든 채팅, 컨텍스트 조회, Hand-off 문서 편집, 설정 기능이 동작해야 한다.
 
 ---
 
@@ -70,7 +70,7 @@
 | LLM 제공자 및 모델 카탈로그 | `gemini`, `openai_compat`, `anthropic` 3종 어댑터; **Zero-Hardcoding** 동적 조회 + `UserOverride` | `ADR-004` |
 | 멀티모달 수집 파이프라인 | 4-Tier 파이프라인 (Tier 1 텍스트, Tier 2 이미지, Tier 3 PDF/Office, Tier 4 오디오/비디오 Gemini Files API) | `ADR-005` |
 | 컨텍스트 탐색 | 2단계 경량 엔진 (프로젝트 요약 맵 2,000 tok + Read-Only Tool 루프 + `@파일` 명시 첨부) | `ADR-006` |
-| UI/UX 스타일 | `420 × 680 px` 카카오톡형 컴팩트 창 + **차분한 기업형 스위스 디자인** (`#0F4C81` Cobalt 포인트) + 슬라이드 오버 드로어 4종(`Files`, `Doc`, `Sessions`, `Settings`) | `ADR-007`, `ADR-008` |
+| UI/UX 스타일 | `1920 × 1080 px`(WorkArea 클램핑) 2-컬럼 **와이드 워크벤치**(`>= 1024px`, 우측 전고 도킹 패널 `480px`/`400~680px` + `44px` `INFO & STATUS` + 1줄 제어 바) 및 `< 1024px` 컴팩트 오버레이 드로어 폴백 + **차분한 기업형 스위스 디자인** (`#0F4C81` Cobalt 포인트) | `ADR-007`, `ADR-008`, `ADR-022` |
 | 조언자·추론·캐시 | 통합 자연어 조언자 + 샌드박스 Hand-off 도구(`create_handoff_doc`/`update_handoff_doc`) + 적응형 추론 수준(`default~xhigh`) + Prefix Pinning 프롬프트 캐싱 | `ADR-009` |
 | 웹 검색 5종 & 공통 기반 | `vault.bin` v2 네임스페이스(`llm:`, `search:`, `git:`) + Redactor/Paths 확장 + 6-슬롯 프롬프트 계층 + 5종 검색엔진(`Exa`/`Tavily`/`Brave`/`Serper`/`Firecrawl`) 직접 HTTP·동적 스키마·SSRF 차단·원클릭/Opt-in 폴백 | `ADR-013` |
 | `SKILL.md` Read-Only 스킬 | `agentskills.io` 표준 `SKILL.md` 앱 전용 저장소(`%LOCALAPPDATA%\CodeMentor\skills\`), Pure-Go `yaml.v3` 파서, `scripts/` 실행 원천 차단, 3단계 점진적 로딩(Layer 6 `8 KiB` 카탈로그 + `read_skill` `32 KiB` + `/스킬` 자동완성), 2종 AI 바이브 초안 생성·명시적 `[저장]` 승인 게이트(`O_EXCL`) | `ADR-014` |
@@ -96,14 +96,14 @@
 2. **Capabilities by Absence**: 기존 파일을 덮어쓰거나 삭제하는 백엔드 메서드를 구현하지 않음으로써 프롬프트 인젝션이나 UI 버그로 인한 파일 손상을 원천 봉쇄한다.
 3. **Explicit User Consent for Binary Egress**: 텍스트/코드는 AI의 Read-Only 도구가 자율 조회할 수 있으나, 이미지·PDF·Office·오디오·비디오 바이너리 업로드는 사용자가 명시적으로 첨부한 경우에만 외부 API로 전송한다.
 4. **Zero Model Hardcoding**: 모델 목록·토큰 한계·기능 플래그는 제공자 API 응답에서 정규화하고, API 미제공 필드만 사용자 설정(`UserOverride`) 또는 중립 기본 안전 예산(`32,000` tok)으로 처리한다.
-5. **Single-Column Clarity**: 좁은 창에서 정보 과밀을 막기 위해 주 화면은 단일 채팅 컬럼에 집중하고, 부가 패널은 오버레이 드로어로 격리한다.
+5. **Responsive Workbench & Single-Column Fallback**: `1024px` 이상 와이드 창에서는 주 채팅 컬럼과 우측 전고 도킹 패널(`대화·파일·문서·설정`)의 2-컬럼 워크벤치를 구성하고, `< 1024px` 좁은 창에서는 단일 채팅 컬럼 + 오버레이 드로어로 자동 폴백한다.
 
 ---
 
 ## 7. 런타임 및 빌드 파이프라인 (Runtime & Build Pipeline)
 
 1. **개발 모드**: `wails3 dev` 실행 → `Taskfile.yml`이 Vite 개발 서버(`frontend/`)를 기동하고 Go 백엔드를 핫 리로드로 연결한다.
-2. **바인딩 생성**: `wails3 generate bindings` 실행 → `internal/app`에 등록된 10개 Wails 서비스(`WorkspaceService`, `ConfigSecretService`, `SearchService`, `SkillService`, `GitService`, `ChatService`, `HandoffService`, `WindowService`, `ExportService`, `BrowserService`)의 TypeScript 클라이언트 바인딩(`85` 메서드, `17` 이벤트)을 `frontend/bindings/`에 자동 생성한다. (`ExportService` 및 `BrowserService`는 UI 클릭/`SaveFileDialog`/설정 전용이며 LLM 도구 스키마에 등록하지 않는다.)
+2. **바인딩 생성**: `wails3 generate bindings -clean=true -ts -i` 실행 → `internal/app`에 등록된 10개 Wails 서비스(`WorkspaceService`, `ConfigSecretService`, `SearchService`, `SkillService`, `GitService`, `ChatService`, `HandoffService`, `WindowService`, `ExportService`, `BrowserService`)의 TypeScript 클라이언트 바인딩(`86` 메서드, `17` 이벤트)을 `frontend/bindings/`에 자동 생성한다. (`ExportService` 및 `BrowserService`는 UI 클릭/`SaveFileDialog`/설정 전용이며 LLM 도구 스키마에 등록하지 않는다.)
 3. **프로덕션 빌드**: `frontend` 번들(`vite build`)을 `go:embed`로 Go 바이너리에 내장해 단일 실행 파일 `bin/CodeMentor.exe`를 산출한다.
 4. **단일 인스턴스/종료·세션 삭제 수명주기**:
    - 앱 종료(`WindowClose` 또는 `AppShutdown`) 시 진행 중인 LLM 스트리밍·미디어 폴링 `context.Context`를 취소하고 열린 워크스페이스 핸들을 닫는다(앱 종료 자체는 원격 파일을 자동 삭제하지 않는다).
@@ -129,7 +129,7 @@ CodeMentor/
 ├── audit_roadmap.md
 ├── go.mod
 ├── go.sum
-├── main.go                              # Wails v3 엔트리포인트 (420x680 창, 10 서비스 등록, ASKPASS 조기 종료 분기)
+├── main.go                              # Wails v3 엔트리포인트 (1920x1080 기본/WorkArea 클램핑/최소 420x540 창, 10 서비스 등록, ASKPASS 조기 종료 분기)
 ├── build.ps1                            # 바인딩·프론트엔드·Windows 리소스 통합 빌드 스크립트
 ├── build/
 │   ├── config.yml                       # Wails v3 프로젝트 설정
@@ -829,7 +829,7 @@ type BrowserReadRecord struct {
 // AppConfig: ..., ActivePromptProfileID, AutoLoadWorkspaceRules, Search, Skills, Git, Browser, LastWorkspace, RecentRemoteRepos, RecentLocalPreviews
 ```
 
-### 11.3 Wails v3 Service Method Contracts (`10` 서비스, `85` 메서드)
+### 11.3 Wails v3 Service Method Contracts (`10` 서비스, `86` 메서드)
 
 | 서비스명 | 메서드 시그니처 | 설명 |
 | --- | --- | --- |
@@ -874,8 +874,9 @@ type BrowserReadRecord struct {
 | | `DraftHandoffFromSession(sessionID string, messageID string) (HandoffDraft, error)` | 대화 응답을 Hand-off 표준 템플릿(Frontmatter 포함)으로 포맷팅 |
 | | `OpenHandoffFolder() error` | 현재 워크스페이스의 Hand-off 저장 폴더(`_codementor_handoff/` 또는 원격 `remote_handoffs/<wsHash>/`)를 안전 검증 후 탐색기로 열기 |
 | `WindowService` | `SetAlwaysOnTop(enabled bool) error` | Wails `WebviewWindow.SetAlwaysOnTop` 제어 및 설정 반영 |
-| | `GetWindowState() (WindowState, error)` | 현재 Always-on-Top, 창 규격 및 `ContentScalePct`(`50~200`) 반환 |
+| | `GetWindowState() (WindowState, error)` | 현재 Always-on-Top, 창 규격, `ContentScalePct`(`50~200`), `RightPanelWidth`(`400~680`) 및 `RightPanelCollapsed` 반환 |
 | | `SetContentScale(pct int) (int, error)` | 콘텐츠 전용 텍스트 크기 배율(`50..200`, 10% 단위 보정) 검증·`config.json` 영속화 후 정규화 값 반환 (`v0.6.2`) |
+| | `SavePanelLayout(rightPanelWidth int, collapsed bool) (WindowState, error)` | 와이드 워크벤치 우측 도킹 패널 폭(`400~680` 정규화) 및 접힘 상태 영속화 후 정규화된 `WindowState` 반환 (`v0.8.3`) |
 | `SearchService` | `GetSearchCapabilities() ([]search.SearchCapabilities, error)` | 5종 검색엔진의 지원 기능·무료 티어 안내·가이드 메타데이터 반환 |
 | | `GetSearchStatuses() ([]secret.SlotStatus, error)` | 5종 검색엔진별 `search:<engine>` 키 등록 여부·마스킹 힌트·수정일 반환 |
 | | `SetSearchAPIKey(engine search.EngineID, rawKey string) (secret.SlotStatus, error)` | DPAPI 금고(`search:<engine>`) 암호화 저장 및 입력 버퍼 즉시 소거 |
@@ -958,7 +959,7 @@ type BrowserReadRecord struct {
      - `gemini`: `"https://generativelanguage.googleapis.com"`
      - `anthropic`: `"https://api.anthropic.com"`
      - `openai_compat`: `"https://api.openai.com"`
-   - `window`: `{ width: 420, height: 680, alwaysOnTop: false, contentScalePct: 100 }`
+   - `window`: `{ width: 1920, height: 1080, alwaysOnTop: false, contentScalePct: 100, layoutVersion: 2, rightPanelWidth: 480, rightPanelCollapsed: false }` (최소 창 크기 `420 × 540`, `LayoutVersion=2` 1회 승격)
    - `media`: `{ maxUploadMiB: 200, inlineThresholdMiB: 15, enableGeminiNativeOffice: false, autoDeleteRemoteOnSessionClose: false }`
    - `lastWorkspace`: `""` (`omitempty` 미사용으로 명시적 해제 상태 보존; `"lastWorkspace"` 키가 없던 레거시 설정만 최초 1회 `recentWorkspaces[0]`로 마이그레이션)
    - `lastExportDir`: `""` (`omitempty`; `DOCX`/`PNG`/`JPG`/`PDF` 저장 성공 직후 해당 폴더를 기억해 다음 `SaveFileDialog` 시작 폴더로 사용하며, 비어 있거나 삭제된 경우에만 `Documents`로 폴백)
@@ -1069,9 +1070,12 @@ contextOccupancyPct   = (effectiveInputLimit > 0 && contextTokens > 0)
     }
   },
   "window": {
-    "width": 420,
-    "height": 680,
-    "alwaysOnTop": true
+    "width": 1920,
+    "height": 1080,
+    "alwaysOnTop": true,
+    "layoutVersion": 2,
+    "rightPanelWidth": 480,
+    "rightPanelCollapsed": false
   },
   "media": {
     "maxUploadMiB": 200,
@@ -1290,6 +1294,7 @@ source_files:
 | **v0.6.2 (`v0.7.0` Phase 2)** | 텍스트 배율 팝오버, 2-모드 복사 & 드래그 선택 바 | 콘텐츠 전용 `--content-scale` (`50%~200%`, 10% 단위, `WindowService.SetContentScale` + `Ctrl +/-/0`), `clipboard.ts`(`서식 유지 HTML` + `CJK 폭 표 보존 텍스트` + `MD 원문` + 표 `TSV`), `SelectionToolbar` (`z=30`), `HandoffDrawer` `[복사 ▾]` |
 | **v0.7.0 (Phase 3 · 릴리스)** | 파일 내보내기(`DOCX`/`PNG·JPG`/`PDF`) & 한국어 PDF 텍스트 추출 | UI 전용 `ExportService` 4메서드 + `SaveFileDialog`, Pure-Go OOXML `.docx` 생성(`Malgun Gothic`/`Consolas`/PNG 임베드), 2x `PNG`/`JPG` 캡처(`<= 25 MiB`), 격리 Edge/Chrome `--print-to-pdf` + `#codementor-print-stage` 인쇄 폴백, Pure-Go 한국어 PDF 텍스트 추출(`ObjStm`/`Identity-H`/`ToUnicode`/`ERR_PDF_SCANNED_NO_TEXT`) |
 | **v0.8.0 (Phase 3 · 릴리스)** | Agent Browser (CDP 라이브 웹·로컬 프리뷰 그라운딩) | Headless 시스템 Edge/Chrome 경량 CDP 연동(`v0.7.1`→`v0.7.2`→`v0.8.0`), Go 프록시+CDP Fetch 2-모드 상호 배타 격리(`RISK-12`), Advisor 5종 도구·Mode A 출처 경계·3사 Vision `ToolResult.Parts`, UI 전용 `BrowserService` 6메서드 + `420×680` `BROWSER` 팝오버/`LocalPreviewBanner`/6탭 `SettingsDrawer`/메모리 전용 썸네일 & `VisualZoom` 저장 |
+| **v0.8.3 (Wide Workbench · 릴리스)** | 와이드 워크벤치 UI 리팩토링 (`Zero Feature Addition`) | `WindowPreferences` `LayoutVersion=2`(`1920×1080` 1회 승격·`WorkArea` 클램핑·최소 `420×540`) + `WindowService.SavePanelLayout`(`400~680px`·접힘 영속화), `>= 1024px` 2-컬럼 와이드 워크벤치(`44px` `INFO & STATUS` + `36px` 1줄 제어 바 + `980px`/`100%` 하이브리드 가독성 + `1120px` 입력창 + 전고 4탭 도킹 패널 기본 `대화`) 및 `< 1024px` 컴팩트 폴백(`ADR-022`) |
 
 ---
 

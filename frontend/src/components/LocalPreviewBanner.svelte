@@ -3,11 +3,12 @@
   import { formatLocalPreviewPath } from '../lib/browserUi.js';
 
   interface Props {
+    layoutMode?: 'wide' | 'compact';
     status: BrowserStatus | null;
     onDisconnect: () => void;
   }
 
-  let { status, onDisconnect }: Props = $props();
+  let { layoutMode = 'compact', status, onDisconnect }: Props = $props();
 
   let relPath = $derived(
     status ? formatLocalPreviewPath(status.approvedOrigin || '', status.currentUrl || '') : ''
@@ -18,9 +19,15 @@
 </script>
 
 {#if status && status.mode === BrowserMode.ModeLocalPreview}
-  <div class="local-preview-banner mono" role="status" aria-live="polite" data-banner="local-preview">
+  <div
+    class="local-preview-banner mono"
+    class:is-wide={layoutMode === 'wide'}
+    role="status"
+    aria-live="polite"
+    data-banner="local-preview"
+  >
     <span class="lp-dot" aria-hidden="true"></span>
-    <span class="lp-badge">LOCAL PREVIEW</span>
+    <span class="lp-badge">{layoutMode === 'wide' ? 'PREVIEW' : 'LOCAL PREVIEW'}</span>
     <span class="lp-origin" title={fullTitle}>
       {status.approvedOrigin}{relPath ? ` ${relPath}` : ''}
     </span>
@@ -33,7 +40,7 @@
       onclick={onDisconnect}
       title="Headless 브라우저를 즉시 종료하고 로컬 프리뷰 승인을 해제합니다"
     >
-      연결 해제
+      {layoutMode === 'wide' ? '해제' : '연결 해제'}
     </button>
   </div>
 {/if}
@@ -102,5 +109,38 @@
   .lp-stop-btn:hover {
     background: var(--status-warn-ink);
     color: var(--ink-on-accent);
+  }
+
+  .local-preview-banner.is-wide {
+    height: 24px;
+    flex: 0 1 180px;
+    flex-shrink: 1;
+    min-width: 0;
+    max-width: 240px;
+    padding: 0 6px;
+    border: 1px solid #e6b972;
+    border-radius: var(--radius-xs);
+    gap: 5px;
+    font-size: 10px;
+  }
+
+  .local-preview-banner.is-wide .lp-stop-btn {
+    height: 17px;
+    padding: 0 5px;
+    font-size: 9.5px;
+  }
+
+  @container chat-pane (max-width: 760px) {
+    .local-preview-banner.is-wide {
+      flex: 0 1 124px;
+      max-width: 145px;
+      padding: 0 5px;
+      gap: 4px;
+    }
+
+    .local-preview-banner.is-wide .lp-badge,
+    .local-preview-banner.is-wide .lp-running {
+      display: none;
+    }
   }
 </style>

@@ -242,13 +242,16 @@ export interface UserPreferences {
 }
 
 /**
- * WindowState describes the current window geometry, Always-on-Top state, and content scale.
+ * WindowState describes the current window geometry, Always-on-Top state,
+ * content scale, and v0.8.3 right docked panel layout.
  */
 export interface WindowState {
     "width": number;
     "height": number;
     "alwaysOnTop": boolean;
     "contentScalePct": number;
+    "rightPanelWidth": number;
+    "rightPanelCollapsed": boolean;
 }
 
 /**

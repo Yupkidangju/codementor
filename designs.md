@@ -1,16 +1,18 @@
 # CodeMentor UI/UX Design Specification (`designs.md`)
 
-**문서 버전:** `0.8.2` (상단 리디자인 제안 B 및 감사 15·16 시정 반영)
-**디자인 철학:** Calm Enterprise Swiss (국제 타이포그래피 양식 기반의 실무 중심 컴팩트 채팅 UI · 원본 코드·로컬 데이터 비수정 원칙)
+**문서 버전:** `0.8.3` (`1920×1080` 와이드 2-컬럼 워크벤치 + `< 1024px` 컴팩트 폴백 UI 리팩토링)
+**디자인 철학:** Calm Enterprise Swiss (국제 타이포그래피 양식 기반의 실무 중심 2-컬럼 워크벤치/컴팩트 하이브리드 UI · 원본 코드·로컬 데이터 비수정 원칙)
 
 ---
 
 ## 1. 핵심 경험 (Core Experience)
 
-CodeMentor는 개발자가 IDE, 문서 편집기, 브라우저 옆에 **카카오톡 PC버전처럼 작은 세로형 창(`420 × 680 px`)으로 상시 띄워 두고** 사용하는 제3자 조언자다.
+CodeMentor는 기본 **`1920 × 1080 px`**(모니터 `WorkArea` 자동 클램핑, 최소 **`420 × 540 px`**) 해상도의 2-컬럼 와이드 워크벤치로 동작하며, 사용자가 창을 `1024 px` 미만으로 줄이면 기존 카카오톡형 컴팩트 세로 창(`420 × 680 px` 호환)으로 자동 폴백하는 제3자 조언자다.
 - **시각적 원칙**: 네온 글로우, 그라데이션 배경, 부풀어 오른 3D 말풍선, 장식적 아바타를 배제한다. 여백, `1px` 헤어라인 경계선, 명확한 위계, 단정한 모노스페이스 메타데이터로 정보를 전달한다.
 - **즉각적 신뢰**: 창 상단에 **`비수정`** (원본 코드·로컬 데이터 비수정, 승인된 산출물만 격리 저장) 상태 배지가 상시 고정되고, AI가 Read-Only 도구(`list_dir`, `read_file`, `search_text`)로 파일을 조회할 때마다 메시지 내부에 `READ · 경로 · 라인` 기록이 접힘 바 형태로 남아 사용자가 AI의 근거를 즉시 검증할 수 있다.
-- **단일 컬럼 집중**: `420px` 폭에서 다단 분할(Split Pane)을 금지한다. 모든 부가 기능(파일 트리, Hand-off 문서, 대화 세션, 설정)은 우측 슬라이드 오버 드로어(`Files`, `Hand-off`, `Sessions`, `Settings`)로 열고 `Esc` 한 번으로 채팅으로 복귀한다.
+- **반응형 2-컬럼 도킹 & 단일 컬럼 폴백**:
+  - **와이드 모드 (`>= 1024px`)**: 좌측 대화 캔버스(`flex: 1; min-width: 520px`) 상단에 `44px` `INFO & STATUS` 통합 바 + `36px` 1줄 대화 제어 바를 두고, 우측 전고 도킹 패널(`480px` 기본, `400~680px` 스플리터 조절, `◫` 접기/펼치기)에 `대화 · 파일 · 문서 · 설정` 4탭을 도킹한다(기본 활성 탭: `'sessions'`/`대화`).
+  - **컴팩트 모드 (`< 1024px`)**: `v0.8.2` 단일 컬럼 + 우측 슬라이드 오버 드로어 4종으로 자동 폴백하고 `Esc`로 열린 오버레이 드로어를 닫는다.
 
 ---
 
@@ -18,45 +20,63 @@ CodeMentor는 개발자가 IDE, 문서 편집기, 브라우저 옆에 **카카�
 
 ```mermaid
 flowchart TD
-    Launch["앱 실행 (420x680)"] --> CheckReady{"API 키 & 활성 모델 설정 여부"}
-    CheckReady -- "미설정" --> ChatEmpty["메인 채팅 화면 (상단 설정 안내 바 + 비활성 입력창)"]
-    CheckReady -- "설정 완료" --> ChatMain["메인 채팅 화면 (단일 컬럼)"]
+    Launch["앱 실행 (기본 1920x1080 · WorkArea 클램핑)"] --> BP{"창 너비 >= 1024px?"}
+    BP -- "Yes (와이드 워크벤치)" --> Wide["좌측 대화 캔버스 + 4px 스플리터 + 우측 전고 도킹 패널 (기본 480px · 대화 탭)"]
+    BP -- "No (< 1024px)" --> Compact["단일 컬럼 캔버스 + 슬라이드 오버 드로어 (v0.8.2 컴팩트)"]
 
-    ChatEmpty -->|"배너 또는 ⚙ 클릭"| SettingsDrawer
-    ChatMain -->|"📁 폴더 클릭 / Files 버튼"| FilesDrawer["Files 드로어 (Read-Only 트리 & 첨부 선택)"]
-    ChatMain -->|"📄 Doc 버튼 / 초안 정리 ↗"| HandoffDrawer["Hand-off 드로어 (_codementor_handoff 목록/편집)"]
-    ChatMain -->|"⚙ 버튼"| SettingsDrawer["Settings 드로어 (DPAPI 키, 동적 모델 조회/사양, 보안 필터)"]
+    Wide -->|"대화/파일/문서/설정 탭 · ◫ 접기 · openHandoffDoc"| WideSwitch{"settingsBusy / Handoff isDirty 가드"}
+    WideSwitch -- "통과" --> WidePanel["도킹 탭 전환 / 접기·펼치기 (SavePanelLayout 영속화)"]
 
-    FilesDrawer -->|"첨부 적용 / Esc / 닫기"| ChatMain
-    HandoffDrawer -->|"저장/생성 완료 / Esc / 닫기"| ChatMain
-    SettingsDrawer -->|"모델 저장 완료 / Esc / 닫기"| ChatMain
+    Compact -->|"헤더 버튼 / Hand-off 초안"| Overlay["우측 슬라이드 오버 드로어 (Esc/닫기 복귀)"]
 ```
 
 ---
 
 ## 3. 창 규격 및 레이어 구조 (Window Geometry & Layer Stack)
 
-### 3.1 창 규격
-- **기본 크기**: `420 × 680 px`
-- **최소 크기**: `360 × 540 px` (하단 입력창 및 헤더 레이아웃 붕괴 방지)
-- **리사이즈**: 상하좌우 자유 리사이즈 지원 (메시지 영역만 유동 확장)
+### 3.1 창 규격 및 레이아웃 영속화
+- **기본 크기**: `1920 × 1080 px` (기동 `WindowShow` 시 Wails DIP `Screen.WorkArea` 기준으로 클램핑 + 필요 시 중앙 정렬; 기존 `v0.8.2` `config.json`의 `LayoutVersion < 2`는 `alwaysOnTop`/`contentScalePct`를 유지한 채 1회 승격)
+- **최소 크기**: `420 × 540 px` (하단 입력창 및 헤더 레이아웃 붕괴 방지)
+- **리사이즈 및 우측 패널 영속화**: 자유 리사이즈 지원 (`500ms` 디바운스 `WindowDidResize` 영속화, 최소화/최대화 상태 제외 및 종료/닫힘 시 플러시). 우측 도킹 패널 너비(`400 ~ 680 px`, 기본 `480px`, 스플리터 더블클릭 시 `480px` 복원)와 접힘 상태(`◫`)는 `WindowService.SavePanelLayout`으로 저장한다.
 - **Always-on-Top**: 헤더 우측 `Pin` 토글로 즉시 활성/비활성 (`WindowService.SetAlwaysOnTop`)
 
 ### 3.2 Z-Index 레이어 구조
 | Layer | Z-Index | 구성 요소 | 동작 |
 | --- | --- | --- | --- |
-| Base Shell | `1` | Header(`44px`) + Workspace Strip(`min-height: 36px`) + **`LocalPreviewBanner`(`28px`, Mode B 시)** + Control & Telemetry Bar + Message Feed(`flex: 1`) + Composer | 기본 채팅 공간 |
-| Inline Autocomplete & Popovers | `20`–`25` | `@파일` / `/스킬` / `대화 옵션 패널(z=25)` / `RULES` / `SKILLS` / `BROWSER` / `BRANCH` / `OPEN_MENU` / `본문 n%` / `세션 사용량` 팝오버 | 필요 시 부유 표시 |
-| Selection Toolbar | `30` | **`SelectionToolbar`** (`서식 복사` · `텍스트 복사` · **`저장 ▾`** 컴팩트 플로팅 바) | `.md-body` / 미리보기 텍스트 선택 시 |
-| Drawer Backdrop | `40` | 반투명 스크림 (`rgba(17, 19, 21, 0.24)`) | 클릭 시 열린 드로어 닫기 |
-| Slide-Over Drawer | `50` | `FilesDrawer` / `HandoffDrawer` / `SessionsDrawer` / `SettingsDrawer` | 우측 고정, 폭 `min(370px, 88vw)` (`SettingsDrawer`: `min(480px, calc(100vw - 16px))`), 높이 `100vh` |
-| Modal Confirm / Author | `70` | `SkillAuthorModal` / **`RemoteRepoModal`**(원격 열기 · SSH TOFU 호스트 키 확인) / Hand-off 충돌·삭제 확인 / 세션 삭제 확인 | `min(392px, 94vw)`, `1px` 테두리 다이얼로그 |
-| Visual Zoom Modal | `80 / 85` | `VisualZoomModal` 백드롭(`80`) 및 Mermaid/Chart/**브라우저 캡처 이미지** 확대 모달(`85`) | 드로어(`50`) 위에서 다이어그램·차트·캡처 이미지 확대 및 저장 |
+| Base Shell | `1` | **와이드 (`>= 1024px`)**: 좌측(`HeaderBar` 44px `INFO & STATUS` 통합 바 + `ChatControlTelemetryBar` 36px 1줄 제어 바 + `MessageFeed` + `Composer`) + `4px` 스플리터 + 우측 전고 도킹 패널(`44px` 4탭 바 + 활성 도킹 드로어)<br>**컴팩트 (`< 1024px`)**: Header(`44px`) + Workspace Strip(`>= 36px`) + `LocalPreviewBanner`(`28px`) + Control & Telemetry Bar + Message Feed + Composer | 창 폭 `1024px` 기준 자동 전환 |
+| Inline Autocomplete & Popovers | `20`–`38` | `@파일`/`/스킬`(`z=32`), `대화 옵션(z=25)`, `RULES`/`BRANCH`/`OPEN_MENU`/`정보`/`SKILLS`/`BROWSER`/`세션 사용량`/`본문 n%`(`z=35`–`38`) | 필요 시 부유 표시 (`Escape`로 닫힘) |
+| Floating Block / Selection Bar | `30` / `56` / `60` / `65` | `SelectionToolbar`(컴팩트 기본 `30`, 오버레이 열림 `56`, 와이드 도킹 모드 `60`), `pendingBlockExport` 우클릭/블록 저장 메뉴(`64`–`65`) | 뷰포트 경계 클램핑 |
+| Drawer Backdrop (컴팩트 전용) | `40` | 반투명 스크림 (`rgba(17, 19, 21, 0.24)`) | `< 1024px` 컴팩트 모드에서만 표시 |
+| Slide-Over Drawer (컴팩트 전용) | `50` | `FilesDrawer` / `HandoffDrawer` / `SessionsDrawer` / `SettingsDrawer` (`docked=false`) | 컴팩트 모드 우측 오버레이 (`docked=true` 시 `position: relative`, `z-index: auto`) |
+| Modal Confirm / Author | `70` | `SkillAuthorModal` / `RemoteRepoModal` / Hand-off 충돌·삭제 확인 / 세션 삭제 확인 | `min(392px, 94vw)`, 전체 창 기준 중앙 다이얼로그 |
+| Visual Zoom Modal | `80 / 85` | `VisualZoomModal` 백드롭(`80`) 및 Mermaid/Chart/브라우저 캡처 확대 모달(`85`) | 도킹 패널 및 모달 최상위에서 확대 및 저장 |
 
-### 3.3 메인 창 영역 배치 (420px 기준 · UI 제안 B 적용)
+### 3.3 메인 창 영역 배치
+#### A. 와이드 워크벤치 (`>= 1024px` · 기본 `1920 × 1080`)
+```text
++-----------------------------------------------------------------------+---+---------------------------+
+| ■ CodeMentor · ● D:\go\CodeMentor [⎇branch][RULES][비수정][정보▾][열기▾]|   | [대화*] [파일] [문서] [설정] | 44px
+|                                         ... [PREVIEW] [본문 100%][📌][◫]|   +---------------------------+
++-----------------------------------------------------------------------+   |                           |
+| [모델 ▾][ID▾] [프롬프트 ▾] [추론 ▾] [검색 ▾] [스킬 ▾] [브라우저 ▾] [문맥%]| 4 |   우측 전고 도킹 패널       | 36px+2px
++-----------------------------------------------------------------------+ p |   (기본 480px, 400~680px, |
+|                                                                       | x |    ◫ 접기/펼치기,         |
+|                         MessageFeed (flex: 1)                         |   |    기본 탭: 대화(sessions))|
+|   ┌───────────────────────────────────────────────────────────────┐   | 스 |   - 대화: 세션 검색/관리   |
+|   │ 일반 산문/목록/인용 (.is-wide-canvas prose): max-width 980px   │   | 플 |   - 파일: Read-Only 트리   |
+|   └───────────────────────────────────────────────────────────────┘   | 리 |   - 문서: Handoff 편집/저장|
+|   ┌───────────────────────────────────────────────────────────────┐   | 터 |   - 설정: 6탭 480px 일괄   |
+|   │ Mermaid 도식 / Markdown 표 / 코드블록 / 수식: width 100%       │   |   |                           |
+|   └───────────────────────────────────────────────────────────────┘   |   |                           |
++-----------------------------------------------------------------------+   |                           |
+| Composer (하단 고정, max-width 1120px 중앙): 첨부 칩 · 입력창 · 전송    |   |                           |
++-----------------------------------------------------------------------+---+---------------------------+
+```
+
+#### B. 컴팩트 폴백 (`< 1024px` · `420 × 680` 호환 · UI 제안 B 유지)
 ```text
 ┌───────────────────────────────────────────────────┐
-│ ■ CodeMentor   [파일] [문서] [대화] [설정] [📌]   │ 44px · HeaderBar
+│ ■ CodeMentor   [파일] [문서] [대화] [설정] [📌]   │ 44px · HeaderBar (compact)
 ├───────────────────────────────────────────────────┤
 │ ● D:\go\CodeMentor              [정보 ▾] [열기 ▾] │ ≥36px · WorkspaceStrip
 │   (정보 펼침: [LOCAL][main][규칙][비수정][파일N]+경로)│   (기본 접힘)
@@ -67,29 +87,9 @@ flowchart TD
 │ [대화 옵션 ▾]            [문맥 18%] [본문 100%]   │ · 옵션 패널 오버레이(프롬프트·추론·검색·스킬·브라우저)
 │ 기본 조언자 · 추론 Default · 검색 꺼짐 · 스킬0... │   (줄바꿈 가능한 현재 선택 요약 + 2px 게이지)
 ├───────────────────────────────────────────────────┤
-│                                                   │
-│ YOU                                         21:14 │
-│ /go-reviewer @auth_middleware.go 검토             │
-│                                                   │
-│ ───────────────────────────────────────────────── │
-│ MENTOR · gemini-2.5 · high · 보안리뷰어     21:14 │
-│ ▸ THINKING (320 tok)                              │ ← 접힘식 추론 요약
-│ ▸ READ · 1 tool call                              │ ← 접힘식 읽기 근거
-│ ▸ SEARCH · Exa · "wails v3 dpapi" (5건)           │ ← 접힘식 웹 검색 텔레메트리
-│ ▸ SKILL · go-reviewer (Read-Only)                 │ ← 접힘식 스킬 사용 텔레메트리
-│ ▸ BROWSER · 3건 (local_preview · err 1)           │ ← 접힘식 브라우저 트레이스 (+ 메모리 썸네일/확대)
-│ ▸ SKILL DRAFT · custom-audit [편집 후 저장][저장후켜기]│ ← 명시 승인 후에만 디스크 기록
-│ ▸ HAND-OFF SAVED · 2026-11-28_auth-review.md [열기]│ ← 즉시 생성/수정 카드
-│                                                   │
-│ 1. 관찰된 사실 (auth_middleware.go:42)            │
-│    [Mermaid / Chart / KaTeX / Code Block][저장 ▾]│
-│ [Hand-off 초안 ↗][스킬 초안 ↗][복사 ▾][저장 ▾]     │
-│                                                   │
+│ MessageFeed (flex: 1, width: 100%)                │
 ├───────────────────────────────────────────────────┤
-│ [@ 파일][/ 스킬][📎 미디어]     1,840 / 32k [새대화]│ 28px · Composer Meta
-│ ┌─────────────────────────────────────────┐ ┌────┐│
-│ │ 질문을 입력하세요 (Enter 전송)          │ │전송││ 40~120px · Auto-grow
-│ └─────────────────────────────────────────┘ └────┘│
+│ Composer (full width)                             │
 └───────────────────────────────────────────────────┘
 ```
 
@@ -148,6 +148,11 @@ flowchart TD
   --space-2: 8px;
   --space-3: 12px;
   --space-4: 16px;
+  --topbar-h: 44px;
+  --controlbar-h: 36px;
+  --splitter-w: 4px;
+  --prose-max-width: 980px;
+  --composer-max-width: 1120px;
   --shadow-elevated: 0 4px 12px rgba(17, 19, 21, 0.10);
   --motion-press: 80ms linear;
   --motion-drawer: 120ms ease-out;
@@ -155,10 +160,27 @@ flowchart TD
 ```
 
 ### 타이포그래피 규격
-- **대화 본문**: `13px`, `line-height: 1.55`, `--ink-primary`, 최대 줄 길이 제약 없이 컨테이너 폭 `100%` 활용.
+- **하이브리드 와이드 타이포그래피 (`< 1024px` vs `>= 1024px`)**:
+  - 컴팩트 모드(`< 1024px`): `13px`, `line-height: 1.55`, 컨테이너 폭 `100%` 활용.
+  - 와이드 모드(`.is-wide-canvas`): 과도한 문장 행 길이를 막기 위해 일반 산문·제목·목록·인용구(`.md-body > p/ul/ol/blockquote/h1~h4/hr`), `.user-text`, `.thought-box`, `.reads-box`, `.handoff-cards`는 `max-width: var(--prose-max-width)` (`980px`)로 제한하고, `.md-visual-block`(Mermaid/Chart.js), `.md-table-wrap`, `.md-code-block`/`pre`, `.md-math-block`은 좌측 가용 캔버스 너비 `100%`로 확장한다.
 - **메타데이터(시간, 파일경로, 토큰, 모델명)**: `11.5px` `--font-mono`, `font-variant-numeric: tabular-nums`.
 - **인라인 코드 및 코드 블록**: `12px` `--font-mono`, 배경 `--bg-code`, 테두리 `1px solid --border-hairline`, 가로 넘침 시 블록 내부에만 `overflow-x: auto` 적용(전체 창 가로 스크롤 금지).
-- **Markdown 표 가독성(화면 전용)**: `.md-table-wrap`(`overflow-x: auto`)이 표 가로 스크롤을 단독 담당하며 `.md-table-bar`를 좌측 고정(`position: sticky; left: 0`)한다. 화면 표는 `width: max-content; min-width: 100%`로 열 폭을 확보하고, 셀(`th`/`td`)은 `min-width: 84px; max-width: 280px; word-break: keep-all; overflow-wrap: break-word`를 적용해 일반 설명 문장은 자연 줄바꿈하되 과도한 세로 분절을 막는다. 표 셀 내부 인라인 코드(`code.md-inline-code`)는 `white-space: nowrap; word-break: normal`로 식별자·수치 분절을 방지한다(일반 `.md-body` 본문 및 `#codementor-print-stage` 인쇄/PDF CSS 비변경).
+- **Markdown 표 가독성(화면 전용)**: `.md-table-wrap`(`overflow-x: auto`)이 표 가로 스크롤을 단독 담당하며 `.md-table-bar`를 좌측 고정(`position: sticky; left: 0`)한다. 화면 표는 `width: max-content; min-width: 100%`로 열 폭을 확보하고, 셀(`th`/`td`)은 `min-width: 84px; max-width: 280px`(와이드 캔버스 `420px`)·`word-break: keep-all; overflow-wrap: break-word`를 적용해 일반 설명 문장은 자연 줄바꿈하되 과도한 세로 분절을 막는다. 표 셀 내부 인라인 코드(`code.md-inline-code`)는 `white-space: nowrap; word-break: normal`로 식별자·수치 분절을 방지한다(일반 `.md-body` 본문 및 `#codementor-print-stage` 인쇄/PDF CSS 비변경).
+
+### Z-Index 레이어 스택 (Stacking Context Hierarchy)
+
+| `z-index` | 계층 / 컴포넌트 | 역할 및 비클리핑 규칙 |
+| --- | --- | --- |
+| `20` | `MessageItem` `.copy-menu` / `HandoffDrawer` 메뉴 | 메시지·편집기 내부 인라인 메뉴 |
+| `22` | `Composer` `.mention-popover` (`@파일`·`/스킬`) | 피드 메뉴 위, 제어 바 아래 |
+| `25` | `ChatControlTelemetryBar` (`.ctrl-telemetry`) | 대화 제어 바 루트 스태킹 컨텍스트(내부 팝오버 `z: 38`) |
+| `28` | `WorkspaceStrip` (`.ws-strip`) | 컴팩트 워크스페이스 스트립 루트(와이드 시 `HeaderBar` 내 통합, 팝오버 `z: 38`) |
+| `30` | `HeaderBar` (`.header-bar`) / `SelectionToolbar`(컴팩트 `30`, 와이드 `60`) | 최상단 바 루트(`본문 %` 팝오버 `z: 38`). 팝오버 조상(`.header-inline-slot`, `.ws-strip`, `.ctrl-telemetry`)에는 `overflow: hidden` 미사용 |
+| `38` | 상단 바 드롭다운·팝오버 (`.header-scale-popover`, `.ws-details.is-wide-pop`, `.rules-popover`, `.branch-popover`, `.action-popover`, `.options-panel`, `.telemetry-popover`) | 각 상단 바 루트 내부에서 동일 계층 유지, 상호 배타 열기(`codementor:close-topbar-popovers`)·바깥 클릭·캡처 `Escape` 닫힘 |
+| `40` / `50` | 컴팩트 드로어 백드롭(`40`) 및 드로어 본체(`50`) | `< 1024px` 오버레이 드로어 |
+| `64`~`66` | 블록 내보내기 메뉴 (`.block-export-backdrop` `64` / `.block-export-menu` `65` / 알림 `66`) | 뷰포트 고정 메뉴 |
+| `68` / `70` | 모달 백드롭(`68`) 및 본체(`70`) (`RemoteRepoModal`, `SkillAuthorModal`, `HandoffDrawer`/`SessionsDrawer` 확인 모달) | 모달 대화상자 |
+| `80` / `85` | `VisualZoomModal` 백드롭(`80`) 및 뷰포트(`85`) | 최상위 시각물 확대 모달 |
 
 ---
 
@@ -166,18 +188,18 @@ flowchart TD
 
 | 컴포넌트 | 표시 요소 | 구독/연결 데이터 및 이벤트 |
 | --- | --- | --- |
-| `HeaderBar` | 앱 타이틀(`CodeMentor`), 한국어 주 메뉴 **`파일` · `문서` · `대화` · `설정`**(`aria-pressed`, 소유 문서·세션 수는 버튼 `title`에 노출), 우측 컴팩트 핀 아이콘 **`Pin`** 토글(`aria-pressed`·`aria-label`) | `WindowService.GetWindowState`, `handoffDocs.length`, `sessions.length`, `activeDrawer` |
-| `WorkspaceStrip` | 기본 행: 연결 상태 점 + 경로 복사 버튼 + **`정보 ▾`** + **`열기 ▾`**(`로컬 폴더` / `원격 레포` / `해제`). `정보` 펼침(기본 접힘, `#workspace-details`): `[LOCAL]`/`[GITHUB]`/`[GITLAB]`/`[GIT]` 배지, 원격 **`⎇ branch@sha ▾`** 및 **`[↻]`** 동기화 버튼, **`규칙 N`**/`꺼짐` 팝오버, **`비수정`** 배지, **`파일 N개`**, 선택/복사 가능한 전체 경로(`.ws-full-path`), `.gitignore` 불완전/초과 경고 배너(`gitIgnoreWarning`) | `codementor:workspace:updated`, `GitService.ListRemoteBranches`, `SwitchRemoteBranch`, `SyncCurrentRemoteRepo`, `CloseWorkspace` |
-| `LocalPreviewBanner` | Mode B(`local_preview`) 활성 시 `WorkspaceStrip` 바로 아래에 표시되는 `28px` 고대비 상태 바: `LOCAL PREVIEW` 배지 + 승인 오리진/현재 상대 경로 + 원클릭 `[연결 해제]` 비상 정지 버튼 | `browserStatus`, `codementor:browser:status`, `BrowserService.Disconnect` |
+| `HeaderBar` | **와이드(`layoutMode="wide"`)**: `44px` `INFO & STATUS` 통합 바 — 앱 타이틀/LOCAL 태그 + 인라인 슬롯(`WorkspaceStrip` · `LocalPreviewBanner`) + `본문 n%` 배율 팝오버 + **`Pin`** + **`◫`** 우측 도킹 패널 접기/펼치기 (`4`개 중복 드로어 버튼 미노출)<br>**컴팩트(`layoutMode="compact"`)**: 앱 타이틀 + 주 메뉴 **`파일` · `문서` · `대화` · `설정`** + **`Pin`** | `WindowService.GetWindowState`, `WindowService.SavePanelLayout`, `SetContentScale`, `SetAlwaysOnTop` |
+| `WorkspaceStrip` | **와이드**: `44px` 바 내부 인라인 경로 복사 + `⎇branch` + `[↻]` + `RULES N` + `비수정` + `정보 ▾`(드롭다운 팝오버 `#workspace-details`) + `열기 ▾`<br>**컴팩트**: `>= 36px` 스트립(정보 기본 접힘) | `codementor:workspace:updated`, `GitService.ListRemoteBranches`, `SwitchRemoteBranch`, `SyncCurrentRemoteRepo`, `CloseWorkspace` |
+| `LocalPreviewBanner` | Mode B(`local_preview`) 활성 시 와이드에서는 `INFO & STATUS` 내부 인라인 알약(`PREVIEW` · 오리진 · `LIVE` · `[해제]`), 컴팩트에서는 `28px` 독립 배너로 표시 | `browserStatus`, `codementor:browser:status`, `BrowserService.Disconnect` |
 | `RemoteRepoModal` | `z-index: 70` 모달(`min(392px, 94vw)`): 원격 Git URL 입력(GitHub/GitLab HTTPS/SSH), 선택적 브랜치, 최근 원격 레포 빠른 선택, `codementor:git:progress` 클론 진행률 바, 미등록 SSH 호스트 접속 시 **SSH TOFU 공개키 확인(SHA-256 핑거프린트·`[신뢰하고 계속]`)** 뷰 (일부 승계 미완료 시에도 마운트 요약 반영 후 메인 경고 배너로 인계) | `GitService.OpenRemoteRepo`, `ConfirmSSHHostKey`, `WorkspaceService.GetCurrentWorkspace`, `codementor:git:progress` |
-| `ChatControlTelemetryBar` | 1행(독립 전체 폭 모델 행): `모델` 네이티브 `<select>` + **`ID ▾`** 토글(펼침 시 `#active-model-identity`에서 제공자·표시명·정확한 모델 ID 전체 확인/복사, 기본 접힘)<br>2행: **`대화 옵션 ▾`** 버튼(기본 접힘, `z=25` `#chat-options-panel` 오버레이에 `프롬프트`·`추론`·`검색`·`스킬 N ▾`·`브라우저 ... ▾` 격리 수용) + **`문맥 n%`** 상세 팝오버(`세션 사용량`) + **`본문 n%`** 배율 칩(`50%~200%`) + 줄바꿈 가능한 현재 선택 요약(`.option-summary`) + `2px` 컨텍스트 게이지 | `modelCache`, `activeModelKey`, `activeReasoningLevel`, `promptProfiles`, `searchCaps`, `searchStatuses`, `config.search`, `skills`, `browserStatus`, `config.recentLocalPreviews`, `BrowserService.*`, `SessionUsage`, `WindowService.SetContentScale` |
-| `MessageFeed` | `ERR_VAULT_UNREADABLE` 메인 복구 배너, **`ERR_LEGACY_MIGRATION_PARTIAL` 부분 승계 경고 배너**(남은 대화·인계 문서 수, `[승계 재시도]`·`[Git 설정]`·재열기 안내), 미연결 시(`!hasWorkspace`) 검증된 `"최근 사용한 폴더 (클릭하여 연결)"` 리스트, 사용자/조언자 블록 리스트, 접힘식 `THINKING`·`READ`·`SEARCH`·`SKILL`·**`BROWSER` 트레이스 카드(지연 `GetCapturePreview` 메모리 썸네일·`VisualZoom` 확대·`[이미지 저장]` 및 재시작 만료 안내)**, **`Skill 초안 승인 카드`**(`[편집 후 저장]`/`[저장 후 켜기]`), `HAND-OFF SAVED` 카드, 오프라인 Markdown/KaTeX/Mermaid/Chart.js 렌더·표 `TSV` 복사·블록 `[저장 ▾]`·확대 모달(`VisualZoomModal`), 진행 중 상태 배지, `[스킬 초안 ↗]`·`[복사 ▾]`·`[저장 ▾]` | `vaultCorruptError`, `legacyMigrationWarning`, `codementor:chat:*`, `codementor:chat:browser_read`, `BrowserService.GetCapturePreview`, `codementor:media:status`, `ExportService.*` |
-| `SelectionToolbar` | `z-index: 30` 플로팅 미니 바: `.md-body` 및 `HandoffDrawer` 미리보기 텍스트 선택 시 선택 영역 상/하단에 `서식 복사` · `텍스트 복사` · **`저장 ▾` (`DOCX`/`PDF`/`PNG`/`JPG`)** 표시(선택 범위 내 라이브 `<canvas>`/`<svg>` 비트맵 실체화 및 감싸는 인라인 조상 서식 보존) | `clipboard.ts` (`materializeRangeFragment`), `exportCapture.ts`, `ExportService.*` |
-| `Composer` | 첨부 칩 & **명시 선택 스킬 칩(`/{name} ×`)** 목록, `/` 입력 시 **인라인 스킬 자동완성 팝오버**, `[@ 파일]` / **`[/ 스킬]`** / `[📎 미디어]` 버튼, 턴별 `Hand-off 쓰기` 토글, 예상 토큰/예산 비율, `새 대화`, 입력창(`--content-scale` 연동, **한국어 IME 조합(`isComposing`/`compositionstart`~`end`/`Process`/`keyCode 229`) 중 Enter 전송 차단**), `전송`/`중지` 버튼 | `WorkspaceService.PreviewFileMetaForModel`, `BudgetCheckResult`, `ChatRunState`, `AllowHandoffWrite`, `enabledSkills` |
-| `FilesDrawer` | 검색 입력, `.gitignore` 불완전/초과 경고 배너(`gitIgnoreWarning`, 차단 사유 설명), Read-Only 트리(체크박스로 다음 메시지 첨부 추가 · 낙관적 추가 및 순번 역전 방어), `보안 제외 목록` 접힘 정보 | `WorkspaceService.GetWorkspaceTree`, `RescanWorkspace` |
-| `HandoffDrawer` | `_codementor_handoff/`(로컬) 또는 `remote_handoffs/<wsHash>/`(원격) 소유 문서 목록, **원격 시 상단 `"로컬 앱 보관함 저장 (레포 무오염)"` 배너 + `[폴더 열기]`**, `새 문서` 폼(저장 중 `+ 새 문서`/`목록`/`닫기` 및 slug 비활성, **생성/저장 비동기 응답 중 추가 입력과 `isDirty` 보존**, `isDirty` 전환 확인 바 및 `editorGen` 지연 응답 보호, **전역 `Escape` 및 상위 드로어 전환도 동일 `saving`/`isDirty` 가드 경유**), 리치 Markdown 편집기/미리보기 토글(+확대 모달 · `[복사 ▾]` · **`[저장 ▾]`**), `저장`, 소유 문서 `삭제`(충돌 시 강제 삭제 확인 모달 포함), 외부 변조 경고 배너 | `HandoffService.ListHandoffDocs`, `ReadHandoffDoc`, `DeleteHandoffDoc`, `ForceDeleteHandoffDoc`, `OpenHandoffFolder`, `codementor:handoff:updated`, `ExportService.*` |
-| `SessionsDrawer` | 현재 워크스페이스 대화 세션 검색, 새 대화, 제목 변경(`RenameSession`), 삭제(`DeleteSession`), 세션별 누적 토큰·캐시 히트율 요약, 전체 Markdown 복사 | `ChatService.ListSessions`, `LoadSession`, `RenameSession`, `DeleteSession` |
-| `SettingsDrawer` | 드로어 폭 **`min(480px, calc(100vw - 16px))`**, 상단 6탭(`모델` · `검색` · `스킬` · `Git` · **`브라우저`** · `일반` — `400px` 이하에서 3×2 2행 래핑):<br>- **`모델` 탭**: 제공자 탭(전환 시 순번 가드 `modelFetchSeq`), Base URL, 쓰기 전용 API 키, `FetchModels`, 동적 모델/추론 기본값 + 선택 모델 전체 ID 표시(`#settings-model-identity`)/`ModelUserOverride`, 마스터 프롬프트 프로파일 CRUD<br>- **`검색` 탭**: 5종 검색엔진 카드(무료 티어 요약·키 저장/삭제·`[연결 테스트]` + `"테스트 시 1쿼리/크레딧 소모"` 고지) + 기본 활성 엔진·`MaxResults(1~8)`·`AutoFallback` & 폴백 우선순위 정렬<br>- **`스킬` 탭**: `[+ AI로 스킬 만들기]`, `[불러오기]`, `[폴더 열기]`, 카탈로그 예산(`8 KiB` / 권장 `20`개), 스킬별 ON/OFF 스위치·`Read-Only · 스크립트 실행 비활성` 배지·오류 배지·`[편집]`/`[폴더]`/`[삭제]`<br>- **`Git` 탭**: 1층(`git.exe`)·2층(`gh`/`glab`)·3층(SSH Agent/키) 신호등 진단 + `[↻ 새로고침]`, `customGitPath`·`maxRepoSizeMiB`(`100~2048`), 호스트별(`github.com`/`gitlab.com`/사내 호스트) `authMode`·쓰기 전용 PAT/SSH 패스프레이즈·`[연결 테스트]`, 클론 캐시 디스크 용량 조회·개별 삭제<br>- **`브라우저` 탭**: 시스템 Edge/Chrome 진단 카드(`[다시 확인]`), `customBrowserPath`(PDF 내보내기 공용), 기본 뷰포트(`desktop`/`tablet`/`mobile`), 유휴 종료(`3~30`분), `allowArbitraryPublicHttps` 고급 토글 + 위험 경고, 개인 프로필 미접근·재시작 `OFF` 경계 안내<br>- **`일반` 탭**: `AGENTS.md`/`CLAUDE.md` 자동 인식 토글, **본문 텍스트 배율(`50%~200%`) 슬라이더**, 미디어 상한 설정, 손상 Vault 복구 | `ConfigSecretService.*`, `SearchService.*`, `SkillService.*`, `GitService.*`, `BrowserService.*`, `WindowService.SetContentScale`, `ListPromptProfiles`, `SavePromptProfile`, `DeletePromptProfile`, `SetActivePromptProfile` |
+| `ChatControlTelemetryBar` | **와이드(`layoutMode="wide"`)**: `36px` 1줄 제어 바(`모델 ▾`+`ID ▾` · `프롬프트 ▾` · `추론 ▾` · `검색 ▾` · `스킬 N ▾` · `브라우저 ... ▾` · `문맥 n%` + `2px` 게이지, `container-type: inline-size` `<= 780px`에서 자동 prefix 축약)<br>**컴팩트(`layoutMode="compact"`)**: 독립 모델 행 + `대화 옵션 ▾` 오버레이(`z=25`) + 요약 + `본문 n%` + `문맥 n%` | `modelCache`, `activeModelKey`, `activeReasoningLevel`, `promptProfiles`, `searchCaps`, `searchStatuses`, `config.search`, `skills`, `browserStatus`, `config.recentLocalPreviews`, `BrowserService.*`, `SessionUsage`, `WindowService.SetContentScale` |
+| `MessageFeed` | `isWide` 지원(`empty-card` `max-width: 720px` 중앙 정렬): `ERR_VAULT_UNREADABLE` 복구 배너, `ERR_LEGACY_MIGRATION_PARTIAL` 승계 배너, 최근 폴더 리스트, 사용자/조언자 블록(와이드 시 산문 `max-width: 980px`, Mermaid/Chart/표/코드 `100%`), 접힘식 `THINKING`·`READ`·`SEARCH`·`SKILL`·`BROWSER` 트레이스, Skill/Hand-off 카드, `VisualZoomModal`, `[복사 ▾]`·`[저장 ▾]` | `vaultCorruptError`, `legacyMigrationWarning`, `codementor:chat:*`, `codementor:chat:browser_read`, `BrowserService.GetCapturePreview`, `codementor:media:status`, `ExportService.*` |
+| `SelectionToolbar` | 와이드 `z=60` / 컴팩트 `z=30` (`56`) 플로팅 미니 바: `.md-body` 및 `HandoffDrawer` 미리보기 텍스트 선택 시 선택 영역 상/하단에 `서식 복사` · `텍스트 복사` · **`저장 ▾` (`DOCX`/`PDF`/`PNG`/`JPG`)** 표시(선택 범위 내 라이브 `<canvas>`/`<svg>` 비트맵 실체화 및 감싸는 인라인 조상 서식 보존) | `clipboard.ts` (`materializeRangeFragment`), `exportCapture.ts`, `ExportService.*` |
+| `Composer` | `isWide` 시 `.composer-inner` (`max-width: 1120px`) 중앙 정렬, 첨부 칩 & 명시 선택 스킬 칩(`/{name} ×`), `/` 인라인 스킬 팝오버, `@파일`/`/스킬`/`📎미디어`/`Hand-off 쓰기`, 예상 토큰, `새 대화`, 입력창(`--content-scale`, 한국어 IME 조합 보호), `전송`/`중지` | `WorkspaceService.PreviewFileMetaForModel`, `BudgetCheckResult`, `ChatRunState`, `AllowHandoffWrite`, `enabledSkills` |
+| `FilesDrawer` | `docked` 지원(`true`일 때 백드롭·닫기 생략, `!workspace` 안내 표시): 검색 입력, `.gitignore` 경고 배너, Read-Only 트리(첨부 선택 및 순번 역전 방어), `보안 제외 목록` | `WorkspaceService.GetWorkspaceTree`, `RescanWorkspace` |
+| `HandoffDrawer` | `docked` 지원 + `dismissTransientOverlays()`(와이드 `Escape` 시 일시 모달/확인 바만 닫고 패널 유지), **비파괴 탭 전환**(`대화`/`파일`/`설정`·`◫` 접기 시 초안 메모리 보존, `목록`/`+ 새 문서`/타 문서/워크스페이스 변경·해제 등 파괴적 이탈 시만 `confirm_dirty` 가드): `_codementor_handoff/` 또는 `remote_handoffs/<wsHash>/`, `saving`/`isDirty`(CRLF 정규화)/`editorGen` 가드, 리치 편집/미리보기, `[복사 ▾]`/`[저장 ▾]` | `HandoffService.*`, `codementor:handoff:updated`, `ExportService.*` |
+| `SessionsDrawer` | `docked` 지원(와이드 기본 탭 `'sessions'`/`대화`, `+ 새 대화`/세션 선택 시 도킹 패널 유지): 검색, 이름변경, 삭제, 토큰·캐시 히트율 요약, Markdown 복사 | `ChatService.ListSessions`, `LoadSession`, `RenameSession`, `DeleteSession` |
+| `SettingsDrawer` | `docked` 지원 + `initialTabSeq` 반응형 탭 전환(일반 탭 재오픈 시 직전 하위 탭 유지, `openSettingsTab` 딥링크 시에만 전환; 와이드 기본 `480px`에서 6탭 한 줄 짤림 없이 수용, `400px` 이하 `3×2` 래핑), `검색` 탭 **1단계 API 키 등록**(최상단) → **2단계 정책/폴백** 순서 및 지연 로드(`refreshSearchMeta`): **`모델`** · **`검색`** · **`스킬`** · **`Git`** · **`브라우저`** · **`일반`** | `ConfigSecretService.*`, `SearchService.*`, `SkillService.*`, `GitService.*`, `BrowserService.*`, `WindowService.SetContentScale` |
 | `SkillAuthorModal` | `z-index: 70` 모달(`min(392px, 94vw)`): 자연어 요청 입력 + 선택적 ProjectMap 체크박스, `[AI 초안 생성]`, `[✓ 표준 규격 통과]`/오류 배지 & `SKILL.md` 편집기(`64 KiB` 카운터), 기존 스킬 편집 시 기존 리소스 목록 및 명시적 삭제 토글(미지정 리소스는 서버 보존), `[AI로 다듬기]`, `[저장]` / `[저장 후 바로 켜기]` | `SkillService.GenerateSkillDraft`, `RefineSkillDraft`, `SaveSkillDraft` |
 
 ---
@@ -189,10 +211,9 @@ flowchart TD
 | 화면/영역 | 버튼명 | 활성화 조건 | 실행 액션 / Bridge 호출 | 결과 상태 업데이트 |
 | --- | --- | --- | --- | --- |
 | `HeaderBar` | `Pin` (항상 위) | 항상 활성 | `WindowService.SetAlwaysOnTop(!alwaysOnTop)` | `windowState.alwaysOnTop` 토글, 핀 버튼 `--accent-tint` 활성 표시 |
-| `HeaderBar` | `파일` | `workspace !== null` | `activeDrawer = (activeDrawer === "files" ? "none" : "files")` | `FilesDrawer` 열기/닫기 |
-| `HeaderBar` | `문서` | `workspace !== null` | `activeDrawer = "handoff"` + `HandoffService.ListHandoffDocs` | `HandoffDrawer` 열기 및 목록 최신화 (개수는 버튼 `title`에 노출) |
-| `HeaderBar` | `대화` | `workspace !== null` | `activeDrawer = "sessions"` + `ChatService.ListSessions` | `SessionsDrawer` 열기 및 세션 목록 최신화 (개수는 버튼 `title`에 노출) |
-| `HeaderBar` | `설정` | 항상 활성 | `activeDrawer = "settings"` + `GetSecretStatuses()` | `SettingsDrawer` 열기 (키 평문 없음) |
+| `HeaderBar` (`wide`) | `◫` 우측 패널 접기/펼치기 | `viewportWidth >= 1024` (설정/문서 저장 중 잠금 표시) | `toggleRightPanelCollapsed()` → `navigatePanel('none')` 또는 펼침 + `WindowService.SavePanelLayout` | 도킹 패널·스플리터 숨김/복원 (`settingsBusy`/`handoffSaving` 중 차단, 미저장 `Handoff` 초안은 메모리 유지) |
+| `HeaderBar` (`compact`) | `파일` / `문서` / `대화` / `설정` | `파일`·`문서`·`대화`: `workspace !== null`, `설정`: 항상 | `navigatePanel(drawer)` (`설정`은 직전 하위 탭 유지) | 컴팩트 오버레이 드로어 열기/닫기 (`Handoff` 미저장 시 `•` 표시 및 초안 유지) |
+| 우측 패널 4탭 / 스플리터 (`wide`) | `대화` · `파일` · `문서` · `설정` / `4px` 리사이저 | `viewportWidth >= 1024` | `navigatePanel(tab)`, 포인터 드래그(`400~680px`)/더블클릭(`480px`)/키보드(`←`/`→`/`Home`) → `WindowService.SavePanelLayout` | 단일 인스턴스 도킹 드로어 전환(`settingsBusy`/`handoffSaving` 시 잠금 피드백, `설정` 탭은 직전 하위 탭 유지, `문서` 미저장 시 `•` 표시) 및 패널 폭 영속화 |
 | `WorkspaceStrip` | `[정보 ▾]` / `[열기 ▾]` (`로컬 폴더` / `원격 레포` / `해제`) | `정보`: 항상, `열기`: `chatRunState === "idle" \|\| "error"` | `#workspace-details` 토글 / `SelectWorkspace` / `RemoteRepoModal` 열기 / `CloseWorkspace` | 작업공간 메타·전체 경로 토글 또는 `WorkspaceSummary` 반영 및 상태 초기화 |
 | `WorkspaceStrip` | `[↻]` 동기화 / `⎇ 브랜치 ▾` | `workspace !== null && isRemote && !disabled` (`정보` 펼침 내) | `GitService.SyncCurrentRemoteRepo()` / `ListRemoteBranches`→`SwitchRemoteBranch` | Shallow fetch + reset + 재스캔 (열린 세션 Prefix 불변, 활성 브라우저 자동 `OFF`) |
 | `LocalPreviewBanner` | `[연결 해제]` | `browserStatus.mode === "local_preview"` (항상 활성) | `BrowserService.Disconnect()` | Headless 브라우저 즉시 종료, `browser_tmp/` 삭제, 메모리 캡처 소거 후 `mode = "off"` |
@@ -203,7 +224,7 @@ flowchart TD
 | `MessageItem` | `BROWSER · N건` 썸네일 클릭 / `[이미지 저장]` | `captureId !== ""` (`GetCapturePreview` 라이브 시) | `VisualZoomModal`(`kind: "image"`) 또는 `ExportService.ExportImage` | 메모리 링 버퍼 이미지 확대 보기 및 `SaveFileDialog` 수동 저장 (만료 시 메타데이터 안내) |
 | `MessageItem` | `타 엔진으로 전환` (`ERR_SEARCH_QUOTA` 인라인 바) | `searchRead.errorCode === "ERR_SEARCH_QUOTA"` 및 타 등록 엔진 존재 & `!isStreaming` | `SearchService.SaveSearchConfig({ ...config.search, activeEngine: target })` | 한도 초과 엔진에서 다른 등록 엔진으로 1클릭 즉시 전환 |
 | `MessageItem` | `편집 후 저장` / `저장 후 켜기` (Skill 초안 승인 카드) | `propose_skill_draft` 카드 수신 시 (`valid` 검증 상태) | `편집`: `SkillAuthorModal` 프리필 / `저장 후 켜기`: `SkillService.SaveSkillDraft(draft, false, true)` | 명시 클릭 전 디스크 0바이트; 클릭 후 `O_EXCL` 저장·활성화 |
-| `MessageItem` | `Hand-off 초안 ↗` | `workspace !== null && !isStreaming` | `HandoffService.DraftHandoffFromSession(sessionId, messageId)` | `HandoffDrawer`를 `"new"` 모드로 열고 초안 프리필 |
+| `MessageItem` | `Hand-off 초안 ↗` / `HAND-OFF SAVED [열기]` | `workspace !== null && !isStreaming` | `DraftHandoffFromSession` 또는 `openHandoffDoc(docId)` → `navigatePanel('handoff', ...)` | `HandoffDrawer` 전환(와이드 모드에서 패널이 접혀 있으면 자동 펼침 + `settingsBusy`/`isDirty` 가드 경유) |
 | `MessageItem` | `스킬 초안 ↗` | `!isStreaming && message.content !== ""` | `SkillService.DraftSkillFromMessage(sessionId, messageId)` | `SkillAuthorModal`을 열고 대화 기반 `SKILL.md` 초안 프리필 |
 | `MessageItem` | `복사 ▾` (`서식 복사` / `텍스트 복사` / `Markdown 원문`) | 메시지 텍스트 비어있지 않음 | `clipboard.ts` (`copyRichHTML` · `copyPlainTextPreservingTables` · `copyMarkdownRaw`) | `800ms` 동안 라벨 `"복사됨"` 표시 (단일 표 `TSV` 미니 버튼 별도 제공) |
 | `MessageItem` / `HandoffDrawer` / 블록 | `저장 ▾` (`DOCX` / `PDF` / `PNG` / `JPG`) | `!isStreaming && content !== ""` | `exportCapture.ts` → `ExportService.ExportDOCX` / `ExportImage` / `ExportPDF` (`SaveFileDialog`, 폴백 시 `#codementor-print-stage` + `window.print()`) | 사용자가 직접 지정한 경로에 파일 저장 완료 또는 취소(원본 워크스페이스 무변경) |
@@ -264,4 +285,4 @@ flowchart TD
 
 1. **말풍선 제거**: 카카오톡의 창 크기·대화 중심 접근성은 계승하되, 꼬리가 달린 원색 말풍선 대신 스위스 그리드형 수평 구분선(`1px solid --border-hairline`)과 좌측 정렬 타이포그래피를 채택해 코드 블록·표·인용 가독성을 극대화한다.
 2. **포인트 컬러 고정**: 기업형 실무 톤을 위해 `--accent-primary: #0F4C81` (Deep Cobalt)를 단일 주 강조색으로 사용하고, `READ-ONLY` 배지만 차분한 녹색(`#165B33` on `#E8F3EC`)으로 구분한다.
-3. **드로어 단일 열림 규칙**: 한 시점에 `DrawerID`는 `"none"`, `"files"`, `"handoff"`, `"sessions"`, `"settings"` 중 오직 하나만 열 수 있다. 다른 드로어를 열면 기존 드로어는 즉시 교체된다(단, `SettingsDrawer` `busy` 상태 및 `HandoffDrawer` 저장 중/미저장 변경 가드가 활성인 경우 해당 확인/해제 절차를 먼저 통과해야 전환·닫기가 실행된다).
+3. **드로어 단일 활성 규칙, 비파괴 전환 및 와이드 `Escape` 경계**: 한 시점에 활성 보조 패널(`activeDrawer` 또는 `rightPanelTab`)은 `"files"`, `"handoff"`, `"sessions"`, `"settings"` 중 오직 하나만 활성화된다. `navigatePanel`은 `SettingsDrawer` `busy` 차단과 `HandoffDrawer` `saving` 중 차단을 강제하되, `HandoffDrawer` `isDirty` 상태의 우측 탭 전환·`◫` 접기·컴팩트 닫기는 비차단(초안 메모리 유지 + `•` 미저장 표시)으로 허용하고, `목록`/`+ 새 문서`/타 문서 열기 및 워크스페이스 전환·연결 해제(`guardHandoffBeforeWorkspaceChange`) 같은 파괴적 이탈 시에만 `requestLeave` 확인 바를 표시한다. 와이드 도킹 모드(`>= 1024px`)에서는 `Escape`가 모달·상단 팝오버·일시 오버레이(`HandoffDrawer.dismissTransientOverlays`)만 닫고 도킹 패널 자체를 닫거나 접지 않으며, 컴팩트 모드(`< 1024px`)에서는 `Escape`로 활성 오버레이 드로어를 닫는다.

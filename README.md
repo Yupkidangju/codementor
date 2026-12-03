@@ -4,9 +4,9 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 ![Platform: Windows 10/11](https://img.shields.io/badge/Platform-Windows%2010%2F11-0F4C81)
 
-작업창(IDE·문서 편집기) 옆에 작은 세로 창(`420 × 680 px`, 항상 위 고정 지원)으로 띄워두고, 로컬 프로젝트 폴더와 원격 저장소의 **원본 코드·로컬 데이터를 절대 수정하지 않는(Zero-Edit / Non-Destructive)** 상태에서 Read-Only 도메인 도구로 코드 리뷰·설계 검토·산출물 평가·Hand-off 문서 정리를 받는 **Windows용 Go + Wails v3 단일 실행 파일 AI 조언자 앱**입니다.
+작업창(IDE·문서 편집기) 옆이나 넓은 보조 화면에 띄워두고(`1920 × 1080 px` 와이드 워크벤치 기본 + 활성 모니터 `WorkArea` 자동 클램핑, `< 1024px` 컴팩트 오버레이 드로어 자동 폴백, 항상 위 고정 지원), 로컬 프로젝트 폴더와 원격 저장소의 **원본 코드·로컬 데이터를 절대 수정하지 않는(Zero-Edit / Non-Destructive)** 상태에서 Read-Only 도메인 도구로 코드 리뷰·설계 검토·산출물 평가·Hand-off 문서 정리를 받는 **Windows용 Go + Wails v3 단일 실행 파일 AI 조언자 앱**입니다.
 
-> 현재 버전: **v0.8.2** (Windows 10 / 11 `amd64` · `arm64` 타깃)
+> 현재 버전: **v0.8.3** (Windows 10 / 11 `amd64` · `arm64` 타깃)
 
 ---
 
@@ -125,8 +125,8 @@ wails3 dev
 | --- | --- |
 | [BUILD_GUIDE.md](BUILD_GUIDE.md) | Windows 개발 환경 구성, `build.ps1` 옵션, 패키징 절차 상세 |
 | [spec.md](spec.md) | 마스터 시스템 명세 (보안 경계, Wails 바인딩 계약, 토큰/예산 수식) |
-| [designs.md](designs.md) | 컴팩트 스위스 UI 디자인 토큰 및 드로어 UX 규격 |
-| [DESIGN_DECISIONS.md](DESIGN_DECISIONS.md) | 아키텍처 및 보안 결정 기록 (`ADR-001` ~ `ADR-021`) |
+| [designs.md](designs.md) | 와이드 워크벤치(`>= 1024px`)·컴팩트 폴백(`< 1024px`) 스위스 UI 디자인 토큰 및 드로어 UX 규격 |
+| [DESIGN_DECISIONS.md](DESIGN_DECISIONS.md) | 아키텍처 및 보안 결정 기록 (`ADR-001` ~ `ADR-022`) |
 | [IMPLEMENTATION_SUMMARY.md](IMPLEMENTATION_SUMMARY.md) | 모듈 구조, 알고리즘 요약, 검증 증빙 |
 | [docs/audit/remediation_1.md](docs/audit/remediation_1.md) | 제1차 독립 감사 시정 및 재감사 보고서 |
 | [docs/audit/remediation_2.md](docs/audit/remediation_2.md) | 제2차 독립 감사(`0.3.0`) 시정 및 WebView2 재감사 보고서 |

@@ -14,6 +14,7 @@
 
   interface Props {
     open: boolean;
+    docked?: boolean;
     workspaceHash: string;
     sessions: SessionSummary[];
     activeSessionId: string;
@@ -28,6 +29,7 @@
 
   let {
     open,
+    docked = false,
     workspaceHash,
     sessions,
     activeSessionId,
@@ -107,6 +109,7 @@
       void commitRename(sessionId);
     } else if (ev.key === 'Escape') {
       ev.preventDefault();
+      ev.stopPropagation();
       cancelRename();
     }
   }
@@ -171,8 +174,10 @@
 </script>
 
 {#if open}
-  <button type="button" class="drawer-backdrop" aria-label="Sessions 드로어 닫기" onclick={onClose}></button>
-  <aside class="drawer" aria-label="대화 세션 관리" data-drawer="sessions">
+  {#if !docked}
+    <button type="button" class="drawer-backdrop" aria-label="Sessions 드로어 닫기" onclick={onClose}></button>
+  {/if}
+  <aside class="drawer" class:is-docked={docked} aria-label="대화 세션 관리" data-drawer="sessions">
     <header class="drawer-head">
       <div class="head-title">
         <span class="title-main">Sessions</span>
@@ -182,15 +187,17 @@
         <button
           type="button"
           class="sm-btn primary"
-          {disabled}
+          disabled={disabled || !workspaceHash}
           onclick={() => {
             onNewSession();
-            onClose();
+            if (!docked) onClose();
           }}
         >
           + 새 대화
         </button>
-        <button type="button" class="sm-btn" onclick={onClose}>닫기</button>
+        {#if !docked}
+          <button type="button" class="sm-btn" onclick={onClose}>닫기</button>
+        {/if}
       </div>
     </header>
 
@@ -207,7 +214,9 @@
     {/if}
 
     <div class="list-scroll">
-      {#if filteredSessions.length === 0}
+      {#if !workspaceHash}
+        <div class="empty-note">폴더 또는 원격 레포를 연결하면 대화 세션 목록을 관리할 수 있습니다.</div>
+      {:else if filteredSessions.length === 0}
         <div class="empty-note">일치하는 대화 세션이 없습니다.</div>
       {:else}
         {#each filteredSessions as s (s.sessionId)}
@@ -239,7 +248,7 @@
                   {disabled}
                   onclick={() => {
                     onSelectSession(s.sessionId);
-                    onClose();
+                    if (!docked) onClose();
                   }}
                   title={s.title}
                 >
@@ -335,6 +344,19 @@
     border-left: 1px solid var(--border-strong);
     display: flex;
     flex-direction: column;
+  }
+
+  .drawer.is-docked {
+    position: relative;
+    top: auto;
+    right: auto;
+    bottom: auto;
+    width: 100%;
+    height: 100%;
+    flex: 1;
+    min-height: 0;
+    z-index: auto;
+    border-left: 0;
   }
 
   .drawer-head {

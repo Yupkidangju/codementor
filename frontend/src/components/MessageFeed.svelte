@@ -14,6 +14,7 @@
   import MessageItem from './MessageItem.svelte';
 
   interface Props {
+    isWide?: boolean;
     messages: ChatMessage[];
     streamingMessage: ChatMessage | null;
     runState: ChatRunState;
@@ -35,6 +36,7 @@
     onRetryLegacyMigration?: () => void;
     onDismissLegacyMigration?: () => void;
     onOpenGitSettings?: () => void;
+    onOpenSearchSettings?: () => void;
     onOpenSettings: () => void;
     onSelectWorkspace: () => void;
     onOpenRecentWorkspace: (path: string) => void;
@@ -54,6 +56,7 @@
   }
 
   let {
+    isWide = false,
     messages,
     streamingMessage,
     runState,
@@ -75,6 +78,7 @@
     onRetryLegacyMigration,
     onDismissLegacyMigration,
     onOpenGitSettings,
+    onOpenSearchSettings,
     onOpenSettings,
     onSelectWorkspace,
     onOpenRecentWorkspace,
@@ -134,7 +138,7 @@
   });
 </script>
 
-<section class="feed-wrap">
+<section class="feed-wrap" class:is-wide={isWide}>
   {#if vaultCorruptError}
     <div class="vault-banner" role="alert">
       <span class="error-text">
@@ -207,7 +211,7 @@
           <h2>독립 제3자 코드·산출물 조언자</h2>
           <p class="empty-desc">
             지정한 로컬 폴더·원격 레포의 <strong>원본 코드와 데이터를 절대 수정하지 않고(원본 비수정)</strong> Read-Only 도구로 코드 리뷰·설계 검토·산출물 평가를 제공합니다.
-            대화 중 Hand-off 문서를 요청하면 <code>_codementor_handoff/</code>에 자동 생성·갱신하며, 이전 대화는 상단 <strong>Sessions</strong>에서 관리합니다.
+            대화 중 Hand-off 문서를 요청하면 <code>_codementor_handoff/</code>에 자동 생성·갱신하며, 이전 대화는 <strong>대화</strong> 패널에서 관리합니다.
           </p>
 
           <div class="setup-steps">
@@ -281,6 +285,7 @@
           {searchStatuses}
           skillDrafts={draftsForMessage(m)}
           {onSwitchSearchEngine}
+          {onOpenSearchSettings}
           {onOpenSettings}
           {onDraftHandoff}
           {onDraftSkillFromMessage}
@@ -306,6 +311,7 @@
           {searchStatuses}
           skillDrafts={skillDraftsByMsg[streamingMessage.messageId] ?? []}
           {onSwitchSearchEngine}
+          {onOpenSearchSettings}
           {onOpenSettings}
           {onDraftHandoff}
           {onDraftSkillFromMessage}
@@ -634,5 +640,20 @@
     background: var(--bg-surface);
     border: 1px solid var(--border-strong);
     color: var(--accent-primary);
+  }
+
+  .feed-wrap.is-wide .empty-state {
+    padding: 28px 20px;
+  }
+
+  .feed-wrap.is-wide .empty-card {
+    max-width: 720px;
+    margin: 0 auto;
+    padding: 18px 20px;
+  }
+
+  .feed-wrap.is-wide .scroll-down-btn {
+    right: 20px;
+    bottom: 16px;
   }
 </style>

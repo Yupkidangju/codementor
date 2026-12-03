@@ -25,7 +25,7 @@
   import type { LegacyRemoteHistoryCandidate } from '../../bindings/codementor/internal/app/models.js';
   import type { SecretStatus, SlotStatus } from '../../bindings/codementor/internal/secret/models.js';
   import type { SkillDraft, SkillMeta, SkillResourceMeta } from '../../bindings/codementor/internal/skills/models.js';
-  import { shouldApplyModelFetch } from '../lib/asyncGuard.js';
+  import { resolveSettingsTabOnOpen, shouldApplyModelFetch } from '../lib/asyncGuard.js';
   import {
     bridge,
     extractErrorMessage,
@@ -38,7 +38,9 @@
 
   interface Props {
     open: boolean;
+    docked?: boolean;
     initialTab?: SettingsTab;
+    initialTabSeq?: number;
     config: AppConfig;
     modelCache: ModelCache;
     secretStatuses: SecretStatus[];
@@ -57,6 +59,7 @@
     onPromptProfilesUpdated: (profiles: PromptProfile[]) => void;
     onCacheUpdated: (cache: ModelCache) => void;
     onStatusesUpdated: (statuses: SecretStatus[]) => void;
+    onSearchCapsUpdated?: (caps: SearchCapabilities[]) => void;
     onSearchStatusesUpdated: (statuses: SlotStatus[]) => void;
     onSkillsUpdated: (skills: SkillMeta[]) => void;
     onOpenSkillAuthor: (draft: SkillDraft | null, editingExisting: boolean, existingResources?: SkillResourceMeta[]) => void;
@@ -68,7 +71,9 @@
 
   let {
     open,
+    docked = false,
     initialTab = 'model',
+    initialTabSeq = 0,
     config,
     modelCache,
     secretStatuses,
@@ -87,6 +92,7 @@
     onPromptProfilesUpdated,
     onCacheUpdated,
     onStatusesUpdated,
+    onSearchCapsUpdated,
     onSearchStatusesUpdated,
     onSkillsUpdated,
     onOpenSkillAuthor,
@@ -136,6 +142,9 @@
   let searchMaxResults = $state(5);
   let searchKeyInputs = $state<Record<string, string>>({});
   let searchTestResults = $state<Record<string, TestResult>>({});
+  let selectedSearchKeyEngine = $state('');
+  let searchMetaLoading = $state(false);
+  let searchMetaErr = $state('');
 
   // Master prompt profile editor state
   let editingProfileId = $state('builtin_default');
@@ -226,10 +235,33 @@
   // Keeping selectedModelID/selectedSpec/modelCache untracked prevents user dropdown selections
   // from reverting back to config.activeModelKey or models[0].
   let wasOpen = false;
+  let hasOpenedOnce = false;
+  let lastTabSeq = 0;
+
+  function refreshActiveTabMeta(tab: SettingsTab) {
+    if (tab === 'git') {
+      void refreshGitDiagAndCache();
+    } else if (tab === 'browser') {
+      void refreshBrowserStatus();
+    } else if (tab === 'search') {
+      void refreshSearchMeta();
+    }
+  }
+
   $effect(() => {
+    const seq = initialTabSeq;
     if (open && !wasOpen) {
       wasOpen = true;
       untrack(() => {
+        const tabSync = resolveSettingsTabOnOpen({
+          currentTab: activeTab,
+          initialTab: initialTab || 'model',
+          seq,
+          lastTabSeq,
+          hasOpenedOnce,
+        });
+        hasOpenedOnce = tabSync.nextHasOpenedOnce;
+        lastTabSeq = tabSync.nextLastTabSeq;
         const initialProv = config.activeProvider || ProviderID.ProviderGemini;
         selectedProvider = initialProv;
         defaultReasoning = config.activeReasoningLevel || ReasoningLevel.ReasoningDefault;
@@ -257,15 +289,19 @@
         browserDefaultViewport = config.browser?.defaultViewport || 'desktop';
         browserIdleTimeout = config.browser?.idleTimeoutMinutes || 10;
         browserAllowArbitraryHttps = config.browser?.allowArbitraryPublicHttps ?? false;
-        activeTab = initialTab || 'model';
+        activeTab = tabSync.nextTab;
         confirmDeleteSkill = '';
         errMsg = '';
         infoMsg = '';
-        if (activeTab === 'git') {
-          void refreshGitDiagAndCache();
-        } else if (activeTab === 'browser') {
-          void refreshBrowserStatus();
-        }
+        refreshActiveTabMeta(activeTab);
+      });
+    } else if (open && wasOpen && seq !== lastTabSeq) {
+      lastTabSeq = seq;
+      untrack(() => {
+        activeTab = initialTab || 'model';
+        errMsg = '';
+        infoMsg = '';
+        refreshActiveTabMeta(activeTab);
       });
     } else if (!open && wasOpen) {
       wasOpen = false;
@@ -289,6 +325,9 @@
 
   let configuredSearchCaps = $derived(
     searchCaps.filter((c) => statusForSearch(c.engineId)?.configured)
+  );
+  let activeSearchKeyCap = $derived(
+    searchCaps.find((c) => c.engineId === selectedSearchKeyEngine) ?? searchCaps[0] ?? null
   );
 
   function syncProviderFields(p: ProviderID) {
@@ -631,6 +670,34 @@
       errMsg = extractErrorMessage(err);
     } finally {
       busy = false;
+    }
+  }
+
+  async function refreshSearchMeta() {
+    if (searchMetaLoading) return;
+    searchMetaLoading = true;
+    searchMetaErr = '';
+    try {
+      const [capsRes, statusRes] = await Promise.allSettled([
+        bridge.search.GetSearchCapabilities(),
+        bridge.search.GetSearchStatuses(),
+      ]);
+      const errs: string[] = [];
+      if (capsRes.status === 'fulfilled') {
+        onSearchCapsUpdated?.(capsRes.value ?? []);
+      } else {
+        errs.push(extractErrorMessage(capsRes.reason));
+      }
+      if (statusRes.status === 'fulfilled') {
+        onSearchStatusesUpdated(statusRes.value ?? []);
+      } else {
+        errs.push(extractErrorMessage(statusRes.reason));
+      }
+      if (errs.length > 0) {
+        searchMetaErr = errs[0];
+      }
+    } finally {
+      searchMetaLoading = false;
     }
   }
 
@@ -1156,31 +1223,35 @@
 </script>
 
 {#if open}
-  <button
-    type="button"
-    class="drawer-backdrop"
-    aria-label="Settings 드로어 닫기"
-    disabled={busy}
-    onclick={() => {
-      if (!busy) onClose();
-    }}
-  ></button>
-  <aside class="drawer" aria-label="API 및 모델 설정" data-drawer="settings">
+  {#if !docked}
+    <button
+      type="button"
+      class="drawer-backdrop"
+      aria-label="Settings 드로어 닫기"
+      disabled={busy}
+      onclick={() => {
+        if (!busy) onClose();
+      }}
+    ></button>
+  {/if}
+  <aside class="drawer" class:is-docked={docked} aria-label="API 및 모델 설정" data-drawer="settings">
     <header class="drawer-head">
       <div class="head-title">
         <span class="title-main">Settings</span>
         <span class="sec-chip mono">DPAPI PROTECTED</span>
       </div>
-      <button
-        type="button"
-        class="sm-btn"
-        disabled={busy}
-        onclick={() => {
-          if (!busy) onClose();
-        }}
-      >
-        닫기
-      </button>
+      {#if !docked}
+        <button
+          type="button"
+          class="sm-btn"
+          disabled={busy}
+          onclick={() => {
+            if (!busy) onClose();
+          }}
+        >
+          닫기
+        </button>
+      {/if}
     </header>
 
     <div class="settings-tabs" role="tablist" aria-label="Settings 섹션">
@@ -1208,6 +1279,7 @@
           activeTab = 'search';
           errMsg = '';
           infoMsg = '';
+          void refreshSearchMeta();
         }}
       >
         검색
@@ -1571,13 +1643,164 @@
         </div>
       </section>
       {:else if activeTab === 'search'}
-      <section class="sec-card">
+      <section class="sec-card" data-search-step="keys">
         <div class="card-head">
-          <span>기본 웹 검색 정책 &amp; 폴백</span>
+          <span>1단계 · 검색엔진 API 키 등록</span>
+          <div class="cap-chips mono">
+            <span class="sec-chip">DPAPI</span>
+            <button
+              type="button"
+              class="mini-reset-btn"
+              disabled={searchMetaLoading}
+              onclick={() => void refreshSearchMeta()}
+              title="검색엔진 목록 및 키 상태 다시 불러오기"
+            >
+              {searchMetaLoading ? '갱신 중…' : '↻ 새로고침'}
+            </button>
+          </div>
         </div>
 
+        {#if searchMetaErr}
+          <div class="test-note err mono" role="alert">
+            <span>{searchMetaErr}</span>
+            <button
+              type="button"
+              class="mini-reset-btn"
+              style="margin-left: 6px;"
+              disabled={searchMetaLoading}
+              onclick={() => void refreshSearchMeta()}
+            >
+              다시 불러오기
+            </button>
+          </div>
+        {/if}
+
+        {#if searchCaps.length === 0}
+          {#if searchMetaLoading}
+            <p class="small-note">검색엔진 목록을 불러오는 중입니다...</p>
+          {:else}
+            <div class="test-note err mono">
+              <span>등록 가능한 검색엔진 목록을 불러오지 못했습니다.</span>
+              <button
+                type="button"
+                class="mini-reset-btn"
+                style="margin-left: 6px;"
+                onclick={() => void refreshSearchMeta()}
+              >
+                다시 불러오기
+              </button>
+            </div>
+          {/if}
+        {:else}
+          <div class="search-engine-pills" role="tablist" aria-label="검색엔진 선택">
+            {#each searchCaps as cap (cap.engineId)}
+              {@const st = statusForSearch(cap.engineId)}
+              {@const isSel = activeSearchKeyCap?.engineId === cap.engineId}
+              <button
+                type="button"
+                role="tab"
+                aria-selected={isSel}
+                class="search-engine-pill mono"
+                class:active={isSel}
+                class:configured={Boolean(st?.configured)}
+                onclick={() => (selectedSearchKeyEngine = cap.engineId)}
+              >
+                <span>{cap.displayName}</span>
+                {#if st?.configured}
+                  <span class="engine-ready-dot" title="등록됨" aria-label="등록됨">✓</span>
+                {/if}
+              </button>
+            {/each}
+          </div>
+
+          {#if activeSearchKeyCap}
+            {@const cap = activeSearchKeyCap}
+            {@const st = statusForSearch(cap.engineId)}
+            {@const tRes = searchTestResults[cap.engineId]}
+            <div class="search-selected-panel">
+              <div class="card-head">
+                <span>{cap.displayName}</span>
+                <div class="cap-chips mono">
+                  <span class="cap-pill">{cap.queryStyle}</span>
+                  <span class="cap-pill">검색</span>
+                  {#if cap.supportsContentExtract}
+                    <span class="cap-pill accent">본문추출</span>
+                  {/if}
+                </div>
+              </div>
+
+              <p class="small-note">{cap.freeTierSummary}</p>
+
+              <div class="key-status-row mono">
+                <span>상태:</span>
+                {#if st?.configured}
+                  <span class="configured-ok">등록됨 ({st.maskedHint})</span>
+                  <button type="button" class="sm-btn" disabled={busy} onclick={() => deleteSearchKey(cap.engineId)}>
+                    키 삭제
+                  </button>
+                {:else}
+                  <span class="configured-none">키 미등록</span>
+                {/if}
+              </div>
+
+              <div class="inline-row">
+                <input
+                  type="password"
+                  autocomplete="off"
+                  placeholder={`${cap.displayName} API 키 입력...`}
+                  value={searchKeyInputs[cap.engineId] ?? ''}
+                  oninput={(ev) => {
+                    searchKeyInputs = {
+                      ...searchKeyInputs,
+                      [cap.engineId]: (ev.currentTarget as HTMLInputElement).value,
+                    };
+                  }}
+                />
+                <button
+                  type="button"
+                  class="sm-btn primary"
+                  disabled={!(searchKeyInputs[cap.engineId] ?? '').trim() || busy}
+                  onclick={() => saveSearchKey(cap.engineId)}
+                >
+                  키 저장
+                </button>
+              </div>
+
+              <div class="search-test-row">
+                <button
+                  type="button"
+                  class="sm-btn"
+                  disabled={!st?.configured || busy}
+                  onclick={() => testSearchEngine(cap.engineId)}
+                >
+                  연결 테스트
+                </button>
+                <span class="credit-note">테스트 시 1쿼리/크레딧 소모</span>
+              </div>
+
+              {#if tRes}
+                <div class="test-note mono" class:ok={tRes.ok} class:err={!tRes.ok}>
+                  {tRes.message}
+                </div>
+              {/if}
+            </div>
+          {/if}
+        {/if}
+      </section>
+
+      <section class="sec-card" data-search-step="policy">
+        <div class="card-head">
+          <span>2단계 · 기본 웹 검색 정책 &amp; 폴백</span>
+        </div>
+
+        {#if configuredSearchCaps.length === 0}
+          <p class="small-note">
+            먼저 위 1단계에서 사용할 검색엔진(예: Tavily, Exa 등)의 API 키를 1개 이상 저장하세요.
+          </p>
+        {/if}
+
         <label class="field">
-          <span class="field-lbl">기본 활성 검색엔진 (상단 SEARCH 바에서도 즉시 전환 가능)</span>
+          <span class="field-lbl">기본 활성 검색엔진 (대화 제어 바의 [검색]에서도 즉시 전환 가능)</span>
           <select bind:value={searchActiveEngine}>
             <option value="">OFF (비활성)</option>
             {#each configuredSearchCaps as eng (eng.engineId)}
@@ -1638,78 +1861,6 @@
           검색 설정 저장
         </button>
       </section>
-
-      {#each searchCaps as cap (cap.engineId)}
-        {@const st = statusForSearch(cap.engineId)}
-        {@const tRes = searchTestResults[cap.engineId]}
-        <section class="sec-card">
-          <div class="card-head">
-            <span>{cap.displayName}</span>
-            <div class="cap-chips mono">
-              <span class="cap-pill">{cap.queryStyle}</span>
-              <span class="cap-pill">검색</span>
-              {#if cap.supportsContentExtract}
-                <span class="cap-pill accent">본문추출</span>
-              {/if}
-            </div>
-          </div>
-
-          <p class="small-note">{cap.freeTierSummary}</p>
-
-          <div class="key-status-row mono">
-            <span>상태:</span>
-            {#if st?.configured}
-              <span class="configured-ok">등록됨 ({st.maskedHint})</span>
-              <button type="button" class="sm-btn" disabled={busy} onclick={() => deleteSearchKey(cap.engineId)}>
-                키 삭제
-              </button>
-            {:else}
-              <span class="configured-none">키 미등록</span>
-            {/if}
-          </div>
-
-          <div class="inline-row">
-            <input
-              type="password"
-              autocomplete="off"
-              placeholder={`${cap.displayName} API 키 입력...`}
-              value={searchKeyInputs[cap.engineId] ?? ''}
-              oninput={(ev) => {
-                searchKeyInputs = {
-                  ...searchKeyInputs,
-                  [cap.engineId]: (ev.currentTarget as HTMLInputElement).value,
-                };
-              }}
-            />
-            <button
-              type="button"
-              class="sm-btn primary"
-              disabled={!(searchKeyInputs[cap.engineId] ?? '').trim() || busy}
-              onclick={() => saveSearchKey(cap.engineId)}
-            >
-              키 저장
-            </button>
-          </div>
-
-          <div class="search-test-row">
-            <button
-              type="button"
-              class="sm-btn"
-              disabled={!st?.configured || busy}
-              onclick={() => testSearchEngine(cap.engineId)}
-            >
-              연결 테스트
-            </button>
-            <span class="credit-note">테스트 시 1쿼리/크레딧 소모</span>
-          </div>
-
-          {#if tRes}
-            <div class="test-note mono" class:ok={tRes.ok} class:err={!tRes.ok}>
-              {tRes.message}
-            </div>
-          {/if}
-        </section>
-      {/each}
       {:else if activeTab === 'skills'}
       <section class="sec-card">
         <div class="card-head">
@@ -2201,7 +2352,7 @@
             </div>
           {/if}
           {#if browserStatus?.diagnostics?.error}
-            <div class="search-err mono">{browserStatus.diagnostics.error}</div>
+            <div class="test-note err mono">{browserStatus.diagnostics.error}</div>
           {/if}
         </div>
       </section>
@@ -2383,6 +2534,27 @@
     flex-direction: column;
   }
 
+  .drawer.is-docked {
+    position: relative;
+    top: auto;
+    right: auto;
+    bottom: auto;
+    width: 100%;
+    height: 100%;
+    flex: 1;
+    min-height: 0;
+    z-index: auto;
+    border-left: 0;
+  }
+
+  .drawer.is-docked .settings-tab {
+    padding: 5px 4px;
+    font-size: 11px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
   .drawer-head {
     height: 44px;
     padding: 0 var(--space-3);
@@ -2390,6 +2562,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    flex-shrink: 0;
   }
 
   .head-title {
@@ -2521,6 +2694,47 @@
     display: flex;
     flex-direction: column;
     gap: 8px;
+    flex-shrink: 0;
+  }
+
+  .search-engine-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  .search-engine-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 24px;
+    padding: 0 7px;
+    font-size: 11px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-hairline);
+    color: var(--ink-secondary);
+  }
+
+  .search-engine-pill.active {
+    background: var(--accent-tint);
+    border-color: var(--accent-primary);
+    color: var(--accent-primary);
+    font-weight: 700;
+  }
+
+  .engine-ready-dot {
+    color: var(--status-ro-ink);
+    font-weight: 700;
+    font-size: 10px;
+  }
+
+  .search-selected-panel {
+    padding: 8px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-hairline);
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
   }
 
   .card-head {

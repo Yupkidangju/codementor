@@ -48,6 +48,11 @@
   --space-2: 8px;
   --space-3: 12px;
   --space-4: 16px;
+  --topbar-h: 44px;
+  --controlbar-h: 36px;
+  --splitter-w: 4px;
+  --prose-max-width: 980px;
+  --composer-max-width: 1120px;
   --shadow-elevated: 0 4px 12px rgba(17, 19, 21, 0.10);
   --motion-press: 80ms linear;
   --motion-drawer: 120ms ease-out;
@@ -406,6 +411,33 @@ button:disabled {
   font-weight: 600;
   color: var(--status-err-ink);
   border-bottom: 1px solid #f5c2bf;
+}
+
+/* ===== v0.8.3 Wide Canvas Hybrid Typography ===== */
+.is-wide-canvas .md-body > p,
+.is-wide-canvas .md-body > ul,
+.is-wide-canvas .md-body > ol,
+.is-wide-canvas .md-body > blockquote,
+.is-wide-canvas .md-body > h1,
+.is-wide-canvas .md-body > h2,
+.is-wide-canvas .md-body > h3,
+.is-wide-canvas .md-body > h4,
+.is-wide-canvas .md-body > hr {
+  max-width: var(--prose-max-width);
+}
+
+.is-wide-canvas .md-body .md-visual-block,
+.is-wide-canvas .md-body .md-table-wrap,
+.is-wide-canvas .md-body .md-code-block,
+.is-wide-canvas .md-body .md-math-block,
+.is-wide-canvas .md-body pre {
+  max-width: 100%;
+  width: 100%;
+}
+
+.is-wide-canvas .md-body th,
+.is-wide-canvas .md-body td {
+  max-width: 420px;
 }
 
 /* highlight.js Swiss Light Syntax Tokens */

@@ -13,6 +13,7 @@
   import { estimateTextTokens, formatBytes, formatTokenCount } from '../lib/tokens.js';
 
   interface Props {
+    isWide?: boolean;
     runState: ChatRunState;
     hasWorkspace: boolean;
     hasActiveModel: boolean;
@@ -32,6 +33,7 @@
   }
 
   let {
+    isWide = false,
     runState,
     hasWorkspace,
     hasActiveModel,
@@ -283,6 +285,7 @@
       }
       if (ev.key === 'Escape') {
         ev.preventDefault();
+        ev.stopPropagation();
         mentionOpen = false;
         return;
       }
@@ -306,6 +309,7 @@
       }
       if (ev.key === 'Escape') {
         ev.preventDefault();
+        ev.stopPropagation();
         slashOpen = false;
         return;
       }
@@ -318,7 +322,8 @@
   }
 </script>
 
-<section class="composer">
+<section class="composer" class:is-wide={isWide}>
+  <div class="composer-inner" class:is-wide={isWide}>
   {#if mentionOpen && mentionItems.length > 0}
     <div class="mention-popover" role="listbox" aria-label="파일 자동완성">
       {#each mentionItems as item, idx (item.relPath)}
@@ -340,7 +345,7 @@
   {#if slashOpen}
     <div class="mention-popover" role="listbox" aria-label="스킬 자동완성">
       {#if slashItems.length === 0}
-        <div class="slash-empty mono">활성화된 스킬이 없습니다 (상단 SKILLS에서 켜세요)</div>
+        <div class="slash-empty mono">활성화된 스킬이 없습니다 (상단 [스킬] 또는 [설정 &gt; 스킬]에서 켜세요)</div>
       {:else}
         {#each slashItems as sk, idx (sk.name)}
           <button
@@ -487,7 +492,7 @@
       placeholder={hasWorkspace
         ? hasActiveModel
           ? '질문을 입력하세요 (@파일명, Enter 전송)'
-          : '상단 ⚙ 설정에서 API 키와 모델을 저장하세요'
+          : '[설정 > 모델]에서 API 키와 모델을 저장하세요'
         : '먼저 분석할 대상 폴더를 선택하세요'}
       oncompositionstart={() => (isComposing = true)}
       oncompositionend={() => (isComposing = false)}
@@ -511,6 +516,7 @@
       </button>
     {/if}
   </div>
+  </div>
 </section>
 
 <style>
@@ -519,20 +525,35 @@
     background: var(--bg-surface);
     border-top: 1px solid var(--border-hairline);
     padding: 6px var(--space-3) 8px;
+  }
+
+  .composer.is-wide {
+    padding: 8px 20px 10px;
+  }
+
+  .composer-inner {
+    position: relative;
+    width: 100%;
     display: flex;
     flex-direction: column;
     gap: 6px;
   }
 
+  .composer-inner.is-wide {
+    max-width: var(--composer-max-width);
+    margin: 0 auto;
+  }
+
   .mention-popover {
     position: absolute;
-    left: var(--space-3);
-    right: var(--space-3);
+    left: 0;
+    right: 0;
     bottom: 100%;
-    margin-bottom: 4px;
-    z-index: 20;
+    margin-bottom: 10px;
+    z-index: 22;
     background: var(--bg-surface);
     border: 1px solid var(--border-strong);
+    box-shadow: var(--shadow-elevated);
     max-height: 216px;
     overflow-y: auto;
     display: flex;

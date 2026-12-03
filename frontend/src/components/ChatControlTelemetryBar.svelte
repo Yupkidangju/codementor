@@ -17,6 +17,7 @@
   import type { SecretStatus, SlotStatus } from '../../bindings/codementor/internal/secret/models.js';
   import type { SkillMeta } from '../../bindings/codementor/internal/skills/models.js';
   import { describeExternalWebNotice, formatBrowserChipLabel } from '../lib/browserUi.js';
+  import { broadcastTopbarPopoverOpen, setupTopbarPopoverListeners } from '../lib/topbarPopover.js';
   import {
     REASONING_LEVEL_OPTIONS,
     calcCacheHitRatePct,
@@ -25,6 +26,7 @@
   } from '../lib/tokens.js';
 
   interface Props {
+    layoutMode?: 'wide' | 'compact';
     config: AppConfig;
     modelCache: ModelCache;
     secretStatuses: SecretStatus[];
@@ -61,6 +63,7 @@
   }
 
   let {
+    layoutMode = 'compact',
     config,
     modelCache,
     secretStatuses,
@@ -108,6 +111,7 @@
     ProviderID.ProviderAnthropic,
   ];
 
+  let rootEl: HTMLElement | null = $state(null);
   let detailsOpen = $state(false);
   let optionsOpen = $state(false);
   let modelIdentityOpen = $state(false);
@@ -235,6 +239,16 @@
     onSelectModel(prov, mid);
   }
 
+  function handleSearchSelectChange(ev: Event) {
+    const sel = ev.currentTarget as HTMLSelectElement;
+    if (sel.value === '__open_search_settings__') {
+      sel.value = activeSearchEngine;
+      onOpenSearchSettings?.();
+      return;
+    }
+    onSelectSearchEngine?.(sel.value);
+  }
+
   function extractErrText(err: unknown): string {
     if (typeof err === 'string') return err;
     if (err && typeof err === 'object') {
@@ -249,6 +263,7 @@
     optionsOpen = false;
     browserPopoverOpen = !browserPopoverOpen;
     if (browserPopoverOpen) {
+      broadcastTopbarPopoverOpen('control');
       detailsOpen = false;
       skillsPopoverOpen = false;
       scalePopoverOpen = false;
@@ -321,149 +336,121 @@
       browserActionBusy = false;
     }
   }
-</script>
 
-<section class="ctrl-telemetry" aria-label="모델 제어 및 세션 토큰 현황">
-  <div class="controls-row">
-    <div class="ctrl-field model-field">
-      <span class="ctrl-prefix mono">모델</span>
-      {#if modelGroups.length === 0}
-        <button type="button" class="unconfigured-btn mono" onclick={onOpenSettings}>
-          모델 선택을 위한 설정 열기
-        </button>
-      {:else}
-        <select
-          class="ctrl-select model-select mono"
-          aria-label="대화 모델 선택"
-          aria-describedby={modelIdentityOpen ? 'active-model-identity' : undefined}
-          title={selectedModelFullLabel}
-          {disabled}
-          value={selectedComposite}
-          onchange={handleModelChange}
-        >
-          {#if modelGroups.length === 1}
-            {#each modelGroups[0].models as m (`${modelGroups[0].provider}:${m.id}`)}
-              <option value={`${modelGroups[0].provider}:${m.id}`}>{m.displayName}</option>
-            {/each}
-          {:else}
-            {#each modelGroups as grp (grp.provider)}
-              <optgroup label={grp.label}>
-                {#each grp.models as m (`${grp.provider}:${m.id}`)}
-                  <option value={`${grp.provider}:${m.id}`}>{m.displayName}</option>
-                {/each}
-              </optgroup>
-            {/each}
-          {/if}
-        </select>
-      {/if}
-    </div>
-    <button type="button" class="identity-toggle" disabled={!selectedModelId}
-      aria-expanded={modelIdentityOpen} aria-controls="active-model-identity"
-      title="현재 모델의 전체 이름과 ID 확인"
-      onclick={() => modelIdentityOpen = !modelIdentityOpen}>ID {modelIdentityOpen ? '▴' : '▾'}</button>
-  </div>
+  $effect(() => {
+    if (layoutMode === 'wide') {
+      optionsOpen = false;
+      scalePopoverOpen = false;
+    }
+  });
 
-  {#if modelIdentityOpen && selectedModelFullLabel}
-    <div id="active-model-identity" class="model-identity mono">{selectedModelFullLabel}</div>
-  {/if}
-
-  <div class="telemetry-row">
-    <button type="button" class="options-toggle" aria-expanded={optionsOpen} aria-controls="chat-options-panel"
-      onclick={() => {
-        optionsOpen = !optionsOpen;
+  $effect(() =>
+    setupTopbarPopoverListeners({
+      source: 'control',
+      getRoot: () => rootEl,
+      isAnyOpen: () => detailsOpen || optionsOpen || skillsPopoverOpen || browserPopoverOpen || scalePopoverOpen,
+      closeAll: () => {
         detailsOpen = false;
+        optionsOpen = false;
         skillsPopoverOpen = false;
         browserPopoverOpen = false;
         scalePopoverOpen = false;
-      }}>대화 옵션 {optionsOpen ? '▴' : '▾'}</button>
-    <div class="row2-right">
-      <button
-        type="button"
-        class="telemetry-btn mono"
-        aria-expanded={detailsOpen}
-        onclick={() => {
-          optionsOpen = false;
-          detailsOpen = !detailsOpen;
-          if (detailsOpen) {
-            skillsPopoverOpen = false;
-            browserPopoverOpen = false;
-            scalePopoverOpen = false;
-          }
-        }}
-        title="클릭하여 세션 토큰·캐시·웹 검색 상세 내역 보기"
-      >
-        <span class="t-ctx" class:warn={ctxPct >= 75 && ctxPct < 90} class:err={ctxPct >= 90}>
-          문맥 {ctxPct}%
-        </span>
-      </button>
+      },
+    })
+  );
+</script>
 
-      <button
-        type="button"
-        class="scale-chip mono"
-        class:scale-custom={contentScalePct !== 100}
-        aria-expanded={scalePopoverOpen}
-        onclick={() => {
-          optionsOpen = false;
-          scalePopoverOpen = !scalePopoverOpen;
-          if (scalePopoverOpen) {
-            detailsOpen = false;
-            skillsPopoverOpen = false;
-            browserPopoverOpen = false;
-          }
-        }}
-        title="본문 텍스트 크기 배율 (50% ~ 200%, 단축키 Ctrl + = / - / 0)"
-      >
-        본문 {contentScalePct}%
-      </button>
-    </div>
-    <div class="option-summary">{optionSummary}</div>
-  </div>
-
-  {#if optionsOpen}
-    <div id="chat-options-panel" class="options-panel" role="region" aria-label="대화 옵션">
-      <div class="pop-head">
-        <span>대화 옵션</span>
-        <button type="button" class="pop-close" onclick={() => optionsOpen = false}>닫기</button>
-      </div>
-      <div class="options-grid">
-    <div class="ctrl-field prompt-field">
-      <span class="ctrl-prefix mono">프롬프트</span>
-      <select
-        class="ctrl-select prompt-select mono"
-        aria-label="마스터 프롬프트 프로파일 선택"
-        {disabled}
-        value={selectedPromptProfileId}
-        title="마스터 프롬프트 프로파일 선택 (전환 시 새 세션을 열지 않고 다음 턴부터 즉시 반영됨)"
-        onchange={(ev) => onSelectPromptProfile?.((ev.currentTarget as HTMLSelectElement).value)}
-      >
-        {#if promptProfiles.length === 0}
-          <option value="builtin_default">기본 조언자</option>
+<section
+  bind:this={rootEl}
+  class="ctrl-telemetry"
+  class:is-wide={layoutMode === 'wide'}
+  aria-label="모델 제어 및 세션 토큰 현황"
+>
+  {#if layoutMode === 'wide'}
+    <div class="wide-control-row">
+      <div class="ctrl-field wide-model-field">
+        <span class="ctrl-prefix mono">모델</span>
+        {#if modelGroups.length === 0}
+          <button type="button" class="unconfigured-btn wide-unconfigured mono" onclick={onOpenSettings}>
+            모델 설정 열기
+          </button>
         {:else}
-          {#each promptProfiles as prof (prof.id)}
-            <option value={prof.id}>{prof.name}</option>
-          {/each}
+          <select
+            class="ctrl-select model-select mono"
+            aria-label="대화 모델 선택"
+            aria-describedby={modelIdentityOpen ? 'active-model-identity' : undefined}
+            title={selectedModelFullLabel}
+            {disabled}
+            value={selectedComposite}
+            onchange={handleModelChange}
+          >
+            {#if modelGroups.length === 1}
+              {#each modelGroups[0].models as m (`${modelGroups[0].provider}:${m.id}`)}
+                <option value={`${modelGroups[0].provider}:${m.id}`}>{m.displayName}</option>
+              {/each}
+            {:else}
+              {#each modelGroups as grp (grp.provider)}
+                <optgroup label={grp.label}>
+                  {#each grp.models as m (`${grp.provider}:${m.id}`)}
+                    <option value={`${grp.provider}:${m.id}`}>{m.displayName}</option>
+                  {/each}
+                </optgroup>
+              {/each}
+            {/if}
+          </select>
         {/if}
-      </select>
-    </div>
-    <div class="ctrl-field reasoning-field">
-      <span class="ctrl-prefix mono">추론</span>
-      <select
-        class="ctrl-select reasoning-select mono"
-        aria-label="추론 수준 선택"
-        disabled={disabled || reasoningUnsupported}
-        value={reasoningUnsupported ? ReasoningLevel.ReasoningDefault : selectedReasoning}
-        title={reasoningUnsupported
-          ? '이 모델은 추론 파라미터를 지원하지 않아 자동 비활성화됨'
-          : '대화 턴별 추론(Thinking) 수준 변경'}
-        onchange={(ev) => onSelectReasoning((ev.currentTarget as HTMLSelectElement).value as ReasoningLevel)}
-      >
-        {#each REASONING_LEVEL_OPTIONS as opt (opt.value)}
-          <option value={opt.value}>{opt.shortLabel}</option>
-        {/each}
-      </select>
-    </div>
+        <button
+          type="button"
+          class="identity-toggle"
+          disabled={!selectedModelId}
+          aria-expanded={modelIdentityOpen}
+          aria-controls="active-model-identity"
+          title="현재 모델의 전체 이름과 ID 확인"
+          onclick={() => (modelIdentityOpen = !modelIdentityOpen)}
+        >
+          ID {modelIdentityOpen ? '▴' : '▾'}
+        </button>
+      </div>
 
-      <div class="ctrl-field search-field">
+      <div class="ctrl-field wide-prompt-field">
+        <span class="ctrl-prefix mono">프롬프트</span>
+        <select
+          class="ctrl-select prompt-select mono"
+          aria-label="마스터 프롬프트 프로파일 선택"
+          {disabled}
+          value={selectedPromptProfileId}
+          title="마스터 프롬프트 프로파일 선택 (전환 시 새 세션을 열지 않고 다음 턴부터 즉시 반영됨)"
+          onchange={(ev) => onSelectPromptProfile?.((ev.currentTarget as HTMLSelectElement).value)}
+        >
+          {#if promptProfiles.length === 0}
+            <option value="builtin_default">기본 조언자</option>
+          {:else}
+            {#each promptProfiles as prof (prof.id)}
+              <option value={prof.id}>{prof.name}</option>
+            {/each}
+          {/if}
+        </select>
+      </div>
+
+      <div class="ctrl-field wide-reasoning-field">
+        <span class="ctrl-prefix mono">추론</span>
+        <select
+          class="ctrl-select reasoning-select mono"
+          aria-label="추론 수준 선택"
+          disabled={disabled || reasoningUnsupported}
+          value={reasoningUnsupported ? ReasoningLevel.ReasoningDefault : selectedReasoning}
+          title={reasoningUnsupported
+            ? '이 모델은 추론 파라미터를 지원하지 않아 자동 비활성화됨'
+            : '대화 턴별 추론(Thinking) 수준 변경'}
+          onchange={(ev) => onSelectReasoning((ev.currentTarget as HTMLSelectElement).value as ReasoningLevel)}
+        >
+          {#each REASONING_LEVEL_OPTIONS as opt (opt.value)}
+            <option value={opt.value}>{opt.shortLabel}</option>
+          {/each}
+        </select>
+      </div>
+
+      <div class="ctrl-field wide-search-field">
         <span class="ctrl-prefix mono">검색</span>
         <select
           class="ctrl-select search-select mono"
@@ -472,26 +459,28 @@
           {disabled}
           value={activeSearchEngine}
           title={configuredSearchEngines.length === 0
-            ? 'Settings > 검색 탭에서 무료 검색엔진 API 키를 등록하세요'
+            ? '설정 > 검색 탭에서 무료 검색엔진 API 키를 등록하세요'
             : '웹 검색엔진 전환 시 새 세션을 열지 않고 다음 턴 스키마/하네스에 즉시 반영됨'}
-          onchange={(ev) => onSelectSearchEngine?.((ev.currentTarget as HTMLSelectElement).value)}
+          onchange={handleSearchSelectChange}
         >
           <option value="">꺼짐</option>
           {#each configuredSearchEngines as eng (eng.engineId)}
             <option value={eng.engineId}>{eng.displayName}</option>
           {/each}
+          <option value="__open_search_settings__">⚙ 검색 키 설정…</option>
         </select>
       </div>
 
       <button
         type="button"
-        class="skills-chip mono"
+        class="skills-chip mono wide-chip"
         class:skills-on={enabledSkillCount > 0}
         aria-expanded={skillsPopoverOpen}
         {disabled}
         onclick={() => {
           skillsPopoverOpen = !skillsPopoverOpen;
           if (skillsPopoverOpen) {
+            broadcastTopbarPopoverOpen('control');
             optionsOpen = false;
             detailsOpen = false;
             browserPopoverOpen = false;
@@ -505,7 +494,7 @@
 
       <button
         type="button"
-        class="skills-chip browser-chip mono"
+        class="skills-chip browser-chip mono wide-chip"
         class:browser-web={browserMode === BrowserMode.ModeExternalWeb}
         class:browser-local={browserMode === BrowserMode.ModeLocalPreview}
         aria-expanded={browserPopoverOpen}
@@ -514,8 +503,231 @@
       >
         브라우저 {browserChipLabel} ▾
       </button>
-      </div>
+
+      <button
+        type="button"
+        class="telemetry-btn mono wide-ctx-btn"
+        aria-expanded={detailsOpen}
+        onclick={() => {
+          optionsOpen = false;
+          detailsOpen = !detailsOpen;
+          if (detailsOpen) {
+            broadcastTopbarPopoverOpen('control');
+            skillsPopoverOpen = false;
+            browserPopoverOpen = false;
+            scalePopoverOpen = false;
+          }
+        }}
+        title="클릭하여 세션 토큰·캐시·웹 검색 상세 내역 보기"
+      >
+        <span class="t-ctx" class:warn={ctxPct >= 75 && ctxPct < 90} class:err={ctxPct >= 90}>
+          문맥 {ctxPct}%
+        </span>
+      </button>
     </div>
+
+    {#if modelIdentityOpen && selectedModelFullLabel}
+      <div id="active-model-identity" class="model-identity mono">{selectedModelFullLabel}</div>
+    {/if}
+  {:else}
+    <div class="controls-row">
+      <div class="ctrl-field model-field">
+        <span class="ctrl-prefix mono">모델</span>
+        {#if modelGroups.length === 0}
+          <button type="button" class="unconfigured-btn mono" onclick={onOpenSettings}>
+            모델 선택을 위한 설정 열기
+          </button>
+        {:else}
+          <select
+            class="ctrl-select model-select mono"
+            aria-label="대화 모델 선택"
+            aria-describedby={modelIdentityOpen ? 'active-model-identity' : undefined}
+            title={selectedModelFullLabel}
+            {disabled}
+            value={selectedComposite}
+            onchange={handleModelChange}
+          >
+            {#if modelGroups.length === 1}
+              {#each modelGroups[0].models as m (`${modelGroups[0].provider}:${m.id}`)}
+                <option value={`${modelGroups[0].provider}:${m.id}`}>{m.displayName}</option>
+              {/each}
+            {:else}
+              {#each modelGroups as grp (grp.provider)}
+                <optgroup label={grp.label}>
+                  {#each grp.models as m (`${grp.provider}:${m.id}`)}
+                    <option value={`${grp.provider}:${m.id}`}>{m.displayName}</option>
+                  {/each}
+                </optgroup>
+              {/each}
+            {/if}
+          </select>
+        {/if}
+      </div>
+      <button type="button" class="identity-toggle" disabled={!selectedModelId}
+        aria-expanded={modelIdentityOpen} aria-controls="active-model-identity"
+        title="현재 모델의 전체 이름과 ID 확인"
+        onclick={() => modelIdentityOpen = !modelIdentityOpen}>ID {modelIdentityOpen ? '▴' : '▾'}</button>
+    </div>
+
+    {#if modelIdentityOpen && selectedModelFullLabel}
+      <div id="active-model-identity" class="model-identity mono">{selectedModelFullLabel}</div>
+    {/if}
+
+    <div class="telemetry-row">
+      <button type="button" class="options-toggle" aria-expanded={optionsOpen} aria-controls="chat-options-panel"
+        onclick={() => {
+          optionsOpen = !optionsOpen;
+          if (optionsOpen) broadcastTopbarPopoverOpen('control');
+          detailsOpen = false;
+          skillsPopoverOpen = false;
+          browserPopoverOpen = false;
+          scalePopoverOpen = false;
+        }}>대화 옵션 {optionsOpen ? '▴' : '▾'}</button>
+      <div class="row2-right">
+        <button
+          type="button"
+          class="telemetry-btn mono"
+          aria-expanded={detailsOpen}
+          onclick={() => {
+            optionsOpen = false;
+            detailsOpen = !detailsOpen;
+            if (detailsOpen) {
+              broadcastTopbarPopoverOpen('control');
+              skillsPopoverOpen = false;
+              browserPopoverOpen = false;
+              scalePopoverOpen = false;
+            }
+          }}
+          title="클릭하여 세션 토큰·캐시·웹 검색 상세 내역 보기"
+        >
+          <span class="t-ctx" class:warn={ctxPct >= 75 && ctxPct < 90} class:err={ctxPct >= 90}>
+            문맥 {ctxPct}%
+          </span>
+        </button>
+
+        <button
+          type="button"
+          class="scale-chip mono"
+          class:scale-custom={contentScalePct !== 100}
+          aria-expanded={scalePopoverOpen}
+          onclick={() => {
+            optionsOpen = false;
+            scalePopoverOpen = !scalePopoverOpen;
+            if (scalePopoverOpen) {
+              broadcastTopbarPopoverOpen('control');
+              detailsOpen = false;
+              skillsPopoverOpen = false;
+              browserPopoverOpen = false;
+            }
+          }}
+          title="본문 텍스트 크기 배율 (50% ~ 200%, 단축키 Ctrl + = / - / 0)"
+        >
+          본문 {contentScalePct}%
+        </button>
+      </div>
+      <div class="option-summary">{optionSummary}</div>
+    </div>
+
+    {#if optionsOpen}
+      <div id="chat-options-panel" class="options-panel" role="region" aria-label="대화 옵션">
+        <div class="pop-head">
+          <span>대화 옵션</span>
+          <button type="button" class="pop-close" onclick={() => optionsOpen = false}>닫기</button>
+        </div>
+        <div class="options-grid">
+      <div class="ctrl-field prompt-field">
+        <span class="ctrl-prefix mono">프롬프트</span>
+        <select
+          class="ctrl-select prompt-select mono"
+          aria-label="마스터 프롬프트 프로파일 선택"
+          {disabled}
+          value={selectedPromptProfileId}
+          title="마스터 프롬프트 프로파일 선택 (전환 시 새 세션을 열지 않고 다음 턴부터 즉시 반영됨)"
+          onchange={(ev) => onSelectPromptProfile?.((ev.currentTarget as HTMLSelectElement).value)}
+        >
+          {#if promptProfiles.length === 0}
+            <option value="builtin_default">기본 조언자</option>
+          {:else}
+            {#each promptProfiles as prof (prof.id)}
+              <option value={prof.id}>{prof.name}</option>
+            {/each}
+          {/if}
+        </select>
+      </div>
+      <div class="ctrl-field reasoning-field">
+        <span class="ctrl-prefix mono">추론</span>
+        <select
+          class="ctrl-select reasoning-select mono"
+          aria-label="추론 수준 선택"
+          disabled={disabled || reasoningUnsupported}
+          value={reasoningUnsupported ? ReasoningLevel.ReasoningDefault : selectedReasoning}
+          title={reasoningUnsupported
+            ? '이 모델은 추론 파라미터를 지원하지 않아 자동 비활성화됨'
+            : '대화 턴별 추론(Thinking) 수준 변경'}
+          onchange={(ev) => onSelectReasoning((ev.currentTarget as HTMLSelectElement).value as ReasoningLevel)}
+        >
+          {#each REASONING_LEVEL_OPTIONS as opt (opt.value)}
+            <option value={opt.value}>{opt.shortLabel}</option>
+          {/each}
+        </select>
+      </div>
+
+        <div class="ctrl-field search-field">
+          <span class="ctrl-prefix mono">검색</span>
+          <select
+            class="ctrl-select search-select mono"
+            class:search-on={activeSearchEngine !== ''}
+            aria-label="웹 검색엔진 즉시 전환"
+            {disabled}
+            value={activeSearchEngine}
+            title={configuredSearchEngines.length === 0
+              ? '설정 > 검색 탭에서 무료 검색엔진 API 키를 등록하세요'
+              : '웹 검색엔진 전환 시 새 세션을 열지 않고 다음 턴 스키마/하네스에 즉시 반영됨'}
+            onchange={handleSearchSelectChange}
+          >
+            <option value="">꺼짐</option>
+            {#each configuredSearchEngines as eng (eng.engineId)}
+              <option value={eng.engineId}>{eng.displayName}</option>
+            {/each}
+            <option value="__open_search_settings__">⚙ 검색 키 설정…</option>
+          </select>
+        </div>
+
+        <button
+          type="button"
+          class="skills-chip mono"
+          class:skills-on={enabledSkillCount > 0}
+          aria-expanded={skillsPopoverOpen}
+          {disabled}
+          onclick={() => {
+            skillsPopoverOpen = !skillsPopoverOpen;
+            if (skillsPopoverOpen) {
+              broadcastTopbarPopoverOpen('control');
+              optionsOpen = false;
+              detailsOpen = false;
+              browserPopoverOpen = false;
+              scalePopoverOpen = false;
+            }
+          }}
+          title="활성 전역 스킬 빠르게 켜고 끄기 (다음 턴 Layer 6 즉시 반영)"
+        >
+          스킬 {enabledSkillCount} ▾
+        </button>
+
+        <button
+          type="button"
+          class="skills-chip browser-chip mono"
+          class:browser-web={browserMode === BrowserMode.ModeExternalWeb}
+          class:browser-local={browserMode === BrowserMode.ModeLocalPreview}
+          aria-expanded={browserPopoverOpen}
+          onclick={toggleBrowserPopover}
+          title="Agent Browser (웹페이지·로컬 UI 직접 열람 전용 · 키워드 웹 검색은 대화 옵션의 검색 사용)"
+        >
+          브라우저 {browserChipLabel} ▾
+        </button>
+        </div>
+      </div>
+    {/if}
   {/if}
 
   <div class="ctx-gauge-track" aria-hidden="true">
@@ -828,6 +1040,7 @@
 <style>
   .ctrl-telemetry {
     position: relative;
+    z-index: 25;
     background: var(--bg-surface);
     border-bottom: 1px solid var(--border-hairline);
     user-select: none;
@@ -887,7 +1100,7 @@
   .skills-chip.browser-local { border-color: var(--status-warn-ink); background: var(--status-warn-bg); color: var(--status-warn-ink); }
   .unconfigured-btn { min-height: 30px; padding: 4px 7px; border: 1px solid var(--border-hairline); color: var(--status-warn-ink); background: var(--status-warn-bg); font-size: 12px; }
   .options-panel {
-    position: absolute; top: 100%; left: 8px; right: 8px; z-index: 25;
+    position: absolute; top: 100%; left: 8px; right: 8px; z-index: 38;
     padding: 10px; background: var(--bg-surface); border: 1px solid var(--border-strong);
     box-shadow: var(--shadow-elevated); max-height: 50vh; overflow-y: auto;
   }
@@ -910,7 +1123,7 @@
     left: var(--space-3);
     right: var(--space-3);
     margin-top: 2px;
-    z-index: 20;
+    z-index: 38;
     background: var(--bg-surface);
     border: 1px solid var(--border-strong);
     padding: 8px 10px;
@@ -1214,5 +1427,165 @@
     color: var(--status-err-ink);
     font-size: 10px;
     word-break: break-word;
+  }
+
+  .ctrl-telemetry.is-wide {
+    container-type: inline-size;
+    background: var(--bg-canvas);
+  }
+
+  .wide-control-row {
+    height: var(--controlbar-h, 36px);
+    padding: 0 12px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: nowrap;
+    min-width: 0;
+    overflow: visible;
+  }
+
+  .wide-model-field {
+    flex: 1.5 1 160px;
+    min-width: 110px;
+    max-width: 340px;
+    gap: 4px;
+  }
+
+  .wide-prompt-field {
+    flex: 1 1 120px;
+    min-width: 82px;
+    max-width: 220px;
+    gap: 4px;
+  }
+
+  .wide-reasoning-field,
+  .wide-search-field {
+    flex: 0 1 auto;
+    min-width: 0;
+    gap: 4px;
+  }
+
+  .wide-control-row .ctrl-select {
+    height: 24px;
+    padding: 0 5px;
+    font-size: 11.5px;
+  }
+
+  .wide-control-row .prompt-select {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .wide-control-row .reasoning-select {
+    width: auto;
+    min-width: 60px;
+    max-width: 86px;
+  }
+
+  .wide-control-row .search-select {
+    width: auto;
+    min-width: 58px;
+    max-width: 102px;
+  }
+
+  .wide-control-row .identity-toggle {
+    min-height: 24px;
+    height: 24px;
+    padding: 0 5px;
+    font-size: 11px;
+  }
+
+  .wide-control-row .wide-chip {
+    min-height: 24px;
+    height: 24px;
+    padding: 0 7px;
+    font-size: 11px;
+    white-space: nowrap;
+    overflow-wrap: normal;
+    flex-shrink: 0;
+  }
+
+  .wide-control-row .wide-unconfigured {
+    min-height: 24px;
+    height: 24px;
+    padding: 0 8px;
+    font-size: 11px;
+    white-space: nowrap;
+  }
+
+  .wide-ctx-btn {
+    margin-left: auto;
+    min-height: 24px;
+    height: 24px;
+    padding: 0 6px;
+    font-size: 11px;
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--radius-xs);
+    background: var(--bg-surface);
+    flex-shrink: 0;
+  }
+
+  .ctrl-telemetry.is-wide .telemetry-popover {
+    left: auto;
+    right: 12px;
+    width: min(390px, calc(100% - 24px));
+    z-index: 38;
+    box-shadow: var(--shadow-elevated);
+  }
+
+  @container (max-width: 780px) {
+    .wide-control-row {
+      padding: 0 8px;
+      gap: 4px;
+    }
+
+    .wide-control-row .ctrl-prefix {
+      display: none;
+    }
+
+    .wide-model-field {
+      flex: 1.3 1 90px;
+      min-width: 84px;
+    }
+
+    .wide-prompt-field {
+      flex: 1 1 70px;
+      min-width: 64px;
+    }
+
+    .wide-control-row .reasoning-select {
+      min-width: 52px;
+      max-width: 68px;
+    }
+
+    .wide-control-row .search-select {
+      min-width: 50px;
+      max-width: 66px;
+    }
+
+    .wide-control-row .wide-chip {
+      padding: 0 5px;
+      font-size: 10.5px;
+    }
+
+    .wide-ctx-btn {
+      padding: 0 5px;
+      font-size: 10.5px;
+    }
+  }
+
+  @container (max-width: 660px) {
+    .wide-control-row {
+      height: auto;
+      min-height: var(--controlbar-h, 36px);
+      padding: 4px 8px;
+      flex-wrap: wrap;
+      row-gap: 4px;
+      column-gap: 5px;
+    }
   }
 </style>

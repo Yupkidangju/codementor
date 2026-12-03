@@ -5,9 +5,11 @@
     type WorkspaceSummary,
   } from '../../bindings/codementor/internal/workspace/models.js';
   import { bridge, extractErrorMessage } from '../lib/bridge.js';
+  import { broadcastTopbarPopoverOpen, setupTopbarPopoverListeners } from '../lib/topbarPopover.js';
   import { formatBytes } from '../lib/tokens.js';
 
   interface Props {
+    layoutMode?: 'wide' | 'compact';
     workspace: WorkspaceSummary | null;
     disabled?: boolean;
     syncing?: boolean;
@@ -21,6 +23,7 @@
   }
 
   let {
+    layoutMode = 'compact',
     workspace,
     disabled = false,
     syncing = false,
@@ -33,6 +36,7 @@
     onOpenSettings,
   }: Props = $props();
 
+  let rootEl: HTMLElement | null = $state(null);
   let copied = $state(false);
   let copyTimer: ReturnType<typeof setTimeout> | null = null;
   let rulesOpen = $state(false);
@@ -95,15 +99,31 @@
     }, 900);
   }
 
+  $effect(() =>
+    setupTopbarPopoverListeners({
+      source: 'workspace',
+      getRoot: () => rootEl,
+      isAnyOpen: () => rulesOpen || workspaceDetailsOpen || openMenu || branchMenuOpen,
+      closeAll: () => {
+        rulesOpen = false;
+        workspaceDetailsOpen = false;
+        openMenu = false;
+        branchMenuOpen = false;
+      },
+    })
+  );
+
   async function toggleBranchPopover() {
     openMenu = false;
     rulesOpen = false;
+    workspaceDetailsOpen = false;
     if (branchMenuOpen) {
       branchReqSeq += 1;
       branchMenuOpen = false;
       branchesLoading = false;
       return;
     }
+    broadcastTopbarPopoverOpen('workspace');
     const reqSeq = ++branchReqSeq;
     const targetHash = workspace?.workspaceHash ?? '';
     branchMenuOpen = true;
@@ -128,7 +148,7 @@
   }
 </script>
 
-<div class="ws-strip">
+<div class="ws-strip" class:is-wide={layoutMode === 'wide'} bind:this={rootEl}>
   {#if workspace}
     <div class="ws-info">
       <span
@@ -143,16 +163,77 @@
         title={`그라운딩 경로: ${targetPath} (클릭하여 전체 경로/URL 복사)`}
         onclick={copyTargetPath}
       >
-        {copied ? '복사됨' : compactPath}
+        {copied ? '복사됨' : layoutMode === 'wide' ? (isRemote && remoteSlug ? remoteSlug : targetPath) : compactPath}
       </button>
 
+      {#if layoutMode === 'wide'}
+        {#if isRemote && (gitBranch || commitSha)}
+          <button
+            type="button"
+            class="branch-btn mono"
+            aria-expanded={branchMenuOpen}
+            disabled={disabled || syncing}
+            title={`브랜치 ${gitBranch}${commitSha ? ` (${commitSha})` : ''} — 클릭하여 원격 브랜치 전환`}
+            onclick={toggleBranchPopover}
+          >
+            ⎇ {gitBranch}{commitSha ? `@${commitSha}` : ''} ▾
+          </button>
+        {:else if gitBranch}
+          <span
+            class="branch-badge mono"
+            title=".git/HEAD 읽기 전용 브랜치 힌트 (AI 도구 및 인덱싱에서 .git/은 여전히 차단됨)"
+          >
+            ⎇ {gitBranch}
+          </span>
+        {/if}
+        {#if isRemote && onSyncRemoteRepo}
+          <button
+            type="button"
+            class="sync-btn mono"
+            disabled={disabled || syncing}
+            title="원격 저장소 최신 커밋 동기화 (fetch --depth 1)"
+            onclick={() => {
+              openMenu = false;
+              branchMenuOpen = false;
+              onSyncRemoteRepo?.();
+            }}
+          >
+            {syncing ? '…' : '↻'}
+          </button>
+        {/if}
+        {#if ruleFiles.length > 0 || !autoLoadWorkspaceRules}
+          <button
+            type="button"
+            class="rules-badge mono"
+            class:is-off={!autoLoadWorkspaceRules}
+            aria-expanded={rulesOpen}
+            title={autoLoadWorkspaceRules
+              ? `감지된 로컬 규칙 파일 ${ruleFiles.length}개 보기`
+              : '로컬 규칙 자동 인식 꺼짐 (클릭하여 상세 보기)'}
+            onclick={() => {
+              const next = !rulesOpen;
+              openMenu = false;
+              branchMenuOpen = false;
+              workspaceDetailsOpen = false;
+              rulesOpen = next;
+              if (next) broadcastTopbarPopoverOpen('workspace');
+            }}
+          >
+            RULES {autoLoadWorkspaceRules ? ruleFiles.length : 'OFF'}
+          </button>
+        {/if}
+        <span class="ro-badge mono" title="원본 코드·로컬 데이터 비수정 (승인된 산출물만 격리 저장)">비수정</span>
+      {/if}
     </div>
     <div class="ws-actions">
       <button type="button" class="ws-btn" aria-expanded={workspaceDetailsOpen} aria-controls="workspace-details"
         onclick={() => {
-          workspaceDetailsOpen = !workspaceDetailsOpen;
+          const next = !workspaceDetailsOpen;
+          workspaceDetailsOpen = next;
           openMenu = false;
-          if (!workspaceDetailsOpen) { rulesOpen = false; branchMenuOpen = false; }
+          rulesOpen = false;
+          branchMenuOpen = false;
+          if (next) broadcastTopbarPopoverOpen('workspace');
         }}>정보 {workspaceDetailsOpen ? '▴' : '▾'}</button>
       <button
         type="button"
@@ -160,9 +241,12 @@
         aria-expanded={openMenu}
         {disabled}
         onclick={() => {
+          const next = !openMenu;
           rulesOpen = false;
           branchMenuOpen = false;
-          openMenu = !openMenu;
+          workspaceDetailsOpen = false;
+          openMenu = next;
+          if (next) broadcastTopbarPopoverOpen('workspace');
         }}
       >
         열기 ▾
@@ -170,7 +254,13 @@
     </div>
 
     {#if workspaceDetailsOpen}
-      <div id="workspace-details" class="ws-details" role="region" aria-label="프로젝트 정보">
+      <div
+        id="workspace-details"
+        class="ws-details"
+        class:is-wide-pop={layoutMode === 'wide'}
+        role="region"
+        aria-label="프로젝트 정보"
+      >
         <div class="ws-meta-row">
       <span class="ground-badge mono" title={`현재 그라운딩 대상 (${grounding?.kind || 'local_fs'})`}>
         {displayLabel}
@@ -219,9 +309,12 @@
             ? `감지된 로컬 규칙 파일 ${ruleFiles.length}개 보기`
             : '로컬 규칙 자동 인식 꺼짐 (클릭하여 상세 보기)'}
           onclick={() => {
+            const next = !rulesOpen;
             openMenu = false;
             branchMenuOpen = false;
-            rulesOpen = !rulesOpen;
+            workspaceDetailsOpen = false;
+            rulesOpen = next;
+            if (next) broadcastTopbarPopoverOpen('workspace');
           }}
         >
           규칙 {autoLoadWorkspaceRules ? ruleFiles.length : '꺼짐'}
@@ -389,6 +482,7 @@
 <style>
   .ws-strip {
     position: relative;
+    z-index: 28;
     min-height: 36px;
     padding: 4px 8px;
     flex-wrap: wrap;
@@ -584,7 +678,7 @@
     left: var(--space-3);
     right: var(--space-3);
     top: calc(100% + 2px);
-    z-index: 35;
+    z-index: 38;
     background: var(--bg-surface);
     border: 1px solid var(--border-strong);
     box-shadow: var(--shadow-elevated);
@@ -678,7 +772,7 @@
     position: absolute;
     right: var(--space-3);
     top: calc(100% + 2px);
-    z-index: 35;
+    z-index: 38;
     width: 210px;
     max-width: calc(100% - 24px);
     background: var(--bg-surface);
@@ -717,7 +811,7 @@
     left: var(--space-3);
     right: var(--space-3);
     top: calc(100% + 2px);
-    z-index: 35;
+    z-index: 38;
     background: var(--bg-surface);
     border: 1px solid var(--border-strong);
     box-shadow: var(--shadow-elevated);
@@ -816,5 +910,84 @@
   .ws-path-btn:focus-visible {
     outline: 2px solid var(--accent-primary);
     outline-offset: 1px;
+  }
+
+  .ws-strip.is-wide {
+    flex: 1 1 0;
+    min-width: 0;
+    height: var(--topbar-h, 44px);
+    min-height: 0;
+    padding: 0;
+    flex-wrap: nowrap;
+    background: transparent;
+    border-bottom: 0;
+    gap: 8px;
+  }
+
+  .ws-strip.is-wide .ws-info {
+    gap: 6px;
+  }
+
+  .ws-strip.is-wide .ws-path-btn {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 280px;
+  }
+
+  .ws-strip.is-wide .ws-btn {
+    height: 26px;
+    padding: 0 7px;
+  }
+
+  .ws-strip.is-wide .rules-popover,
+  .ws-strip.is-wide .branch-popover {
+    left: 0;
+    right: auto;
+    width: min(440px, calc(100cqi - 120px));
+    min-width: min(260px, calc(100cqi - 120px));
+    max-width: min(520px, calc(100vw - 32px));
+  }
+
+  .ws-strip.is-wide .action-popover {
+    right: 0;
+  }
+
+  .ws-details.is-wide-pop {
+    position: absolute;
+    left: 0;
+    top: calc(100% + 2px);
+    width: min(440px, calc(100cqi - 120px));
+    min-width: min(260px, calc(100cqi - 120px));
+    max-width: min(540px, calc(100vw - 32px));
+    z-index: 38;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-strong);
+    box-shadow: var(--shadow-elevated);
+    padding: 8px 10px;
+  }
+
+  @container chat-pane (max-width: 860px) {
+    .ws-strip.is-wide .ro-badge,
+    .ws-strip.is-wide .rules-badge,
+    .ws-strip.is-wide .branch-badge,
+    .ws-strip.is-wide .branch-btn,
+    .ws-strip.is-wide .sync-btn {
+      display: none;
+    }
+  }
+
+  @container chat-pane (max-width: 680px) {
+    .ws-strip.is-wide {
+      gap: 4px;
+    }
+
+    .ws-strip.is-wide .ws-actions {
+      gap: 2px;
+    }
+
+    .ws-strip.is-wide .ws-btn {
+      padding: 0 5px;
+      font-size: 10.5px;
+    }
   }
 </style>

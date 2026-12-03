@@ -23,6 +23,7 @@ import (
 	"codementor/internal/skills"
 	"codementor/internal/workspace"
 	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
 )
 
 // Runtime holds all backend dependencies and registered Wails v3 service instances.
@@ -63,6 +64,14 @@ type Runtime struct {
 	wailsApp   *application.App
 	mainWindow *application.WebviewWindow
 	onEmit     func(name string, payload any)
+
+	winResizeMu       sync.Mutex
+	winResizeTimer    *time.Timer
+	winResizeSeq      uint64
+	pendingWinW       int
+	pendingWinH       int
+	hasPendingWinSize bool
+	startupClampOnce  sync.Once
 }
 
 // Bootstrap initializes production paths, Windows DPAPI protection, stores, and Wails services.
@@ -123,25 +132,179 @@ func NewRuntime(paths session.Paths, protector secret.Protector) (*Runtime, erro
 	return rt, nil
 }
 
-// AttachApp connects the Wails application and primary WebviewWindow once created in main.go.
+const windowResizePersistDebounce = 500 * time.Millisecond
+
+// ClampWindowSizeToWorkArea constrains requested logical (DIP) window dimensions to the active
+// monitor's WorkArea while enforcing the minimum floor of 420x540 (unless WorkArea itself is smaller).
+// Note: Wails v3.1.0 Screen.WorkArea is already DIP-scaled (physical / ScaleFactor), and
+// WebviewWindow.Size/SetSize/Center operate directly in DIP, so scaleFactor is not re-divided here.
+func ClampWindowSizeToWorkArea(reqW, reqH int, workArea application.Rect, scaleFactor float32) (int, int) {
+	_ = scaleFactor
+	w := reqW
+	h := reqH
+	if w <= 0 {
+		w = session.DefaultWindowWidth
+	}
+	if h <= 0 {
+		h = session.DefaultWindowHeight
+	}
+	if w < session.MinWindowWidth {
+		w = session.MinWindowWidth
+	}
+	if h < session.MinWindowHeight {
+		h = session.MinWindowHeight
+	}
+	if workArea.Width > 0 && w > workArea.Width {
+		w = workArea.Width
+	}
+	if workArea.Height > 0 && h > workArea.Height {
+		h = workArea.Height
+	}
+	return w, h
+}
+
+// ShouldPersistWindowResize reports whether a WindowDidResize event represents a valid
+// normal-state window size (skipping minimised, maximised, or sub-minimum transient states).
+func ShouldPersistWindowResize(isMinimised, isMaximised bool, w, h int) bool {
+	if isMinimised || isMaximised {
+		return false
+	}
+	return w >= session.MinWindowWidth && h >= session.MinWindowHeight
+}
+
+// AttachApp connects the Wails application and primary WebviewWindow once created in main.go,
+// attaching startup WorkArea clamping, debounced WindowDidResize persistence, and flush on close.
 func (r *Runtime) AttachApp(a *application.App, w *application.WebviewWindow) {
 	r.appMu.Lock()
 	r.wailsApp = a
 	r.mainWindow = w
 	r.appMu.Unlock()
+
+	if w == nil {
+		return
+	}
+
+	w.OnWindowEvent(events.Common.WindowShow, func(_ *application.WindowEvent) {
+		r.startupClampOnce.Do(func() {
+			scr, err := w.GetScreen()
+			if err != nil || scr == nil {
+				return
+			}
+			curW, curH := w.Size()
+			clampedW, clampedH := ClampWindowSizeToWorkArea(curW, curH, scr.WorkArea, scr.ScaleFactor)
+			if clampedW != curW || clampedH != curH {
+				w.SetSize(clampedW, clampedH)
+				w.Center()
+			}
+		})
+	})
+
+	w.OnWindowEvent(events.Common.WindowDidResize, func(_ *application.WindowEvent) {
+		isMin := w.IsMinimised()
+		isMax := w.IsMaximised()
+		curW, curH := w.Size()
+		if !ShouldPersistWindowResize(isMin, isMax, curW, curH) {
+			r.cancelPendingWindowResize()
+			return
+		}
+		r.scheduleWindowResizePersist(curW, curH)
+	})
+
+	w.OnWindowEvent(events.Common.WindowClosing, func(_ *application.WindowEvent) {
+		r.flushPendingWindowResize()
+	})
+}
+
+func (r *Runtime) scheduleWindowResizePersist(w, h int) {
+	r.winResizeMu.Lock()
+	defer r.winResizeMu.Unlock()
+	r.winResizeSeq++
+	seq := r.winResizeSeq
+	r.pendingWinW = w
+	r.pendingWinH = h
+	r.hasPendingWinSize = true
+	if r.winResizeTimer != nil {
+		r.winResizeTimer.Stop()
+	}
+	r.winResizeTimer = time.AfterFunc(windowResizePersistDebounce, func() {
+		r.commitPendingWindowResize(seq)
+	})
+}
+
+func (r *Runtime) cancelPendingWindowResize() {
+	r.winResizeMu.Lock()
+	defer r.winResizeMu.Unlock()
+	r.winResizeSeq++
+	r.hasPendingWinSize = false
+	if r.winResizeTimer != nil {
+		r.winResizeTimer.Stop()
+		r.winResizeTimer = nil
+	}
+}
+
+func (r *Runtime) commitPendingWindowResize(expectedSeq uint64) {
+	r.winResizeMu.Lock()
+	if !r.hasPendingWinSize || r.winResizeSeq != expectedSeq {
+		r.winResizeMu.Unlock()
+		return
+	}
+	w, h := r.pendingWinW, r.pendingWinH
+	r.hasPendingWinSize = false
+	r.winResizeTimer = nil
+	r.winResizeMu.Unlock()
+
+	if r.WindowService != nil {
+		_ = r.WindowService.persistWindowGeometry(w, h)
+	}
+}
+
+func (r *Runtime) flushPendingWindowResize() {
+	r.winResizeMu.Lock()
+	if !r.hasPendingWinSize {
+		if r.winResizeTimer != nil {
+			r.winResizeTimer.Stop()
+			r.winResizeTimer = nil
+		}
+		r.winResizeMu.Unlock()
+		return
+	}
+	r.winResizeSeq++
+	w, h := r.pendingWinW, r.pendingWinH
+	r.hasPendingWinSize = false
+	if r.winResizeTimer != nil {
+		r.winResizeTimer.Stop()
+		r.winResizeTimer = nil
+	}
+	r.winResizeMu.Unlock()
+
+	if r.WindowService != nil {
+		_ = r.WindowService.persistWindowGeometry(w, h)
+	}
+}
+
+// InitialWindowPrefs loads initial window preferences for WebviewWindowOptions,
+// persisting the one-time LayoutVersion=2 migration if upgraded from an older config.json.
+func (r *Runtime) InitialWindowPrefs() session.WindowPreferences {
+	cfg, migrated, err := r.ConfigStore.LoadConfigWithMigrationState()
+	if err != nil {
+		return session.DefaultConfig().Window
+	}
+	if migrated {
+		_ = r.ConfigStore.SaveConfig(cfg)
+	}
+	return cfg.Window
 }
 
 // InitialAlwaysOnTop reads the saved AlwaysOnTop preference for initial window options.
 func (r *Runtime) InitialAlwaysOnTop() bool {
-	cfg, err := r.ConfigStore.LoadConfig()
-	if err != nil {
-		return false
-	}
-	return cfg.Window.AlwaysOnTop
+	return r.InitialWindowPrefs().AlwaysOnTop
 }
 
-// Shutdown cancels all active background runs, tears down headless browser processes, and closes the open workspace handle.
+// Shutdown flushes any pending window resize, cancels all active background runs, tears down
+// headless browser processes, and closes the open workspace handle.
 func (r *Runtime) Shutdown() {
+	r.flushPendingWindowResize()
+
 	r.runsMu.Lock()
 	for sid, cancel := range r.activeRuns {
 		cancel()

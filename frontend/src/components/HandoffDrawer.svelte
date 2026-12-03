@@ -24,6 +24,7 @@
 
   interface Props {
     open: boolean;
+    docked?: boolean;
     workspaceHash?: string;
     isRemote?: boolean;
     docs: HandoffDocMeta[];
@@ -35,11 +36,14 @@
     onZoomVisual?: (payload: VisualZoomPayload) => void;
     onExportContent?: (format: ExportFormat, source: ParentNode, title: string) => void | Promise<void>;
     onExportBlock?: (payload: BlockExportPayload) => void;
+    onDirtyChange?: (dirty: boolean) => void;
+    onSavingChange?: (saving: boolean) => void;
     onClose: () => void;
   }
 
   let {
     open,
+    docked = false,
     workspaceHash = '',
     isRemote = false,
     docs,
@@ -51,6 +55,8 @@
     onZoomVisual,
     onExportContent,
     onExportBlock,
+    onDirtyChange,
+    onSavingChange,
     onClose,
   }: Props = $props();
 
@@ -212,6 +218,12 @@
       initialSlug,
     })
   );
+  $effect(() => {
+    onDirtyChange?.(isDirty);
+  });
+  $effect(() => {
+    onSavingChange?.(saving);
+  });
   let todayPrefix = $derived.by(() => {
     const d = new Date();
     const y = d.getFullYear();
@@ -248,6 +260,10 @@
     if (open && openDocId) {
       const targetId = openDocId;
       onClearOpenDocId?.();
+      if (mode === 'edit' && selectedDocId === targetId) {
+        pendingNavAction = null;
+        return;
+      }
       requestHandoffNav(() => {
         void doOpenExistingDoc(targetId);
       });
@@ -317,7 +333,27 @@
       }
       return;
     }
-    requestLeave(onAllowClose);
+    if (saving) return;
+    onAllowClose();
+  }
+
+  export function dismissTransientOverlays() {
+    if (copyMenuOpen || saveMenuOpen) {
+      copyMenuOpen = false;
+      saveMenuOpen = false;
+      return;
+    }
+    if (conflictModalOpen || deleteModalOpen || deleteConflictModalOpen) {
+      if (!saving) {
+        conflictModalOpen = false;
+        deleteModalOpen = false;
+        deleteConflictModalOpen = false;
+      }
+      return;
+    }
+    if (pendingNavAction && !saving) {
+      pendingNavAction = null;
+    }
   }
 
   function doStartNewDoc() {
@@ -522,14 +558,16 @@
 </script>
 
 {#if open}
-  <button
-    type="button"
-    class="drawer-backdrop"
-    aria-label="Hand-off 드로어 닫기"
-    disabled={saving}
-    onclick={() => requestLeave(onClose)}
-  ></button>
-  <aside class="drawer" aria-label="Hand-off 문서 관리" data-drawer="handoff">
+  {#if !docked}
+    <button
+      type="button"
+      class="drawer-backdrop"
+      aria-label="Hand-off 드로어 닫기"
+      disabled={saving}
+      onclick={() => requestLeave(onClose)}
+    ></button>
+  {/if}
+  <aside class="drawer" class:is-docked={docked} aria-label="Hand-off 문서 관리" data-drawer="handoff">
     <header class="drawer-head">
       <div class="head-title">
         <span class="title-main">Hand-off</span>
@@ -546,15 +584,19 @@
             목록
           </button>
         {/if}
-        <button type="button" class="sm-btn primary" disabled={saving} onclick={startNewDoc}>+ 새 문서</button>
-        <button
-          type="button"
-          class="sm-btn"
-          disabled={saving}
-          onclick={() => requestLeave(onClose)}
-        >
-          닫기
-        </button>
+        <button type="button" class="sm-btn primary" disabled={saving || !workspaceHash} onclick={startNewDoc}>+ 새 문서</button>
+        {#if !docked}
+          <button
+            type="button"
+            class="sm-btn"
+            disabled={saving}
+            onclick={() => {
+              if (!saving) onClose();
+            }}
+          >
+            닫기
+          </button>
+        {/if}
       </div>
     </header>
 
@@ -605,7 +647,11 @@
         <div class="policy-note">
           CodeMentor가 생성한(<code>O_EXCL</code>) 소유 문서만 이 목록에 표시되며 수정 가능합니다.
         </div>
-        {#if docs.length === 0}
+        {#if !workspaceHash}
+          <div class="empty-docs">
+            폴더 또는 원격 레포를 연결하면 <code>_codementor_handoff/</code> 문서를 관리할 수 있습니다.
+          </div>
+        {:else if docs.length === 0}
           <div class="empty-docs">
             아직 생성된 Hand-off 문서가 없습니다.<br />
             우측 상단 <strong>+ 새 문서</strong> 또는 답변 하단 <strong>Hand-off 초안 ↗</strong>을 사용하세요.
@@ -889,6 +935,19 @@
     border-left: 1px solid var(--border-strong);
     display: flex;
     flex-direction: column;
+  }
+
+  .drawer.is-docked {
+    position: relative;
+    top: auto;
+    right: auto;
+    bottom: auto;
+    width: 100%;
+    height: 100%;
+    flex: 1;
+    min-height: 0;
+    z-index: auto;
+    border-left: 0;
   }
 
   .drawer-head {

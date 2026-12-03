@@ -546,11 +546,15 @@ export interface ToolReadRecord {
 }
 
 /**
- * WindowPreferences stores main window geometry, Always-on-Top state, and content scale.
+ * WindowPreferences stores main window geometry, Always-on-Top state, content scale,
+ * and v0.8.3 wide workbench panel layout state.
  */
 export interface WindowPreferences {
     "width": number;
     "height": number;
     "alwaysOnTop": boolean;
-    "contentScalePct": number;
+    "contentScalePct"?: number;
+    "layoutVersion"?: number;
+    "rightPanelWidth"?: number;
+    "rightPanelCollapsed"?: boolean;
 }

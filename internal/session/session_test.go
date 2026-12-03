@@ -20,8 +20,10 @@ func TestDefaultConfigZeroHardcoding(t *testing.T) {
 	if len(cfg.ModelProfiles) != 0 {
 		t.Fatalf("expected zero hardcoded ModelProfiles, got %d", len(cfg.ModelProfiles))
 	}
-	if cfg.Window.Width != 420 || cfg.Window.Height != 680 {
-		t.Fatalf("unexpected default window size: %+v", cfg.Window)
+	if cfg.Window.Width != DefaultWindowWidth || cfg.Window.Height != DefaultWindowHeight ||
+		cfg.Window.LayoutVersion != CurrentWindowLayoutVersion ||
+		cfg.Window.RightPanelWidth != DefaultRightPanelWidth || cfg.Window.RightPanelCollapsed {
+		t.Fatalf("unexpected default window preferences: %+v", cfg.Window)
 	}
 	if cfg.Media.MaxUploadMiB != 200 || cfg.Media.InlineThresholdMiB != 15 {
 		t.Fatalf("unexpected media defaults: %+v", cfg.Media)
@@ -747,5 +749,84 @@ func TestSessionStoreSaveSanitizesBrowserReadURLs(t *testing.T) {
 	}
 	if !strings.Contains(diskStr, "http://localhost:5173/preview") || !strings.Contains(diskStr, "tab=layout") || !strings.Contains(diskStr, "[REDACTED]") {
 		t.Fatalf("expected redacted URL with preserved origin and safe params, got:\n%s", diskStr)
+	}
+}
+
+func TestWindowPreferencesLegacyMigrationAndPreservation(t *testing.T) {
+	paths := NewPaths(t.TempDir())
+	if err := paths.EnsureDirs(); err != nil {
+		t.Fatalf("EnsureDirs: %v", err)
+	}
+	store := NewConfigStore(paths)
+
+	// 1. Legacy v0.8.2 config omitting layoutVersion upgrades once to 1920x1080 + default panel state
+	// while preserving alwaysOnTop and contentScalePct.
+	legacyJSON := `{
+  "schemaVersion": 1,
+  "window": {
+    "width": 420,
+    "height": 680,
+    "alwaysOnTop": true,
+    "contentScalePct": 120
+  }
+}`
+	if err := os.WriteFile(paths.ConfigFile, []byte(legacyJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, migrated, err := store.LoadConfigWithMigrationState()
+	if err != nil {
+		t.Fatalf("LoadConfigWithMigrationState legacy: %v", err)
+	}
+	if !migrated {
+		t.Fatalf("expected migrated=true for legacy config without layoutVersion")
+	}
+	if cfg.Window.Width != DefaultWindowWidth || cfg.Window.Height != DefaultWindowHeight {
+		t.Fatalf("expected promoted 1920x1080, got %+v", cfg.Window)
+	}
+	if cfg.Window.LayoutVersion != CurrentWindowLayoutVersion || cfg.Window.RightPanelWidth != DefaultRightPanelWidth || cfg.Window.RightPanelCollapsed {
+		t.Fatalf("unexpected promoted layout fields: %+v", cfg.Window)
+	}
+	if !cfg.Window.AlwaysOnTop || cfg.Window.ContentScalePct != 120 {
+		t.Fatalf("expected AlwaysOnTop=true and ContentScalePct=120 preserved, got %+v", cfg.Window)
+	}
+
+	// 2. LayoutVersion == 2 custom geometry & collapsed panel state are preserved across save/reload.
+	cfg.Window.Width = 1440
+	cfg.Window.Height = 900
+	cfg.Window.RightPanelWidth = 560
+	cfg.Window.RightPanelCollapsed = true
+	if err := store.SaveConfig(cfg); err != nil {
+		t.Fatalf("SaveConfig custom: %v", err)
+	}
+
+	reloaded, migrated2, err := store.LoadConfigWithMigrationState()
+	if err != nil {
+		t.Fatalf("LoadConfigWithMigrationState v2: %v", err)
+	}
+	if migrated2 {
+		t.Fatalf("expected migrated=false on LayoutVersion=2 config")
+	}
+	if reloaded.Window.Width != 1440 || reloaded.Window.Height != 900 ||
+		reloaded.Window.RightPanelWidth != 560 || !reloaded.Window.RightPanelCollapsed ||
+		!reloaded.Window.AlwaysOnTop || reloaded.Window.ContentScalePct != 120 {
+		t.Fatalf("unexpected reloaded custom WindowPreferences: %+v", reloaded.Window)
+	}
+
+	// 3. Out-of-range LayoutVersion == 2 values normalize safely.
+	normSmall := NormalizeWindowPreferences(WindowPreferences{
+		LayoutVersion:   CurrentWindowLayoutVersion,
+		Width:           200,
+		Height:          300,
+		RightPanelWidth: 900,
+	})
+	if normSmall.Width != MinWindowWidth || normSmall.Height != MinWindowHeight || normSmall.RightPanelWidth != MaxRightPanelWidth {
+		t.Fatalf("unexpected small/max normalization: %+v", normSmall)
+	}
+	normZero := NormalizeWindowPreferences(WindowPreferences{
+		LayoutVersion: CurrentWindowLayoutVersion,
+	})
+	if normZero.Width != DefaultWindowWidth || normZero.Height != DefaultWindowHeight || normZero.RightPanelWidth != DefaultRightPanelWidth {
+		t.Fatalf("unexpected zero normalization: %+v", normZero)
 	}
 }

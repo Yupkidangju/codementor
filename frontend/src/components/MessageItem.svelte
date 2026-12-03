@@ -37,6 +37,7 @@
     searchStatuses?: SlotStatus[];
     skillDrafts?: SkillDraft[];
     onSwitchSearchEngine?: (engineId: string) => void;
+    onOpenSearchSettings?: () => void;
     onOpenSettings?: () => void;
     onDraftHandoff: (messageId: string) => void;
     onDraftSkillFromMessage?: (messageId: string) => void;
@@ -60,6 +61,7 @@
     searchStatuses = [],
     skillDrafts = [],
     onSwitchSearchEngine,
+    onOpenSearchSettings,
     onOpenSettings,
     onDraftHandoff,
     onDraftSkillFromMessage,
@@ -584,8 +586,12 @@
               </button>
             {/each}
           {:else}
-            <button type="button" class="quota-switch-btn" onclick={() => onOpenSettings?.()}>
-              Settings &gt; 검색 열기
+            <button
+              type="button"
+              class="quota-switch-btn"
+              onclick={() => (onOpenSearchSettings ?? onOpenSettings)?.()}
+            >
+              설정 &gt; 검색 열기
             </button>
           {/if}
         </div>
@@ -1434,5 +1440,19 @@
   .browser-cap-muted {
     font-size: 10px;
     color: var(--ink-muted);
+  }
+
+  :global(.is-wide-canvas) .msg-block {
+    padding: 14px 20px;
+  }
+
+  :global(.is-wide-canvas) .user-text,
+  :global(.is-wide-canvas) .thought-box,
+  :global(.is-wide-canvas) .reads-box,
+  :global(.is-wide-canvas) .handoff-cards,
+  :global(.is-wide-canvas) .quota-switch-bar,
+  :global(.is-wide-canvas) .msg-status-note,
+  :global(.is-wide-canvas) .msg-error-note {
+    max-width: var(--prose-max-width);
   }
 </style>

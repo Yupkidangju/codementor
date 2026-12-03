@@ -25,6 +25,7 @@ import (
 	"codementor/internal/session"
 	"codementor/internal/skills"
 	"codementor/internal/workspace"
+	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
 type testProtector struct{}
@@ -148,7 +149,8 @@ func TestAppServicesHeadlessIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	wst, err := rt.WindowService.GetWindowState()
-	if err != nil || !wst.AlwaysOnTop || wst.Width != 420 || wst.Height != 680 {
+	if err != nil || !wst.AlwaysOnTop || wst.Width != session.DefaultWindowWidth || wst.Height != session.DefaultWindowHeight ||
+		wst.RightPanelWidth != session.DefaultRightPanelWidth || wst.RightPanelCollapsed {
 		t.Fatalf("unexpected WindowState: %+v err=%v", wst, err)
 	}
 }
@@ -3140,5 +3142,126 @@ func TestWindowServiceContentScalePersistence(t *testing.T) {
 	afterPref, err := rt2.WindowService.GetWindowState()
 	if err != nil || !afterPref.AlwaysOnTop || afterPref.ContentScalePct != 160 {
 		t.Fatalf("expected SavePreferences to normalize ContentScalePct=160 and AlwaysOnTop=true, got %+v err=%v", afterPref, err)
+	}
+}
+
+func TestClampWindowSizeToWorkAreaBoundaries(t *testing.T) {
+	// 1. FHD monitor with 48px taskbar: requested 1920x1080 clamps cleanly to 1920x1032.
+	w1, h1 := ClampWindowSizeToWorkArea(1920, 1080, application.Rect{Width: 1920, Height: 1032}, 1.0)
+	if w1 != 1920 || h1 != 1032 {
+		t.Fatalf("FHD taskbar clamp = (%d, %d), want (1920, 1032)", w1, h1)
+	}
+
+	// 2. High-DPI logical WorkArea (1920x1080 physical @ 1.5x = 1280x720 DIP): must NOT double-scale!
+	w2, h2 := ClampWindowSizeToWorkArea(1920, 1080, application.Rect{Width: 1280, Height: 720}, 1.5)
+	if w2 != 1280 || h2 != 720 {
+		t.Fatalf("High-DPI logical clamp = (%d, %d), want (1280, 720)", w2, h2)
+	}
+
+	// 3. Normal size smaller than WorkArea stays unchanged; sub-minimum clamps up to 420x540.
+	w3, h3 := ClampWindowSizeToWorkArea(1440, 900, application.Rect{Width: 2560, Height: 1392}, 1.0)
+	if w3 != 1440 || h3 != 900 {
+		t.Fatalf("normal control clamp = (%d, %d), want (1440, 900)", w3, h3)
+	}
+	w4, h4 := ClampWindowSizeToWorkArea(200, 300, application.Rect{Width: 1920, Height: 1032}, 1.0)
+	if w4 != session.MinWindowWidth || h4 != session.MinWindowHeight {
+		t.Fatalf("min floor clamp = (%d, %d), want (%d, %d)", w4, h4, session.MinWindowWidth, session.MinWindowHeight)
+	}
+
+	// 4. Tiny WorkArea narrower/shorter than 420x540 caps to the available WorkArea so bottom controls stay visible.
+	w5, h5 := ClampWindowSizeToWorkArea(1920, 1080, application.Rect{Width: 380, Height: 500}, 1.0)
+	if w5 != 380 || h5 != 500 {
+		t.Fatalf("tiny screen clamp = (%d, %d), want (380, 500)", w5, h5)
+	}
+}
+
+func TestWindowServiceSavePanelLayoutRoundTripAndLegacyBootstrap(t *testing.T) {
+	appDir := t.TempDir()
+	paths := session.NewPaths(appDir)
+	if err := paths.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	// Seed a legacy v0.8.2 config.json and verify InitialWindowPrefs persists the 1-time migration.
+	if err := os.WriteFile(paths.ConfigFile, []byte(`{"window":{"width":420,"height":680,"alwaysOnTop":true,"contentScalePct":120}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	rt, err := NewRuntime(paths, testProtector{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	initWin := rt.InitialWindowPrefs()
+	if initWin.Width != 1920 || initWin.Height != 1080 || initWin.LayoutVersion != session.CurrentWindowLayoutVersion ||
+		initWin.RightPanelWidth != 480 || initWin.RightPanelCollapsed || !initWin.AlwaysOnTop || initWin.ContentScalePct != 120 {
+		t.Fatalf("unexpected migrated InitialWindowPrefs: %+v", initWin)
+	}
+
+	// Clamping low/high widths and preserving <= 0 width while toggling collapsed state.
+	stLow, err := rt.WindowService.SavePanelLayout(300, false)
+	if err != nil || stLow.RightPanelWidth != session.MinRightPanelWidth || stLow.RightPanelCollapsed {
+		t.Fatalf("SavePanelLayout(300, false) = %+v err=%v", stLow, err)
+	}
+	stHigh, err := rt.WindowService.SavePanelLayout(900, true)
+	if err != nil || stHigh.RightPanelWidth != session.MaxRightPanelWidth || !stHigh.RightPanelCollapsed {
+		t.Fatalf("SavePanelLayout(900, true) = %+v err=%v", stHigh, err)
+	}
+	stZero, err := rt.WindowService.SavePanelLayout(0, false)
+	if err != nil || stZero.RightPanelWidth != session.MaxRightPanelWidth || stZero.RightPanelCollapsed {
+		t.Fatalf("SavePanelLayout(0, false) should preserve existing width 680: %+v err=%v", stZero, err)
+	}
+	stCustom, err := rt.WindowService.SavePanelLayout(520, true)
+	if err != nil || stCustom.RightPanelWidth != 520 || !stCustom.RightPanelCollapsed {
+		t.Fatalf("SavePanelLayout(520, true) = %+v err=%v", stCustom, err)
+	}
+	rt.Shutdown()
+
+	// Fresh runtime restart preserves 520 / collapsed=true as well as migrated AlwaysOnTop/ContentScalePct.
+	rt2, err := NewRuntime(paths, testProtector{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt2.Shutdown()
+	st2, err := rt2.WindowService.GetWindowState()
+	if err != nil || st2.RightPanelWidth != 520 || !st2.RightPanelCollapsed || !st2.AlwaysOnTop || st2.ContentScalePct != 120 {
+		t.Fatalf("reloaded WindowState = %+v err=%v", st2, err)
+	}
+}
+
+func TestWindowResizeGuardAndFlushPersistence(t *testing.T) {
+	if !ShouldPersistWindowResize(false, false, 1440, 900) {
+		t.Fatalf("expected normal 1440x900 resize to persist")
+	}
+	if ShouldPersistWindowResize(true, false, 1440, 900) {
+		t.Fatalf("minimised window must NOT persist")
+	}
+	if ShouldPersistWindowResize(false, true, 1920, 1080) {
+		t.Fatalf("maximised window must NOT persist")
+	}
+	if ShouldPersistWindowResize(false, false, 200, 120) {
+		t.Fatalf("sub-minimum transient resize must NOT persist")
+	}
+
+	paths := session.NewPaths(t.TempDir())
+	rt, err := NewRuntime(paths, testProtector{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Shutdown()
+
+	// Flush valid resize -> persists 1440x900.
+	rt.scheduleWindowResizePersist(1440, 900)
+	rt.flushPendingWindowResize()
+	st, err := rt.WindowService.GetWindowState()
+	if err != nil || st.Width != 1440 || st.Height != 900 {
+		t.Fatalf("expected flushed geometry 1440x900, got %+v err=%v", st, err)
+	}
+
+	// Schedule another resize, then cancel due to minimised/maximised transition -> saved 1440x900 must remain intact.
+	rt.scheduleWindowResizePersist(1600, 960)
+	rt.cancelPendingWindowResize()
+	rt.flushPendingWindowResize()
+	stAfterCancel, err := rt.WindowService.GetWindowState()
+	if err != nil || stAfterCancel.Width != 1440 || stAfterCancel.Height != 900 {
+		t.Fatalf("cancelled resize must preserve 1440x900, got %+v err=%v", stAfterCancel, err)
 	}
 }

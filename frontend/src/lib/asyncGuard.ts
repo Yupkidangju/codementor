@@ -48,7 +48,8 @@ export interface HandoffDirtyCheck {
 
 export function isHandoffDirty(check: HandoffDirtyCheck): boolean {
   if (check.mode === 'list') return false;
-  if (check.title !== check.savedTitle || check.content !== check.savedContent) {
+  const norm = (s: string) => s.replaceAll('\r\n', '\n');
+  if (norm(check.title) !== norm(check.savedTitle) || norm(check.content) !== norm(check.savedContent)) {
     return true;
   }
   if (
@@ -79,4 +80,19 @@ export function resolveHandoffNav(opts: {
   if (opts.saving) return 'blocked_saving';
   if (opts.dirty && !opts.forceDiscard) return 'confirm_dirty';
   return 'proceed';
+}
+
+export function resolveSettingsTabOnOpen<T extends string>(opts: {
+  currentTab: T;
+  initialTab: T;
+  seq: number;
+  lastTabSeq: number;
+  hasOpenedOnce: boolean;
+}): { nextTab: T; nextHasOpenedOnce: boolean; nextLastTabSeq: number } {
+  const applyInitial = !opts.hasOpenedOnce || opts.seq !== opts.lastTabSeq;
+  return {
+    nextTab: applyInitial ? opts.initialTab : opts.currentTab,
+    nextHasOpenedOnce: true,
+    nextLastTabSeq: opts.seq,
+  };
 }

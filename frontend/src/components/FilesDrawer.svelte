@@ -8,6 +8,7 @@
 
   interface Props {
     open: boolean;
+    docked?: boolean;
     workspace: WorkspaceSummary | null;
     tree: FileEntry[];
     attachedPaths: string[];
@@ -18,6 +19,7 @@
 
   let {
     open,
+    docked = false,
     workspace,
     tree,
     attachedPaths,
@@ -94,16 +96,20 @@
 </script>
 
 {#if open}
-  <button type="button" class="drawer-backdrop" aria-label="Files 드로어 닫기" onclick={onClose}></button>
-  <aside class="drawer" aria-label="로컬 폴더 파일 목록" data-drawer="files">
+  {#if !docked}
+    <button type="button" class="drawer-backdrop" aria-label="Files 드로어 닫기" onclick={onClose}></button>
+  {/if}
+  <aside class="drawer" class:is-docked={docked} aria-label="로컬 폴더 파일 목록" data-drawer="files">
     <header class="drawer-head">
       <div class="head-title">
         <span class="title-main">Files</span>
         <span class="ro-chip mono" title="원본 코드·로컬 데이터 비수정 (Read-Only 탐색)">비수정 · RO</span>
       </div>
       <div class="head-actions">
-        <button type="button" class="sm-btn" onclick={onRescan}>새로고침</button>
-        <button type="button" class="sm-btn" onclick={onClose}>닫기</button>
+        <button type="button" class="sm-btn" disabled={!workspace} onclick={onRescan}>새로고침</button>
+        {#if !docked}
+          <button type="button" class="sm-btn" onclick={onClose}>닫기</button>
+        {/if}
       </div>
     </header>
 
@@ -167,7 +173,9 @@
         {/each}
       {/snippet}
 
-      {#if visibleTree.length === 0}
+      {#if !workspace}
+        <div class="empty-tree">폴더 또는 원격 레포를 연결하면 프로젝트 파일 트리를 탐색할 수 있습니다.</div>
+      {:else if visibleTree.length === 0}
         <div class="empty-tree">표시할 파일이 없습니다.</div>
       {:else}
         {@render renderTree(visibleTree, 0)}
@@ -199,6 +207,20 @@
     display: flex;
     flex-direction: column;
     animation: slide-in var(--motion-drawer);
+  }
+
+  .drawer.is-docked {
+    position: relative;
+    top: auto;
+    right: auto;
+    bottom: auto;
+    width: 100%;
+    height: 100%;
+    flex: 1;
+    min-height: 0;
+    z-index: auto;
+    border-left: 0;
+    animation: none;
   }
 
   @keyframes slide-in {

@@ -8,6 +8,7 @@ import {
   isHandoffDirty,
   shouldApplyHandoffRead,
   resolveHandoffNav,
+  resolveSettingsTabOnOpen,
 } from '../src/lib/asyncGuard.ts';
 import { isIMEComposingKeyEvent } from '../src/lib/composerKeyGuard.ts';
 
@@ -307,6 +308,32 @@ async function testHandoffDraftOwnershipAndDirtyNav() {
   assert.equal(resolveHandoffNav({ saving: false, dirty: true }), 'confirm_dirty');
   assert.equal(resolveHandoffNav({ saving: false, dirty: true, forceDiscard: true }), 'proceed');
   assert.equal(resolveHandoffNav({ saving: false, dirty: false }), 'proceed');
+
+  // UI-AUD-02: CRLF vs LF line endings must not cause false-positive dirty state
+  assert.equal(
+    isHandoffDirty({
+      mode: 'edit',
+      title: 'Title\r\nLine',
+      savedTitle: 'Title\nLine',
+      content: 'Paragraph 1\r\nParagraph 2\r\n',
+      savedContent: 'Paragraph 1\nParagraph 2\n',
+      slug: '',
+      initialSlug: '',
+    }),
+    false
+  );
+  assert.equal(
+    isHandoffDirty({
+      mode: 'edit',
+      title: 'Title',
+      savedTitle: 'Title',
+      content: 'Paragraph 1\r\nParagraph 2 edited',
+      savedContent: 'Paragraph 1\nParagraph 2',
+      slug: '',
+      initialSlug: '',
+    }),
+    true
+  );
 }
 
 function testKoreanIMEComposerGuard() {
@@ -386,6 +413,7 @@ async function runStrippedTS(tsBody, extraScope = {}) {
     isHandoffDirty,
     shouldApplyHandoffRead,
     resolveHandoffNav,
+    resolveSettingsTabOnOpen,
     isIMEComposingKeyEvent,
     ...extraScope,
   };
@@ -410,7 +438,7 @@ async function testProductConsecutiveAttachments() {
       let workspace = { workspaceHash: 'ws-a' }, activeSession = { sessionId: 'sess-a' };
       let legacyMigrationWarning = null, legacyMigrationBusy = false, fileTree = [], handoffDocs = [], sessions = [];
       let streamingMessage = null, skillDraftsByMsg = {}, handoffDraft = null, handoffOpenDocId = '', zoomVisual = null;
-      let activeDrawer = 'files', workspaceOpSeq = 1, sessionOpSeq = 1, attachmentOpSeq = 0, previewReqSeq = 0;
+      let activeDrawer = 'files', isWideLayout = false, workspaceOpSeq = 1, sessionOpSeq = 1, attachmentOpSeq = 0, previewReqSeq = 0;
       let turnProvider = 'openai_compat', turnModelId = 'model-a', config = { activeProvider: 'openai_compat' }, turnSpec = null;
       function invalidateBrowserCaptures() {}
       function extractErrorMessage(e) { return String(e); }
@@ -450,7 +478,8 @@ async function testProductConsecutiveAttachments() {
     let workspace = { workspaceHash: 'ws-a' }, activeSession = { sessionId: 'sess-a' };
     let legacyMigrationWarning = null, legacyMigrationBusy = false, fileTree = [], handoffDocs = [], sessions = [];
     let streamingMessage = null, skillDraftsByMsg = {}, handoffDraft = null, handoffOpenDocId = '', zoomVisual = null;
-    let activeDrawer = 'files', workspaceOpSeq = 1, sessionOpSeq = 1, attachmentOpSeq = 0, previewReqSeq = 0;
+    let handoffDirty = false, handoffSaving = false;
+    let activeDrawer = 'files', isWideLayout = false, workspaceOpSeq = 1, sessionOpSeq = 1, attachmentOpSeq = 0, previewReqSeq = 0;
     let turnProvider = 'openai_compat', turnModelId = 'model-a', config = { activeProvider: 'openai_compat' }, turnSpec = null;
     function invalidateBrowserCaptures() {}
     function extractErrorMessage(e) { return e instanceof Error ? e.message : String(e); }
@@ -514,13 +543,18 @@ async function testProductHandoffInFlightAndEscapeSwitchGuard() {
     extractProductFn('components/HandoffDrawer.svelte', 'resetEditorToList'),
     extractProductFn('components/HandoffDrawer.svelte', 'requestLeave'),
     extractProductFn('components/HandoffDrawer.svelte', 'handleEscape'),
+    extractProductFn('components/HandoffDrawer.svelte', 'dismissTransientOverlays'),
     extractProductFn('components/HandoffDrawer.svelte', 'createDoc'),
     extractProductFn('components/HandoffDrawer.svelte', 'saveEdit'),
   ].join('\n');
   const appNavFns = [
-    extractProductFn('App.svelte', 'navigateDrawer'),
+    extractProductFn('App.svelte', 'isSettingsCurrentlyOpen'),
+    extractProductFn('App.svelte', 'isHandoffCurrentlyOpen'),
+    extractProductFn('App.svelte', 'navigatePanel'),
+    extractProductFn('App.svelte', 'toggleRightPanelCollapsed'),
     extractProductFn('App.svelte', 'toggleDrawer'),
     extractProductFn('App.svelte', 'openSettingsTab'),
+    extractProductFn('App.svelte', 'openHandoffDoc'),
   ].join('\n');
   const appKeyDown = extractProductOnKeyDown();
 
@@ -543,15 +577,20 @@ async function testProductHandoffInFlightAndEscapeSwitchGuard() {
     const isDirty = () => isHandoffDirty({ mode, title, savedTitle, content, savedContent, slug, initialSlug });
     ${handoffFns.replace(/\bdirty: isDirty\b/g, 'dirty: isDirty()').replace(/\bif \(isDirty\)/g, 'if (isDirty())')}
 
-    let activeDrawer = 'handoff', settingsInitialTab = 'model', pendingBlockExport = null, zoomVisual = null;
+    let isWideLayout = false, rightPanelTab = 'sessions', rightPanelWidth = 480, rightPanelCollapsed = false;
+    let activeDrawer = 'handoff', settingsInitialTab = 'model', settingsTabSeq = 0, handoffOpenDocId = '';
+    let handoffDirty = false, handoffSaving = false;
+    let pendingBlockExport = null, zoomVisual = null;
     let remoteModalOpen = false, remoteModalBusy = false, skillAuthorOpen = false, skillAuthorBusy = false, settingsBusy = false;
     let contentScalePct = 100;
     async function changeContentScale() {}
-    const handoffDrawerRef = { requestLeave, handleEscape };
+    async function persistPanelLayout() {}
+    const handoffDrawerRef = { requestLeave, handleEscape, dismissTransientOverlays };
     ${appNavFns}
     ${appKeyDown}
 
-    // 1. In-flight createDoc preserves extra typing AND keeps isDirty=true
+    // 1. In-flight createDoc preserves extra typing AND blocks compact Escape & drawer switching while saving
+    handoffSaving = true;
     const pCreate = createDoc();
     onKeyDown({ key: 'Escape', ctrlKey: false, metaKey: false, preventDefault() {} });
     const drawerDuringSavingEsc = activeDrawer;
@@ -561,27 +600,37 @@ async function testProductHandoffInFlightAndEscapeSwitchGuard() {
     content = 'A content plus unsaved sentence';
     resolveCreate({ docId: 'doc-1', relPath: '_codementor_handoff/2026-12-02_first-draft.md', title: 'A title', content: 'A content', sha256: 'sha-1' });
     await pCreate;
-    const afterCreateTyping = { title, content, mode, dirty: isDirty(), selectedDocId };
+    handoffSaving = false;
+    handoffDirty = isDirty();
+    const afterCreateTyping = { title, content, mode, dirty: handoffDirty, selectedDocId };
 
-    // 2. Global Escape & parent toggleDrawer trigger Handoff confirm_dirty guard when dirty
+    // 2. UI-AUD-02: Non-destructive compact close (Escape / toggleDrawer) preserves draft without confirm_dirty;
+    //    only destructive internal actions (requestHandoffNav -> resetEditorToList) guard dirty edits.
     onKeyDown({ key: 'Escape', ctrlKey: false, metaKey: false, preventDefault() {} });
-    const drawerOnDirtyEsc = activeDrawer;
+    const drawerAfterDirtyEsc = activeDrawer;
     const confirmOnDirtyEsc = typeof pendingNavAction === 'function';
-    // Cancel pendingNavAction with Escape, then switch to 'files' and accept confirm bar
-    onKeyDown({ key: 'Escape', ctrlKey: false, metaKey: false, preventDefault() {} });
-    const clearedConfirmOnSecondEsc = pendingNavAction === null && activeDrawer === 'handoff';
+    toggleDrawer('handoff'); // reopen draft intact
     toggleDrawer('files');
-    const drawerOnDirtySwitch = activeDrawer;
-    const confirmOnDirtySwitch = typeof pendingNavAction === 'function';
-    pendingNavAction();
-    const drawerAfterConfirmSwitch = activeDrawer;
+    const drawerAfterDirtySwitch = activeDrawer;
+    const preservedDraft = { mode, title, content, dirty: isDirty() };
 
-    // 3. Clean createDoc normal control accepts server normalization -> isDirty=false -> Escape closes cleanly
+    toggleDrawer('handoff');
+    requestHandoffNav(resetEditorToList);
+    const confirmOnDestructiveReset = typeof pendingNavAction === 'function';
+    onKeyDown({ key: 'Escape', ctrlKey: false, metaKey: false, preventDefault() {} });
+    const clearedConfirmOnEsc = pendingNavAction === null && activeDrawer === 'handoff';
+    requestHandoffNav(resetEditorToList);
+    pendingNavAction();
+    const afterConfirmReset = { mode, title, content, dirty: isDirty() };
+
+    // 3. Clean createDoc -> Escape closes cleanly
     activeDrawer = 'handoff';
     mode = 'new'; slug = 'clean-draft'; initialSlug = 'clean-draft'; title = ''; content = 'Body'; savedTitle = ''; savedContent = '';
+    handoffSaving = true;
     const pClean = createDoc();
     resolveCreate({ docId: 'doc-2', relPath: '_codementor_handoff/2026-12-02_clean-draft.md', title: 'Auto Title', content: 'Body', sha256: 'sha-2' });
     await pClean;
+    handoffSaving = false;
     const afterCleanCreate = { title, mode, dirty: isDirty() };
     onKeyDown({ key: 'Escape', ctrlKey: false, metaKey: false, preventDefault() {} });
     const drawerAfterCleanEsc = activeDrawer;
@@ -590,12 +639,13 @@ async function testProductHandoffInFlightAndEscapeSwitchGuard() {
       drawerDuringSavingEsc,
       drawerDuringSavingSwitch,
       afterCreateTyping,
-      drawerOnDirtyEsc,
+      drawerAfterDirtyEsc,
       confirmOnDirtyEsc,
-      clearedConfirmOnSecondEsc,
-      drawerOnDirtySwitch,
-      confirmOnDirtySwitch,
-      drawerAfterConfirmSwitch,
+      drawerAfterDirtySwitch,
+      preservedDraft,
+      confirmOnDestructiveReset,
+      clearedConfirmOnEsc,
+      afterConfirmReset,
       afterCleanCreate,
       drawerAfterCleanEsc,
     };
@@ -607,15 +657,204 @@ async function testProductHandoffInFlightAndEscapeSwitchGuard() {
   assert.equal(res.afterCreateTyping.content, 'A content plus unsaved sentence');
   assert.equal(res.afterCreateTyping.mode, 'edit');
   assert.equal(res.afterCreateTyping.dirty, true);
-  assert.equal(res.drawerOnDirtyEsc, 'handoff');
-  assert.equal(res.confirmOnDirtyEsc, true);
-  assert.equal(res.clearedConfirmOnSecondEsc, true);
-  assert.equal(res.drawerOnDirtySwitch, 'handoff');
-  assert.equal(res.confirmOnDirtySwitch, true);
-  assert.equal(res.drawerAfterConfirmSwitch, 'files');
+  assert.equal(res.drawerAfterDirtyEsc, 'none');
+  assert.equal(res.confirmOnDirtyEsc, false);
+  assert.equal(res.drawerAfterDirtySwitch, 'files');
+  assert.deepEqual(res.preservedDraft, {
+    mode: 'edit',
+    title: 'A title with more typing',
+    content: 'A content plus unsaved sentence',
+    dirty: true,
+  });
+  assert.equal(res.confirmOnDestructiveReset, true);
+  assert.equal(res.clearedConfirmOnEsc, true);
+  assert.deepEqual(res.afterConfirmReset, { mode: 'list', title: '', content: '', dirty: false });
   assert.equal(res.afterCleanCreate.title, 'Auto Title');
   assert.equal(res.afterCleanCreate.dirty, false);
   assert.equal(res.drawerAfterCleanEsc, 'none');
+}
+
+async function testProductWideWorkbenchNavigationAndGuards() {
+  const handoffFns = [
+    extractProductFn('components/HandoffDrawer.svelte', 'requestHandoffNav'),
+    extractProductFn('components/HandoffDrawer.svelte', 'resetEditorToList'),
+    extractProductFn('components/HandoffDrawer.svelte', 'requestLeave'),
+    extractProductFn('components/HandoffDrawer.svelte', 'handleEscape'),
+    extractProductFn('components/HandoffDrawer.svelte', 'dismissTransientOverlays'),
+  ].join('\n');
+  const appNavFns = [
+    extractProductFn('App.svelte', 'isSettingsCurrentlyOpen'),
+    extractProductFn('App.svelte', 'isHandoffCurrentlyOpen'),
+    extractProductFn('App.svelte', 'navigatePanel'),
+    extractProductFn('App.svelte', 'toggleRightPanelCollapsed'),
+    extractProductFn('App.svelte', 'toggleDrawer'),
+    extractProductFn('App.svelte', 'openSettingsTab'),
+    extractProductFn('App.svelte', 'openHandoffDoc'),
+    extractProductFn('App.svelte', 'guardHandoffBeforeWorkspaceChange'),
+    extractProductFn('App.svelte', 'togglePin'),
+  ].join('\n');
+  const appKeyDown = extractProductOnKeyDown();
+
+  const res = await runStrippedTS(`
+    let mode = 'edit', slug = '', initialSlug = '', title = 'Doc', savedTitle = 'Doc', content = 'Initial', savedContent = 'Initial';
+    let selectedDocId = 'doc-1', selectedRelPath = '_codementor_handoff/doc.md', expectedSha = 'sha', externalDrift = false;
+    let previewMode = false, errorMsg = '', statusMsg = '', saving = false, pendingNavAction = null, editorGen = 1;
+    let copyMenuOpen = false, saveMenuOpen = false, conflictModalOpen = false, deleteModalOpen = false, deleteConflictModalOpen = false;
+    const isDirty = () => isHandoffDirty({ mode, title, savedTitle, content, savedContent, slug, initialSlug });
+    ${handoffFns.replace(/\bdirty: isDirty\b/g, 'dirty: isDirty()').replace(/\bif \(isDirty\)/g, 'if (isDirty())')}
+
+    let isWideLayout = true, rightPanelTab = 'sessions', rightPanelWidth = 480, rightPanelCollapsed = false;
+    let activeDrawer = 'none', settingsInitialTab = 'model', settingsTabSeq = 0, handoffOpenDocId = '';
+    let handoffDirty = false, handoffSaving = false;
+    let workspace = { workspaceHash: 'ws-1' };
+    let pendingBlockExport = null, zoomVisual = null;
+    let remoteModalOpen = false, remoteModalBusy = false, skillAuthorOpen = false, skillAuthorBusy = false, settingsBusy = false;
+    let alwaysOnTop = false, contentScalePct = 100;
+    let config = { window: { width: 1920, height: 1080, alwaysOnTop: false, contentScalePct: 100 } };
+    const persistCalls = [];
+    const pinCalls = [];
+    const bridge = {
+      window: {
+        SetAlwaysOnTop: async (next) => { pinCalls.push(next); },
+      },
+    };
+    function extractErrorMessage(e) { return e instanceof Error ? e.message : String(e); }
+    async function changeContentScale() {}
+    async function persistPanelLayout(w, c) {
+      persistCalls.push({ w, c });
+      rightPanelWidth = w;
+      rightPanelCollapsed = c;
+    }
+    let handoffDrawerRef = { requestLeave, handleEscape, dismissTransientOverlays };
+    ${appNavFns}
+    ${appKeyDown}
+
+    // 1. UI-AUD-02: Non-destructive tab switch & collapse when Handoff is dirty (not saving)
+    navigatePanel('handoff');
+    content = 'Unsaved draft edit';
+    handoffDirty = isDirty();
+    onKeyDown({ key: 'Escape', ctrlKey: false, metaKey: false, preventDefault() {} });
+    const afterWideDirtyEsc = { tab: rightPanelTab, collapsed: rightPanelCollapsed, pendingConfirm: pendingNavAction !== null };
+
+    navigatePanel('files');
+    const afterNonDestructiveTabSwitch = { tab: rightPanelTab, collapsed: rightPanelCollapsed, content, dirty: isDirty(), pendingConfirm: pendingNavAction !== null };
+
+    navigatePanel('handoff');
+    toggleRightPanelCollapsed();
+    const afterNonDestructiveCollapse = { tab: rightPanelTab, collapsed: rightPanelCollapsed, content, dirty: isDirty(), persistCalls: [...persistCalls] };
+
+    // Blocked only while saving=true
+    navigatePanel('handoff');
+    handoffSaving = true;
+    navigatePanel('files');
+    toggleRightPanelCollapsed();
+    const whileHandoffSaving = { tab: rightPanelTab, collapsed: rightPanelCollapsed };
+    handoffSaving = false;
+
+    // handoffDrawerRef === null safety (no deadlock)
+    const savedRef = handoffDrawerRef;
+    handoffDrawerRef = null;
+    navigatePanel('sessions');
+    const afterNullRefSwitch = rightPanelTab;
+    handoffDrawerRef = savedRef;
+
+    // 2. UI-AUD-06: Destructive workspace change guards Handoff dirty draft & navigates back to 'handoff'
+    let wsSwitches = 0;
+    guardHandoffBeforeWorkspaceChange(() => { wsSwitches += 1; });
+    const duringWsGuard = { tab: rightPanelTab, collapsed: rightPanelCollapsed, wsSwitches, hasConfirm: typeof pendingNavAction === 'function' };
+    onKeyDown({ key: 'Escape', ctrlKey: false, metaKey: false, preventDefault() {} });
+    const afterEscCancelWs = { wsSwitches, clearedConfirm: pendingNavAction === null, dirty: isDirty() };
+
+    guardHandoffBeforeWorkspaceChange(() => { wsSwitches += 1; });
+    pendingNavAction();
+    handoffDirty = isDirty();
+    const afterConfirmWs = { wsSwitches, dirty: isDirty(), mode };
+
+    // 3. UI-AUD-03: Settings sub-tab preservation across tab hops vs explicit deep-link openSettingsTab
+    openHandoffDoc('doc-auto');
+    const afterOpenDocExpand = { tab: rightPanelTab, collapsed: rightPanelCollapsed, handoffOpenDocId };
+
+    let drawerTab = 'model', hasOpenedOnce = false, lastTabSeq = 0;
+    const syncDrawer = (openTab) => {
+      const r = resolveSettingsTabOnOpen({ currentTab: drawerTab, initialTab: settingsInitialTab, seq: settingsTabSeq, lastTabSeq, hasOpenedOnce });
+      drawerTab = r.nextTab;
+      hasOpenedOnce = r.nextHasOpenedOnce;
+      lastTabSeq = r.nextLastTabSeq;
+      if (openTab) drawerTab = openTab;
+    };
+
+    openSettingsTab('search');
+    syncDrawer('git'); // user opens 'search', then navigates inside Settings to 'git'
+    navigatePanel('sessions');
+    navigatePanel('settings'); // returning via dock tab must NOT bump settingsTabSeq or reset 'git'
+    syncDrawer();
+    const afterDockReturnSettingsTab = { rightPanelTab, drawerTab, settingsTabSeq };
+
+    openSettingsTab('browser'); // explicit deep-link must switch to 'browser'
+    syncDrawer();
+    const afterExplicitSettingsTab = { rightPanelTab, drawerTab, settingsTabSeq };
+
+    // settingsBusy blocks leaving settings
+    settingsBusy = true;
+    navigatePanel('sessions');
+    openHandoffDoc('doc-blocked');
+    toggleRightPanelCollapsed();
+    const whileSettingsBusy = { tab: rightPanelTab, collapsed: rightPanelCollapsed, handoffOpenDocId };
+    settingsBusy = false;
+
+    // 4. UI-AUD-07: togglePin updates both alwaysOnTop and config.window.alwaysOnTop
+    await togglePin();
+    const afterPinOn = {
+      alwaysOnTop,
+      cfgAlwaysOnTop: config.window.alwaysOnTop,
+      pinCalls: [...pinCalls],
+      prefsPayloadWindow: { ...config.window },
+    };
+
+    return {
+      afterWideDirtyEsc,
+      afterNonDestructiveTabSwitch,
+      afterNonDestructiveCollapse,
+      whileHandoffSaving,
+      afterNullRefSwitch,
+      duringWsGuard,
+      afterEscCancelWs,
+      afterConfirmWs,
+      afterOpenDocExpand,
+      afterDockReturnSettingsTab,
+      afterExplicitSettingsTab,
+      whileSettingsBusy,
+      afterPinOn,
+    };
+  `);
+
+  assert.deepEqual(res.afterWideDirtyEsc, { tab: 'handoff', collapsed: false, pendingConfirm: false });
+  assert.deepEqual(res.afterNonDestructiveTabSwitch, {
+    tab: 'files',
+    collapsed: false,
+    content: 'Unsaved draft edit',
+    dirty: true,
+    pendingConfirm: false,
+  });
+  assert.equal(res.afterNonDestructiveCollapse.collapsed, true);
+  assert.equal(res.afterNonDestructiveCollapse.content, 'Unsaved draft edit');
+  assert.equal(res.afterNonDestructiveCollapse.dirty, true);
+  assert.deepEqual(res.afterNonDestructiveCollapse.persistCalls, [{ w: 480, c: true }]);
+  assert.deepEqual(res.whileHandoffSaving, { tab: 'handoff', collapsed: false });
+  assert.equal(res.afterNullRefSwitch, 'sessions');
+  assert.deepEqual(res.duringWsGuard, { tab: 'handoff', collapsed: false, wsSwitches: 0, hasConfirm: true });
+  assert.deepEqual(res.afterEscCancelWs, { wsSwitches: 0, clearedConfirm: true, dirty: true });
+  assert.deepEqual(res.afterConfirmWs, { wsSwitches: 1, dirty: false, mode: 'list' });
+  assert.deepEqual(res.afterOpenDocExpand, { tab: 'handoff', collapsed: false, handoffOpenDocId: 'doc-auto' });
+  assert.deepEqual(res.afterDockReturnSettingsTab, { rightPanelTab: 'settings', drawerTab: 'git', settingsTabSeq: 1 });
+  assert.deepEqual(res.afterExplicitSettingsTab, { rightPanelTab: 'settings', drawerTab: 'browser', settingsTabSeq: 2 });
+  assert.deepEqual(res.whileSettingsBusy, { tab: 'settings', collapsed: false, handoffOpenDocId: 'doc-auto' });
+  assert.deepEqual(res.afterPinOn, {
+    alwaysOnTop: true,
+    cfgAlwaysOnTop: true,
+    pinCalls: [true],
+    prefsPayloadWindow: { width: 1920, height: 1080, alwaysOnTop: true, contentScalePct: 100 },
+  });
 }
 
 async function testProductSkillEditResourceForwarding() {
@@ -669,5 +908,6 @@ await testHandoffDraftOwnershipAndDirtyNav();
 testKoreanIMEComposerGuard();
 await testProductConsecutiveAttachments();
 await testProductHandoffInFlightAndEscapeSwitchGuard();
+await testProductWideWorkbenchNavigationAndGuards();
 await testProductSkillEditResourceForwarding();
 console.log('test-async-state: all checks passed');
