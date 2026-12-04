@@ -1,7 +1,7 @@
 # CodeMentor Architecture & Security Decision Records (`DESIGN_DECISIONS.md`)
 
-**문서 버전:** `0.7.0`  
-**기준일:** 2026-11-30
+**문서 버전:** `0.8.3`  
+**기준일:** 2026-12-04
 
 ---
 
@@ -283,19 +283,22 @@
 
 ---
 
-## ADR-022: `1920×1080` 와이드 2-컬럼 워크벤치 UI 리팩토링, `WorkArea` 클램핑 및 반응형 `< 1024px` 컴팩트 폴백 (`v0.8.3`)
-- **Context (배경)**: `ADR-007`의 `420 × 680 px` 세로 단일 컬럼 구조는 대형 코드/표/Mermaid 다이어그램/Hand-off/6탭 설정을 동시에 다루는 데스트톱 화면에서 잦은 드로어 열기·닫기와 좁은 1열 스크롤 피로를 유발했다. 기존 10개 백엔드 서비스·보안 경계·17종 이벤트 계약을 그대로 유지한 채(Zero Feature Addition), 대형 화면(`1920×1080` 기본)에서는 2열 워크벤치로 전환하고 작은 창(`420×680`~`1023px`)에서는 기존 컴팩트 오버레이 드로어로 자연스럽게 폴백하는 UI 레이아웃 개선이 필요하다.
+## ADR-022: `1920×1080` 와이드 2-컬럼 워크벤치 UI 리팩토링, `WorkArea` 클램핑, 반응형 `< 1024px` 폴백 및 UI 감사 정합화 (`v0.8.3`)
+- **Context (배경)**: `ADR-007`의 `420 × 680 px` 세로 단일 컬럼 구조는 대형 코드/표/Mermaid 다이어그램/Hand-off/6탭 설정을 동시에 다루는 데스크톱 화면에서 잦은 드로어 열기·닫기와 좁은 1열 스크롤 피로를 유발했다. 기존 10개 백엔드 서비스·보안 경계·17종 이벤트 계약을 그대로 유지한 채(Zero Feature Addition), 대형 화면(`1920×1080` 기본)에서는 2열 워크벤치로 전환하고 작은 창(`420×680`~`1023px`)에서는 기존 컴팩트 오버레이 드로어로 자연스럽게 폴백하며, 전환 후 순차 메뉴·팝오버 계층·비파괴 탭 전환 정합성(`UI-AUD-01`~`UI-AUD-10`)까지 완결해야 한다.
 - **Decision (결정)**:
   1. **창 규격 확장, `WorkArea` 클램핑 및 `LayoutVersion = 2` 1회 마이그레이션 (`internal/session/config_store.go`, `internal/app/window_service.go`, `bootstrap.go`, `main.go`)**:
      - 기본 창 크기를 `1920 × 1080 px` (최소 `420 × 540 px`)로 상향하고, 기동 `WindowShow` 시 Wails v3.1.0의 이미 DIP 스케일링된 `Screen.WorkArea` 기준으로 `ClampWindowSizeToWorkArea`를 적용해 작업 표시줄·배율(`125%`/`150%` 등) 환경에서 하단 `Composer`가 잘리지 않도록 보정한다.
      - 기존 `v0.8.2` 사용자의 `config.json`(`LayoutVersion < 2`)에 한해 `alwaysOnTop`과 `contentScalePct`는 보존하면서 `1920×1080`, `rightPanelWidth: 480`, `rightPanelCollapsed: false`, `layoutVersion: 2`로 **1회 승격**하며, 이후 사용자가 직접 조절한 창 크기(`500ms` 디바운스 `WindowDidResize`, 최소화/최대화 상태 제외 및 종료/닫힘 시 즉시 플러시)와 우측 패널 너비/접힘 상태(`WindowService.SavePanelLayout`)를 영속 복원한다. 기존 `WindowPreferences`/`WindowState`의 `camelCase` JSON 필드명과 `ConfigSecretService.SavePreferences`의 보존 호환성을 유지한다.
-  2. **`>= 1024px` 2-컬럼 와이드 워크벤치 + `< 1024px` 컴팩트 폴백 (`App.svelte`, `tokens.css`)**:
-     - 좌측 컬럼(`flex: 1; min-width: 520px`)은 최상단 `44px` `INFO & STATUS` 통합 바(`HeaderBar` + 인라인 `WorkspaceStrip` + 인라인 `LocalPreviewBanner` + `본문 n%` 배율 팝오버 + Pin + `◫` 우측 패널 접기/펼치기), 바로 아래 `36px` 1줄 `ChatControlTelemetryBar`(`모델 · 프롬프트 · 추론 · 검색 · 스킬 · 브라우저 · 문맥 n%` + `@container (max-width: 780px)` 자동 축약 + `2px` 게이지), 하이브리드 폭 `MessageFeed`/`MessageItem`(일반 산문/목록/인용 `max-width: 980px`, Mermaid/표/코드/수식 `100%` 확장), 하단 고정 `Composer`(`max-width: 1120px` 중앙 정렬)로 구성한다.
+  2. **`>= 1024px` 2-컬럼 와이드 워크벤치 + `< 1024px` 컴팩트 폴백 (`App.svelte`, `tokens.css`, `topbarPopover.ts`)**:
+     - 좌측 컬럼(`flex: 1; min-width: 520px`, `container-name: chat-pane`)은 최상단 `44px` `INFO & STATUS` 통합 바(`HeaderBar` + 인라인 `WorkspaceStrip` + 인라인 `LocalPreviewBanner` + `본문 n%` 배율 팝오버 + Pin + `◫` 우측 패널 접기/펼치기), 바로 아래 `36px` 1줄 `ChatControlTelemetryBar`(`모델 · 프롬프트 · 추론 · 검색 · 스킬 · 브라우저 · 문맥 n%` + `@container (max-width: 780px)` 축약·`@container (max-width: 660px)` 래핑 + `2px` 게이지), 하이브리드 폭 `MessageFeed`/`MessageItem`(일반 산문/목록/인용 `max-width: 980px`, Mermaid/표/코드/수식 `100%` 확장), 하단 고정 `Composer`(`max-width: 1120px` 중앙 정렬)로 구성한다.
+     - 상단 바 스태킹 컨텍스트(`.header-bar: 30`, `.ws-strip: 28`, `.ctrl-telemetry: 25`, 상단 팝오버 공통 `z-index: 38`)를 명시 분리하고 팝오버 조상에 `overflow: hidden`을 두지 않아 좁은 와이드(`1024px`)에서도 클리핑을 방지하며, `setupTopbarPopoverListeners`(`topbarPopover.ts`)로 상호 배타·외부 클릭·캡처 `Escape` 닫힘을 통일한다.
      - `4px` 수직 리사이즈 스플리터로 우측 전고 도킹 패널(`400 ~ 680 px`, 기본 `480px`, 더블클릭 시 `480px` 복원) 너비를 실시간 조절하고 `pointerup` 시 1회 `SavePanelLayout`을 호출한다.
      - 우측 전고 도킹 패널은 기본 탭 `'sessions'`(`대화`), 탭 순서 `대화 · 파일 · 문서 · 설정`으로 `4`종 드로어(`docked=true`)를 단일 인스턴스로 호스팅해 브레이크포인트 전환(`1024px` 전후) 시에도 미저장 편집 상태와 `handoffDrawerRef`를 유실하지 않는다.
-  3. **가드 & `Escape` 경계 일관성 보존**:
-     - `navigatePanel`, `toggleRightPanelCollapsed`, `openHandoffDoc`, `draftHandoff` 모두 `settingsBusy` 차단 및 `handoffDrawerRef.requestLeave` 미저장 확인 가드를 공유하며, `openHandoffDoc`·`draftHandoff`는 접힌 우측 패널을 자동 펼침 복원한다.
-     - 와이드 도킹 모드(`>= 1024px`)에서는 `Escape`가 팝오버·모달·일시 오버레이(`HandoffDrawer.dismissTransientOverlays`)만 닫고 도킹 패널 자체를 닫거나 접지 않으며, 컴팩트 모드(`< 1024px`)에서는 기존과 동일하게 `Escape`로 활성 오버레이 드로어를 닫는다.
+  3. **비파괴 탭 전환, 파괴적 이탈 가드 및 `Escape`/설정 순차 메뉴 정합성 (`UI-AUD-01`~`UI-AUD-10`)**:
+     - `navigatePanel`, `toggleRightPanelCollapsed`, `openHandoffDoc`, `draftHandoff`는 `settingsBusy` 및 `handoffSaving` 중 잠금(`isDockTabLocked` 시각 피드백 포함)을 공유하며 `openHandoffDoc`·`draftHandoff`는 접힌 우측 패널을 자동 펼침 복원한다.
+     - `HandoffDrawer`에 미저장 초안(`isDirty`, CRLF 정규화)이 있어도 우측 타 탭(`대화`/`파일`/`설정`) 전환·`◫` 접기·컴팩트 닫기는 초안을 메모리에 보존한 채 비차단 허용하고 탭 버튼에 미저장 점(`•`)을 표시하며, `목록`/`+ 새 문서`/타 문서 전환 및 워크스페이스 변경·해제(`guardHandoffBeforeWorkspaceChange`) 같은 파괴적 이탈 시에만 `requestLeave`(`confirm_dirty`) 확인 바를 띄운다.
+     - `bootstrapState()` 메타데이터 로딩을 `Promise.allSettled`로 분리하고 `설정 > 검색` 진입 시 `refreshSearchMeta()` 지연 로드 및 `1단계 · 검색엔진 API 키 등록` 최상단 배치를 적용한다. 일반 `설정` 탭 복귀 시에는 직전 하위 탭을 유지(`resolveSettingsTabOnOpen`)하되, `ERR_SEARCH_QUOTA` 배너(`설정 > 검색 열기`) 및 `검색` 드롭다운(`⚙ 검색 키 설정…`) 같은 명시적 딥링크(`openSettingsTab`)는 해당 하위 탭으로 즉시 전환한다. `togglePin()`은 `alwaysOnTop`과 `config.window.alwaysOnTop`을 함께 동기화한다.
+     - 와이드 도킹 모드(`>= 1024px`)에서는 `Escape`가 모달·상단 팝오버·일시 오버레이(`HandoffDrawer.dismissTransientOverlays`)만 닫고 도킹 패널 자체를 닫거나 접지 않으며, 컴팩트 모드(`< 1024px`)에서는 `Escape`로 활성 오버레이 드로어를 닫는다.
 - **Alternatives and Reasons for Rejection (대안 및 기각 사유)**:
   - *무조건 와이드 창 강제(`MinWidth: 1024`)*: 기존 사이드바 스타일의 좁은 배치(`420px`)를 선호하는 사용자 및 소형 화면 활용성이 사라진다.
   - *와이드 전용/컴팩트 전용 드로어 2중 마운트*: `1024px` 경계를 넘나들 때 `HandoffDrawer` 미저장 편집·`SettingsDrawer` 진행 상태가 초기화될 위험이 있다.

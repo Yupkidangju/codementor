@@ -1,13 +1,13 @@
 # CodeMentor Build & Scaffolding Guide (`BUILD_GUIDE.md`)
 
-**문서 버전:** `0.8.2`  
+**문서 버전:** `0.8.3`  
 **타깃 플랫폼:** Windows 10 / 11 (`windows/amd64`, `windows/arm64`)
 
 ---
 
 ## 1. 사전 요구사항 (Prerequisites)
 
-2026-12-02 로컬 환경 점검 결과 및 필수 도구 목록:
+2026-12-04 로컬 환경 점검 결과 및 필수 도구 목록:
 
 | 도구 | 최소 요구 버전 | 현재 로컬 상태 | 설치 / 확인 방법 |
 | --- | --- | --- | --- |
@@ -93,6 +93,7 @@ import (
 
 	"codementor/internal/app"
 	"codementor/internal/gitremote"
+	"codementor/internal/session"
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
@@ -100,50 +101,54 @@ import (
 var assets embed.FS
 
 func main() {
-	if os.Getenv("CODEMENTOR_ASKPASS_MODE") == "1" {
+	if os.Getenv(gitremote.EnvAskPassMode) == "1" {
 		os.Exit(gitremote.RunAskPassClient(os.Args[1:]))
 	}
 
-	runtimeDeps, err := app.Bootstrap()
+	rt, err := app.Bootstrap()
 	if err != nil {
-		log.Fatalf("bootstrap failed: %v", err)
+		log.Fatalf("CodeMentor bootstrap failed: %v", err)
 	}
 
 	wailsApp := application.New(application.Options{
 		Name:        "CodeMentor",
 		Description: "Zero-Edit Workspace AI Advisor",
 		Services: []application.Service{
-			application.NewService(runtimeDeps.WorkspaceService),
-			application.NewService(runtimeDeps.ConfigSecretService),
-			application.NewService(runtimeDeps.SearchService),
-			application.NewService(runtimeDeps.SkillService),
-			application.NewService(runtimeDeps.GitService),
-			application.NewService(runtimeDeps.ChatService),
-			application.NewService(runtimeDeps.HandoffService),
-			application.NewService(runtimeDeps.WindowService),
-			application.NewService(runtimeDeps.ExportService),
-			application.NewService(runtimeDeps.BrowserService),
+			application.NewService(rt.WorkspaceService),
+			application.NewService(rt.ConfigSecretService),
+			application.NewService(rt.SearchService),
+			application.NewService(rt.SkillService),
+			application.NewService(rt.GitService),
+			application.NewService(rt.ChatService),
+			application.NewService(rt.HandoffService),
+			application.NewService(rt.WindowService),
+			application.NewService(rt.ExportService),
+			application.NewService(rt.BrowserService),
 		},
 		Assets: application.AssetOptions{
 			Handler: application.AssetFileServerFS(assets),
 		},
+		Mac: application.MacOptions{
+			ApplicationShouldTerminateAfterLastWindowClosed: true,
+		},
 		OnShutdown: func() {
-			runtimeDeps.Shutdown()
+			rt.Shutdown()
 		},
 	})
 
+	initWin := rt.InitialWindowPrefs()
 	mainWin := wailsApp.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title:            "CodeMentor",
-		Width:            420,
-		Height:           680,
-		MinWidth:         360,
-		MinHeight:        540,
-		AlwaysOnTop:      runtimeDeps.InitialAlwaysOnTop(),
+		Width:            initWin.Width,
+		Height:           initWin.Height,
+		MinWidth:         session.MinWindowWidth,
+		MinHeight:        session.MinWindowHeight,
+		AlwaysOnTop:      initWin.AlwaysOnTop,
 		EnableFileDrop:   false,
 		BackgroundColour: application.NewRGB(246, 247, 248),
 		URL:              "/",
 	})
-	runtimeDeps.AttachApp(wailsApp, mainWin)
+	rt.AttachApp(wailsApp, mainWin)
 
 	if err := wailsApp.Run(); err != nil {
 		log.Fatal(err)
@@ -162,7 +167,7 @@ info:
   description: "Zero-Edit Workspace AI Advisor"
   copyright: "(c) 2026, CodeMentor"
   comments: "Zero-Edit Workspace AI Advisor"
-  version: "0.8.2"
+  version: "0.8.3"
 ```
 
 ```yaml
@@ -187,7 +192,7 @@ tasks:
 {
   "name": "frontend",
   "private": true,
-  "version": "0.8.2",
+  "version": "0.8.3",
   "engines": {
     "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
   },
@@ -205,63 +210,61 @@ tasks:
 
 ### 4.4 프론트엔드 바인딩 및 보안/이벤트 연결 예시 (`frontend/src/lib/bridge.ts`)
 ```ts
-import { Events } from "@wailsio/runtime";
-import * as WorkspaceService from "../../bindings/codementor/internal/app/workspaceservice";
-import * as ConfigSecretService from "../../bindings/codementor/internal/app/configsecretservice";
-import * as SearchService from "../../bindings/codementor/internal/app/searchservice";
-import * as SkillService from "../../bindings/codementor/internal/app/skillservice";
-import * as GitService from "../../bindings/codementor/internal/app/gitservice";
-import * as ChatService from "../../bindings/codementor/internal/app/chatservice";
-import * as HandoffService from "../../bindings/codementor/internal/app/handoffservice";
-import * as WindowService from "../../bindings/codementor/internal/app/windowservice";
-import * as ExportService from "../../bindings/codementor/internal/app/exportservice";
-import * as BrowserService from "../../bindings/codementor/internal/app/browserservice";
+import { Events } from '@wailsio/runtime';
+import {
+  BrowserService,
+  ChatService,
+  ConfigSecretService,
+  ExportService,
+  GitService,
+  HandoffService,
+  SearchService,
+  SkillService,
+  WindowService,
+  WorkspaceService,
+} from '../../bindings/codementor/internal/app/index.js';
+import {
+  CodementorBrowserStatus,
+  CodementorChatBrowserRead,
+  CodementorChatDelta,
+  CodementorChatDone,
+  CodementorChatError,
+  CodementorChatHandoffAction,
+  CodementorChatSearchRead,
+  CodementorChatSkillDraft,
+  CodementorChatSkillRead,
+  CodementorChatState,
+  CodementorChatThoughtDelta,
+  CodementorChatToolRead,
+  CodementorGitProgress,
+  CodementorHandoffUpdated,
+  CodementorMediaStatus,
+  CodementorSkillsUpdated,
+  CodementorWorkspaceUpdated,
+} from '../../bindings/events/index.js';
 
 export const bridge = {
-  workspace: WorkspaceService,
-  config: ConfigSecretService,
-  search: SearchService,
-  skill: SkillService,
-  git: GitService,
-  chat: ChatService,
-  handoff: HandoffService,
-  window: WindowService,
-  export: ExportService,
   browser: BrowserService,
+  chat: ChatService,
+  config: ConfigSecretService,
+  export: ExportService,
+  git: GitService,
+  handoff: HandoffService,
+  search: SearchService,
+  skills: SkillService,
+  window: WindowService,
+  workspace: WorkspaceService,
 };
 
-// Go 백엔드가 발행하는 스트리밍·상태 이벤트 구독 (총 17개 이벤트 채널)
-export function subscribeChatEvents(handlers: {
-  onState: (payload: unknown) => void;
-  onDelta: (payload: unknown) => void;
-  onThoughtDelta: (payload: unknown) => void;
-  onToolRead: (payload: unknown) => void;
-  onSearchRead: (payload: unknown) => void;
-  onSkillRead: (payload: unknown) => void;
-  onSkillDraft: (payload: unknown) => void;
-  onHandoffAction: (payload: unknown) => void;
-  onBrowserRead: (payload: unknown) => void;
-  onDone: (payload: unknown) => void;
-  onError: (payload: unknown) => void;
-  onMediaStatus: (payload: unknown) => void;
-}) {
-  const unsubs = [
-    Events.On("codementor:chat:state", (ev) => handlers.onState(ev.data)),
-    Events.On("codementor:chat:delta", (ev) => handlers.onDelta(ev.data)),
-    Events.On("codementor:chat:thought_delta", (ev) => handlers.onThoughtDelta(ev.data)),
-    Events.On("codementor:chat:tool_read", (ev) => handlers.onToolRead(ev.data)),
-    Events.On("codementor:chat:search_read", (ev) => handlers.onSearchRead(ev.data)),
-    Events.On("codementor:chat:skill_read", (ev) => handlers.onSkillRead(ev.data)),
-    Events.On("codementor:chat:skill_draft", (ev) => handlers.onSkillDraft(ev.data)),
-    Events.On("codementor:chat:handoff_action", (ev) => handlers.onHandoffAction(ev.data)),
-    Events.On("codementor:chat:browser_read", (ev) => handlers.onBrowserRead(ev.data)),
-    Events.On("codementor:chat:done", (ev) => handlers.onDone(ev.data)),
-    Events.On("codementor:chat:error", (ev) => handlers.onError(ev.data)),
-    Events.On("codementor:media:status", (ev) => handlers.onMediaStatus(ev.data)),
-  ];
+// Go 백엔드가 발행하는 17개 이벤트 채널을 단일 subscribeEvents(handlers: EventHandlers) 래퍼로 구독
+export function subscribeEvents(handlers: EventHandlers): () => void {
+  const unsubs: Array<() => void> = [];
+  if (handlers.onChatState) {
+    unsubs.push(Events.On(CodementorChatState, (ev) => handlers.onChatState?.(ev.data as ChatStateEvent)));
+  }
+  // ... (총 17개 채널: chat/* 11종 + media:status + workspace/handoff/skills:updated + git:progress + browser:status)
   return () => unsubs.forEach((off) => off());
 }
-// 별도 앱 이벤트: codementor:workspace:updated, codementor:handoff:updated, codementor:skills:updated, codementor:git:progress, codementor:browser:status
 ```
 
 ### 4.5 API 키 보안 옵션 코드 예시 (`internal/secret/dpapi_windows.go` & `internal/llm/http_client.go`)
@@ -301,7 +304,7 @@ func newSecureHTTPClient() *http.Client {
 ## 5. 최초 실행 및 빌드 검증 명령 (First-Run & Build Commands)
 
 ### 5.1 통합 빌드 스크립트 (`build.ps1`)
-루트 디렉터리에 제공된 PowerShell 스크립트([build.ps1](build.ps1))로 도구 점검 → 버전 정합성 확인 → 프론트엔드 검사(`npm run check`) → Go 정적 검사(`go vet`) → Go 테스트(`go test`) → `wails3` 단일 EXE 빌드 및 `VersionInfo`/SHA-256 검증을 한 번에 실행할 수 있습니다.
+루트 디렉터리에 제공된 PowerShell 스크립트([build.ps1](build.ps1))로 도구 점검 → 버전 정합성 확인 → 프론트엔드 검사(`npm run check`, `npm test`, `npm run build`) → Go 정적 검사(`go vet`) → Go 테스트(`go test`) → `wails3` 단일 EXE 빌드 및 `VersionInfo`/SHA-256 검증을 한 번에 실행할 수 있습니다.
 
 ```powershell
 # 전체 검사 + 테스트 + 프로덕션 단일 EXE 빌드 (기본값: amd64)
@@ -323,10 +326,11 @@ func newSecureHTTPClient() *http.Client {
 
 ### 5.2 수동 개별 명령
 ```powershell
-# 1. 프론트엔드 의존성 설치 및 타입 검증
+# 1. 프론트엔드 의존성 설치 및 타입·회귀 검증
 Set-Location D:\go\CodeMentor\frontend
 npm install
 npm run check
+npm test
 npm run build
 
 # 2. 루트 복귀 후 Wails 바인딩 생성 및 Go 테스트
@@ -352,8 +356,8 @@ wails3 build
 - `CodeMentor.exe`를 프로젝트 루트와 무관한 별도 폴더로 복사해 단독 실행해도 WebView2 UI가 정상 렌더링되는가?
 
 ### 6.2 배포 전 체크리스트
-- [x] `.\build.ps1 -Clean` (`npm run check`, `npm test`, `npm run build`, `go vet ./...`, `go test -count=1 ./internal/...`, `wails3 build`) 및 `CGO_ENABLED=1 go test -race -count=1 ./internal/...` 전체 통과 (`2026-12-01` · `v0.8.0` / `v0.8.1` 기준 이력)
-- [x] `frontend/npm run check`, `npm test` 및 `npm run build` 오류 0건 (`2026-12-01` · `v0.8.0`/`v0.8.1` 기준; `v0.8.1` + 감사 15 시정분 재검증 결과는 `docs/audit/remediation_15.md` 참조)
+- [x] `.\build.ps1` (`npm run check`, `npm test`, `npm run build`, `go vet ./...`, `go test -count=1 ./internal/...`, `wails3 build`) 통과 (`v0.8.3`, `15` Go 패키지 · `7` 프론트엔드 테스트 스크립트 · `10 Services / 86 Methods / 17 Events`)
+- [x] `CGO_ENABLED=1 go test -race -count=1 ./internal/...` 데이터 경합 0건 통과 (`v0.8.0`~`v0.8.2` 감사 시정분 포함; 상세 증빙은 `docs/audit/remediation_15.md`, `docs/audit/remediation_16.md` 참조)
 - [x] 코드베이스 내 정적 모델 목록 배열(Zero-Hardcoding 위반) 0건 확인
 - [x] 프로덕션 코드베이스 내 `?key=` 쿼리 스트링 인증 패턴 0건 확인 (`redactor`/테스트 제외)
 - [x] 테스트 후 생성된 임시 폴더(`_codementor_reaudit_tmp`, `_mingw_download_tmp`) 정리 완료 확인

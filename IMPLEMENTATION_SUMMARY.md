@@ -1,6 +1,6 @@
 # CodeMentor Implementation Summary (`IMPLEMENTATION_SUMMARY.md`)
 
-**문서 버전:** `0.8.0`  
+**문서 버전:** `0.8.3`  
 **기준 명세:** [spec.md](spec.md), [designs.md](designs.md), [DESIGN_DECISIONS.md](DESIGN_DECISIONS.md)
 
 ---
@@ -11,7 +11,7 @@
    - 최상단 `CODEMENTOR_ASKPASS_MODE == "1"` 분기 시 즉시 루프백 `GIT_ASKPASS` 응답 출력 후 종료(`RunAskPassClient` + `ZeroBytes`).
    - `%LOCALAPPDATA%\CodeMentor\` 경로 확보 및 Redacted 로거 초기화.
    - `SecretStore`(`dpapi_windows.go`)가 `HKCU\Software\CodeMentor\InstallSalt`를 읽거나 최초 실행 시 32바이트 난수 솔트를 생성한다.
-   - `config.json`, `model_cache.json`, `handoff_registry.json` 로드 후 `420 × 680 px` Wails v3 `WebviewWindow`를 생성하고 10개 서비스(`WorkspaceService`, `ConfigSecretService`, `SearchService`, `SkillService`, `GitService`, `ChatService`, `HandoffService`, `WindowService`, `ExportService`, `BrowserService`)를 등록한다(부팅 시 브라우저는 항상 `OFF`).
+   - `config.json`, `model_cache.json`, `handoff_registry.json` 로드 후 `InitialWindowPrefs()` (`1920 × 1080 px` 기본, `LayoutVersion=2` 1회 승격, 최소 `420 × 540 px`, `WindowShow` 시 활성 모니터 `WorkArea` 클램핑) 기준으로 Wails v3 `WebviewWindow`를 생성하고 10개 서비스(`WorkspaceService`, `ConfigSecretService`, `SearchService`, `SkillService`, `GitService`, `ChatService`, `HandoffService`, `WindowService`, `ExportService`, `BrowserService`)를 등록한다(부팅 시 브라우저는 항상 `OFF`).
 2. **초기 설정 및 모델·검색·스킬·Git 조회 (`ConfigSecretService` / `SearchService` / `SkillService` / `GitService`)**:
    - UI가 `GetConfig()`와 `GetSecretStatuses()`를 호출해 키 등록 여부만 확인한다(평문 미전달).
    - 사용자가 API 키/검색 키/Git PAT/SSH 패스프레이즈를 입력하면 DPAPI + Entropy로 암호화해 `vault.bin` v2(`llm:`, `search:`, `git:pat:`, `git:ssh_passphrase:`)에 기록하고, UI는 입력값과 미저장 시크릿 입력 상태를 즉시 소거한다.
@@ -47,9 +47,9 @@
 | `internal/browser` | 공용 Windows Edge/Chrome 탐색·보안 검증(`customBrowserPath` UNC/리파스 차단), `--headless=new` + Windows Job Object + `browser_tmp/` 격리 프로필, `127.0.0.1` IP-pinned 강제 프록시 + CDP `Fetch.enable` 2중 게이트(`external_web`/`local_preview`), `POST`/다운로드/다이얼로그 차단, 6단계 `click_safe`, 메모리 링 버퍼(`20`장) 캡처 | `github.com/coder/websocket`, `internal/search`, `internal/secret`, `internal/session` | 개인 브라우저 프로필·쿠키, 세션 JSON 이미지 저장, 무제한/타 로컬 포트 접근 |
 | `internal/llm/providers` | Gemini / Anthropic / OpenAI-compat SSE 스트리밍(오류·비정상 EOF 처리), 추론 파라미터/시그니처, 3사 멀티모달 `ToolResult.Parts` 이미지 어댑터, 프롬프트 캐싱·Tool Call 직렬화 | `internal/llm`, `internal/secret` | 파일시스템 직접 접근 |
 | `internal/advisor` | 6-슬롯 계층 시스템 프롬프트(고정 Prefix ①~③ + 동적 Tail ④~⑥: 마스터 프롬프트 · 웹 검색 · 스킬 카탈로그 · Agent Browser 상태/정책), 동적 `web_search`/`web_extract` · `read_skill`/`propose_skill_draft` · `browser_*` 5종 도구(Mode A 출처 검증, 턴당 브라우저 `6`회/캡처 `2`장, 합산 `+4회/+24 KiB`, `[UNTRUSTED BROWSER SNAPSHOT]` 격리, 비-Vision `0B` 보호), 턴별 Hand-off 이중 승인 | `internal/workspace`, `internal/handoff`, `internal/search`, `internal/skills`, `internal/browser`, `internal/llm/*` | 워크스페이스 일반 파일 쓰기, 스킬 스크립트 실행, `ExportService`/`BrowserService` UI 메서드 노출 |
-| `internal/session` | `%LOCALAPPDATA%\CodeMentor\` 내 설정(`SearchConfig`·`SkillsConfig`·`GitConfig`·`BrowserConfig`·`RecentRemoteRepos`·`RecentLocalPreviews`)·확장 `Paths`(`skills/`, `repos/`, `remote_handoffs/`, `known_hosts`, `browser_tmp/`)·모델캐시·`prompt_profiles.json`·세션(`SearchReads`·`SkillReads`·`BrowserReads` `0B` 메타 전용)·텔레메트리 | `encoding/json`, `os` | 사용자 프로젝트 폴더 쓰기, 런타임 브라우저 활성 모드 영속화 |
-| `internal/app` | Wails v3 `10`개 서비스(`85` 메서드) 파사드(`SearchService` 6, `SkillService` 10, `GitService` 16, `ExportService` 4, `BrowserService` 6 포함), 통합 모델 해석(`resolveModelTarget`), 백엔드 단일 예산(`EstimateTurnBudget`), `17`개 이벤트 송출, 워크스페이스 전환/종료 시 브라우저 자동 파기 | 위 모든 `internal/*` | 비즈니스 로직 중복 구현 |
-| `frontend/src` | 스위스 컴팩트 UI, `WorkspaceStrip`, `LocalPreviewBanner`(`28px`), `RemoteRepoModal`, `ChatControlTelemetryBar`(`SEARCH`/`SKILLS`/`BROWSER` 팝오버/`[100%]` 배율), `MessageItem`(`▸ SEARCH`·`▸ SKILL`·`▸ BROWSER` 지연 메모리 썸네일·`Skill 초안 카드`·`[복사 ▾]`·`[저장 ▾]`), `SelectionToolbar`, `VisualZoomModal`(Mermaid/Chart/스크린샷 확대 및 저장), `Composer`, `SkillAuthorModal`, `SettingsDrawer` 6탭(`모델`·`검색`·`스킬`·`Git`·`브라우저`·`일반`), `#codementor-print-stage` 격리 인쇄 | `@wailsio/runtime`, Wails 생성 바인딩 | 평문 API 키·PAT 보관, 파일 IO, 이미지 바이너리 디스크 기록 |
+| `internal/session` | `%LOCALAPPDATA%\CodeMentor\` 내 설정(`WindowPreferences` `LayoutVersion=2`/`RightPanelWidth`/`RightPanelCollapsed`/`ContentScalePct`, `LastExportDir`, `SearchConfig`·`SkillsConfig`·`GitConfig`·`BrowserConfig`·`RecentRemoteRepos`·`RecentLocalPreviews`)·확장 `Paths`(`skills/`, `repos/`, `remote_handoffs/`, `known_hosts`, `browser_tmp/`)·모델캐시·`prompt_profiles.json`·세션(`Status`/`FinishReason`/`SearchReads`·`SkillReads`·`BrowserReads` `0B` 메타 전용)·텔레메트리 | `encoding/json`, `os` | 사용자 프로젝트 폴더 쓰기, 런타임 브라우저 활성 모드 영속화 |
+| `internal/app` | Wails v3 `10`개 서비스(`86` 메서드) 파사드(`SearchService` 6, `SkillService` 10, `GitService` 16, `WindowService` 4, `ExportService` 4, `BrowserService` 6 포함), 통합 모델 해석(`resolveModelTarget`), 백엔드 단일 예산(`EstimateTurnBudget`), `17`개 이벤트 송출, 워크스페이스 전환/종료 시 브라우저 자동 파기 및 창 리사이즈 디바운스/플러시 | 위 모든 `internal/*` | 비즈니스 로직 중복 구현 |
+| `frontend/src` | 와이드 워크벤치(`>= 1024px` 2-컬럼 + 전고 4탭 도킹 패널) 및 `< 1024px` 컴팩트 폴백 UI, `HeaderBar`/`WorkspaceStrip`/`LocalPreviewBanner`, `RemoteRepoModal`, `ChatControlTelemetryBar`(1줄 제어 바·팝오버·`본문 n%` 배율), `MessageItem`(`▸ SEARCH`·`▸ SKILL`·`▸ BROWSER` 지연 메모리 썸네일·`Skill 초안 카드`·`[복사 ▾]`·`[저장 ▾]`), `SelectionToolbar`, `VisualZoomModal`, `Composer`(IME 보호), `SkillAuthorModal`, `SettingsDrawer` 6탭(`모델`·`검색` 1단계 키 등록 최상단·`스킬`·`Git`·`브라우저`·`일반`), `HandoffDrawer`(비파괴 탭 전환·`•` 표시·파괴적 이탈 가드), `#codementor-print-stage` 격리 인쇄 | `@wailsio/runtime`, Wails 생성 바인딩 | 평문 API 키·PAT 보관, 파일 IO, 이미지 바이너리 디스크 기록 |
 
 ---
 
@@ -63,7 +63,7 @@
 - **`GitService`** *(Phase 3 / v0.6.0)*: `DiagnoseGitEnv`, `SaveGitConfig`, `SetGitHostPAT`, `DeleteGitHostPAT`, `SetSSHKeyPassphrase`, `DeleteSSHKeyPassphrase`, `TestGitHostConnection`, `OpenRemoteRepo`, `ConfirmSSHHostKey`, `SyncCurrentRemoteRepo`, `ListRemoteBranches`, `SwitchRemoteBranch`, `ListCachedRepos`, `DeleteCachedRepo`, `ListLegacyRemoteHistories`, `AdoptLegacyRemoteHistory`
 - **`ChatService`**: `EstimateTurnBudget`, `ListSessions`, `LoadSession`, `CreateSession`, `RenameSession`, `DeleteSession`, `SendMessage`, `CancelRun`, `CleanupRemoteFiles`
 - **`HandoffService`**: `ListHandoffDocs`, `ReadHandoffDoc`, `CreateHandoffDoc`, `UpdateHandoffDoc`, `DeleteHandoffDoc`, `ForceDeleteHandoffDoc`, `DraftHandoffFromSession`, `OpenHandoffFolder`
-- **`WindowService`**: `SetAlwaysOnTop`, `GetWindowState`, `SetContentScale`
+- **`WindowService`**: `SetAlwaysOnTop`, `GetWindowState`, `SetContentScale`, `SavePanelLayout`
 - **`ExportService`** *(v0.7.0 Phase 3 · UI 전용)*: `GetExportCapabilities`, `ExportDOCX`, `ExportImage`, `ExportPDF`
 - **`BrowserService`** *(v0.8.0 · UI 전용)*: `GetStatus`, `SetMode`, `Disconnect`, `TestLocalPreview`, `GetCapturePreview`, `SaveBrowserConfig`
 
@@ -92,7 +92,7 @@
 
 | 파일 | 상세 책임 |
 | --- | --- |
-| `main.go` | `CODEMENTOR_ASKPASS_MODE=1` 조기 종료 훅, `application.New`, `WebviewWindowOptions{Width: 420, Height: 680, MinWidth: 360, MinHeight: 540}`, 10개 서비스 등록, 종료 훅 연결 |
+| `main.go` | `CODEMENTOR_ASKPASS_MODE=1` 조기 종료 훅, `application.New`, `InitialWindowPrefs()` 기반 `WebviewWindowOptions{Width: initWin.Width, Height: initWin.Height, MinWidth: 420, MinHeight: 540}` (`1920×1080` 기본 + `WorkArea` 클램핑), 10개 서비스 등록, 종료 훅 연결 |
 | `internal/secret/dpapi_windows.go` | `CryptProtectData` / `CryptUnprotectData` Win32 호출, `copyAndFreeDataBlob` 비관리 메모리 소거(`clear`+`LocalFree`), `HKCU\Software\CodeMentor\InstallSalt` 관리 |
 | `internal/secret/zero.go` | `ZeroBytes(b []byte)` (`clear(b)` + `runtime.KeepAlive(b)`) |
 | `internal/secret/redactor.go` | 로그/에러/검색 쿼리 문자열에서 API 키·PAT·단일 토큰 URL·`ssh://user:pass@` 패턴 마스킹 (`[REDACTED]`) |
@@ -110,12 +110,13 @@
 | `internal/llm/catalog/*.go` | `gemini_catalog.go`, `anthropic_catalog.go`, `openai_catalog.go` API 응답 → `ModelSpec` 변환 |
 | `internal/llm/multimodal/office_extract.go` | Pure-Go `.docx`/`xlsx`/`.pptx`/`.hwpx`/`.ipynb` 추출, `CapExtractedDocument` (`64 KiB`/가용 예산 40% 연동·하한 `8 KiB`) + Zip-Bomb 방어 |
 | `internal/llm/multimodal/gemini_files.go` | `POST /upload/v1beta/files` Resumable Upload, `ACTIVE` 폴링, `DELETE` 정리 |
-| `internal/browser/{types,policy,fetch_guard,proxy,cdp,snapshot,capture,console,interact,locator,manager}.go` | Headless Edge/Chrome CDP 연결·세션 수명주기, Fail-Closed `OFF` 기본값, 루프백/SSRF·이그레스 가드, 메모리 한정 캡처 미리보기(`browser_tmp/` 격리), idle/워크스페이스 전환 자동 해제 |
+| `internal/browser/{types,policy,fetch_guard,proxy,cdp,snapshot,capture,console,interact,locator,manager,process_*,reparse_*}.go` | Headless Edge/Chrome CDP 연결·세션 수명주기·동시 이벤트 큐 분리(`256`/`16` 워커, Fail-Closed), Fail-Closed `OFF` 기본값, 루프백/SSRF·이그레스 가드, 메모리 한정 캡처 미리보기(`browser_tmp/` 격리), idle/워크스페이스 전환 자동 해제 |
+| `internal/app/window_service.go` | `WindowService` (`SetAlwaysOnTop`, `GetWindowState`, `SetContentScale`, `SavePanelLayout`) 및 사용자 리사이즈 영속화(`LayoutVersion=2`) |
 | `internal/app/browser_service.go` | UI 전용 `BrowserService` (`GetStatus`, `SetMode`, `Disconnect`, `TestLocalPreview`, `GetCapturePreview`, `SaveBrowserConfig`) 및 상태 이벤트 발행 |
-| `internal/export/browser_locator.go` | PDF 내보내기·Agent Browser 간 `config.browser.customBrowserPath` 우선 탐색 경로 공유(`ResolveBrowserExecutable`) |
-| `internal/advisor/loop.go` | `SendMessage` 비동기 파이프라인, 6-슬롯 계층 & Prefix Pinning, Read-Only/웹/브라우저/스킬/Hand-off Tool 루프(`8`~`12`회), 적응형 추론 폴백, 취소 컨텍스트 관리 |
-| `frontend/src/styles/tokens.css` | `designs.md` §4의 모든 CSS 변수 및 `--content-scale` 콘텐츠 전용 배율 토큰 정의 |
-| `frontend/src/lib/{bridge,browserUi,clipboard,exportCapture,tokens,markdown,richRender}.ts` | Wails `10` 서비스·`17` 이벤트 래퍼, 브라우저 칩/루프백 포맷 헬퍼, 2-모드/원문/TSV 클립보드, DOCX 블록/2x 이미지/A4 인쇄 내보내기 캡처, 토큰·캐시·컨텍스트 점유율 계산, `markdown-it`+`DOMPurify`+`highlight.js`+`KaTeX`+`Mermaid`+`Chart.js` 오프라인 렌더러 |
+| `internal/export/{types,docx_writer,docx_math,image_export,pdf_export,browser_locator,lock_*,exec_*,reparse_*}.go` | Pure-Go `.docx`·OMML 수식 생성, `PNG`/`JPG` 검증, 헤드리스 PDF 동시 실행 배타 잠금(`pdf-*.lock`) 및 Agent Browser `customBrowserPath` 공용 탐색 위임(`ResolveBrowserExecutable`) |
+| `internal/advisor/{modes,browser_guard,loop}.go` | `SendMessage` 비동기 파이프라인, 6-슬롯 계층 & Prefix Pinning, Read-Only/웹/브라우저(Mode A 출처 검증)/스킬/Hand-off Tool 루프(`8`~`12`회), 적응형 추론 폴백, 취소 컨텍스트 관리 |
+| `frontend/src/styles/tokens.css` | `designs.md` §4의 모든 CSS 변수, 와이드 워크벤치 레이아웃·표 가독성 및 `--content-scale` 콘텐츠 전용 배율 토큰 정의 |
+| `frontend/src/lib/{asyncGuard,bridge,browserUi,clipboard,composerKeyGuard,exportCapture,markdown,mathFormat,mermaidRepair,richRender,skillMarkdown,tokens,topbarPopover}.ts` | 비동기 순번·소유권·Hand-off dirty(CRLF)·설정 탭 보존 가드, Wails `10` 서비스·`17` 이벤트 래퍼, 브라우저 칩/루프백/캡처 만료 헬퍼, 3모드/TSV 클립보드, 한국어 IME 조합 보호, DOCX/2x 이미지/A4 인쇄 내보내기 캡처, `markdown-it`+`DOMPurify`+`highlight.js`+`KaTeX`+`Mermaid`(구문 자동 보정)+`Chart.js` 오프라인 렌더러, 수식 장식 포맷터, YAML 1.2 스킬 파서, 토큰/캐시 계산, 상단 팝오버 상호 배타·외부 클릭·캡처 `Escape` 리스너 |
 | `frontend/src/components/` | `HeaderBar`, `WorkspaceStrip`, `LocalPreviewBanner`, `ChatControlTelemetryBar`, `MessageFeed`, `MessageItem`, `Composer`, `SelectionToolbar`, `VisualZoomModal`, `SkillAuthorModal`, `RemoteRepoModal`, `FilesDrawer`, `HandoffDrawer`, `SessionsDrawer`, `SettingsDrawer` |
 
 ---
@@ -301,3 +302,16 @@
 
 ### 14.3 `v0.8.0` 잔여 수동 확인 사항
 - 가시적 Windows 데스크톱 WebView2 실창(`420×680` / `360×540`)에서의 라이브 HTTPS 대상 및 로컬 개발 서버 E2E 렌더링·상호작용 확인은 수동 데스크톱 실행 점검 항목으로 남아 있다.
+
+---
+
+## 15. 구현 및 검증 증빙 (`v0.8.1`~`v0.8.3` 감사 경화 & 와이드 워크벤치 리팩토링)
+
+### 15.1 `v0.8.1`~`v0.8.2` 감사 경화 (`Audit #14~#16`, `Multi-Audit #1`)
+- **내보내기·수식·PDF 동시성 (`v0.8.1`, `docs/audit/remediation_14.md`, `docs/multi_audit/1/remediation_1.md`)**: `internal/export/docx_math.go` (OMML `<m:oMath>`/`<m:acc>`/`<m:bar>`), `lock_{windows,other}.go` (`pdf-*.lock` 배타 잠금), `frontend/src/lib/{mathFormat,mermaidRepair}.ts`, `internal/llm/providers/sse.go` (WHATWG 다중 `data:` 프레이밍) 및 세션·Hand-off·스킬 원자 저장 보강.
+- **보안·비동기·IME·상단 UI 제안 B (`v0.8.2`, `docs/audit/remediation_15.md`, `docs/audit/remediation_16.md`)**: 기존 스킬 편집/다듬기 리소스 보존(`DeleteResources`/`ReplaceAllResources`), `.gitignore` `/**/`·긴 주석·불완전 정책 Fail-Closed·베이스명 `**` 수정, `internal/browser/cdp.go` 이벤트 큐 분리(`256`/`16` 워커), `frontend/src/lib/{asyncGuard,composerKeyGuard}.ts`, Node.js 지원 범위(`^22.22.2 || ^24.15.0 || >=26.0.0`)·Markdown 표 가독성 보강 및 상단 UI 제안 B 적용.
+
+### 15.2 `v0.8.3` 와이드 워크벤치 리팩토링 & UI 감사 시정 (`UI-AUD-01`~`UI-AUD-10`)
+- **Go 백엔드 (`internal/session/config_store.go`, `internal/app/{window_service,bootstrap}.go`, `main.go`)**: 기본 창 규격 `1920 × 1080 px` (최소 `420 × 540 px`), `WindowShow` 시 Wails DIP `Screen.WorkArea` 클램핑, `LayoutVersion = 2` 1회 승격(`alwaysOnTop`/`contentScalePct` 보존), `WindowService.SavePanelLayout(rightPanelWidth, collapsed)` 추가(`10 Services, 86 Methods, 13 Enums, 90 Models, 17 Events`; 보안 경계·기존 이벤트 계약 불변), 최소화/최대화 제외 `500ms` 리사이즈 디바운스·종료 플러시 구현.
+- **프론트엔드 UI (`App.svelte`, `topbarPopover.ts`, `asyncGuard.ts`, `tokens.css`, 컴포넌트 전반)**: `>= 1024px` 2-컬럼 와이드 워크벤치(`44px` `INFO & STATUS` 통합 바 + `36px` 1줄 제어 바 + `980px`/`100%` 하이브리드 가독성 + `1120px` 입력창 + `4px` 리사이즈 스플리터 + `400~680px` 기본 `480px` 전고 4탭 도킹 패널) 및 `< 1024px` 컴팩트 폴백 구현. 이어 `UI-AUD-01`~`UI-AUD-10`으로 `Promise.allSettled` 부팅·`설정 > 검색` 1단계 키 등록 최상단/지연 로드, `문서` 비파괴 탭 전환(`•` 표시)·파괴적 이탈 가드(`guardHandoffBeforeWorkspaceChange`), 설정 하위 탭 유지(`resolveSettingsTabOnOpen`), 상단 팝오버 계층(`20→22→25→28→30→38`)·상호 배타·외부 클릭/`Esc` 닫힘, `ERR_SEARCH_QUOTA`/`⚙ 검색 키 설정…` 직행, `togglePin` `config.window.alwaysOnTop` 동기화, 좁은 와이드(`1024px`) 비클리핑 및 잠금 시각 피드백을 완료.
+- **검증 게이트**: `go vet ./...`, `go test -count=1 ./...` (`15`개 Go 패키지 전량 PASS), `cd frontend && npm run check && npm test && npm run build` (`svelte-check` `0 errors / 0 warnings`, `7/7` JS 테스트 스크립트 PASS), `.\build.ps1` (`bin/CodeMentor.exe`, `ProductVersion = 0.8.3`, `FileVersion = 0.8.3`).

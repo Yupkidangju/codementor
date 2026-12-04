@@ -25,11 +25,11 @@
    - 모델 목록이나 스펙을 코드에 고정하지 않습니다. Gemini(`/v1beta/models`), Anthropic(`/v1/models`), OpenAI 호환 엔드포인트(로컬 Ollama/vLLM 포함 `/v1/models`)에서 실시간으로 모델과 사양을 불러와 저장합니다.
    - 상단 바에서 대화 도중에도 모델과 추론 수준(`default`, `off`, `minimal`, `low`, `medium`, `high`, `xhigh`)을 즉시 바꿀 수 있으며, 접힘식 `▸ THINKING` 및 `▸ READ` 기록, 입력·출력·컨텍스트 점유율·캐시 히트율(`%`)을 실시간 표시합니다.
 5. **4-Tier 멀티모달·로컬 문서 첨부 & 대화 세션 관리 (`v0.6.1`·`v0.7.0` 확장)**
-   - 코드/텍스트, 대용량 `CSV`/`TSV`/`JSON`/`LOG` 스마트 프리뷰(`> 16 KiB` 또는 `> 150줄` 자동 요약), 이미지(`<= 15 MiB`), PDF(네이티브 인라인·Gemini Files API 및 비-PDF 지원/로컬 모델용 Pure-Go 한국어 `ToUnicode`/CIDFont 텍스트 레이어 추출 폴백·스캔 PDF 안내), Office(`.docx`/`.xlsx`/`.pptx`/`.hwpx` Pure-Go 추출 및 zip-bomb 방어), Jupyter 노트북(`.ipynb`, base64/HTML 출력 제거), 오디오/비디오(Gemini Files API Resumable Upload + TTL 정리)를 `@파일` 검색이나 `Files` 드로어로 첨부할 수 있습니다.
-   - `Sessions` 드로어에서 대화 목록 검색, 제목 변경, 삭제(원격 Gemini 파일 자동 정리 옵션 선택 가능), 전체 대화 Markdown 복사를 지원합니다.
+   - 코드/텍스트, 대용량 `CSV`/`TSV`/`JSON`/`LOG` 스마트 프리뷰(`> 16 KiB` 또는 `> 150줄` 자동 요약), 이미지(`<= 15 MiB`), PDF(네이티브 인라인·Gemini Files API 및 비-PDF 지원/로컬 모델용 Pure-Go 한국어 `ToUnicode`/CIDFont 텍스트 레이어 추출 폴백·스캔 PDF 안내), Office(`.docx`/`.xlsx`/`.pptx`/`.hwpx` Pure-Go 추출 및 zip-bomb 방어), Jupyter 노트북(`.ipynb`, base64/HTML 출력 제거), 오디오/비디오(Gemini Files API Resumable Upload + TTL 정리)를 `@파일` 검색이나 `파일` 패널(드로어)에서 첨부할 수 있습니다.
+   - `대화` 패널(드로어)에서 대화 목록 검색, 제목 변경, 삭제(원격 Gemini 파일 자동 정리 옵션 선택 가능), 전체 대화 Markdown 복사를 지원합니다.
 6. **오프라인 리치 Markdown·콘텐츠 배율(`50%~200%`)·2-모드 복사·파일 내보내기 (`v0.6.2`·`v0.7.0`)**
    - 인터넷 연결 없이도 코드 구문 강조(`highlight.js` + Swiss Light 테마), 수학 수식(`KaTeX` `$...$`/`$$...$$`), `Mermaid` 다이어그램(`securityLevel: 'strict'`), `Chart.js` JSON 차트(```` ```chart ````)를 즉시 렌더링하며, 각 블록의 코드 보기·복사·개별 저장·전체 확대 모달(`VisualZoomModal`)을 지원합니다.
-   - 상단 텔레메트리 바 **`[100%]`** 팝오버·`Settings > 일반`·단축키(`Ctrl + =`/`-`/`0`)로 상단 크롬은 고정한 채 대화·미리보기·입력창 텍스트 배율(`50%~200%`)만 조절할 수 있습니다.
+   - 상단 **`본문 100%`** 팝오버(와이드 헤더 / 컴팩트 제어 바)·`설정 > 일반`·단축키(`Ctrl + =`/`-`/`0`)로 상단 크롬은 고정한 채 대화·미리보기·입력창 텍스트 배율(`50%~200%`)만 조절할 수 있습니다.
    - 모든 메시지·Hand-off 미리보기·텍스트 드래그 선택 바(`SelectionToolbar`)에서 **`서식 복사`**(Word/Notion/메일 호환 HTML + Mermaid/차트 이미지 인라인), **`텍스트 복사`**(Markdown 기호 제거 + 동아시아 문자폭 `|` 정렬 표), **`Markdown 원문`**, 표 단위 **`TSV`** 1클릭 복사 및 **`[저장 ▾]`**(`DOCX` Pure-Go 생성 / `PNG`·`JPG` 2x 캡처 / `PDF` 격리 Edge·Chrome 변환 및 인쇄 폴백, OS `SaveFileDialog` 전용·AI 자율 저장 금지)을 제공합니다.
    - Layer 1 내장 시스템 하네스에 사용 가능한 Read-Only/Hand-off 도구와 오프라인 렌더러 규격이 명시되어 있어 별도 지시 없이도 모델이 정확히 활용합니다.
 7. **그라운딩 경로 스트립, 로컬 규칙(`AGENTS.md`/`CLAUDE.md`) 자동 인식 & 마스터 프롬프트 프로파일 (`v0.3.0`)**
@@ -104,11 +104,11 @@ wails3 dev
 
 ## 빠른 시작 가이드
 
-1. **API 키 등록 및 모델·검색·스킬·브라우저 선택**: 우측 상단 `Settings`(`모델` / `검색` / `스킬` / `Git` / `브라우저` / `일반` 탭)를 열어 Gemini, Anthropic 또는 OpenAI 호환(로컬 서버 포함) API 키를 입력·저장한 뒤 **모델 불러오기**를 눌러 사용할 모델과 기본 추론 수준을 저장합니다. 최신 공식 문서·라이브러리 검색이 필요할 때는 `검색` 탭에서 `Exa`·`Tavily`·`Brave`·`Serper`·`Firecrawl` 중 원하는 무료 티어 엔진 키를 등록(`연결 테스트` 지원)하고 상단 `SEARCH` 드롭다운으로 언제든 켜고 전환할 수 있습니다. 라이브 웹(`external_web`)이나 로컬 개발 서버(`local_preview`) 화면·DOM/콘솔·네트워크 점검이 필요할 때는 상단 `BROWSER` 팝오버에서 모드를 선택해 연결하세요(재시작 및 워크스페이스 전환 시 항상 `OFF`로 복귀). 반복 코드 리뷰/감사 절차는 `스킬` 탭에서 `[+ AI로 스킬 만들기]` 또는 기존 `SKILL.md` 불러오기로 등록한 뒤 `SKILLS` 팝오버나 `/스킬` 자동완성으로 턴에 즉시 반영할 수 있으며, 원격 GitHub/GitLab 저장소를 열려면 `Git` 탭에서 환경 진단·호스트별 CLI/자체 PAT·SSH 설정을 확인하세요.
+1. **API 키 등록 및 모델·검색·스킬·브라우저 선택**: 우측 도킹 패널(컴팩트 창에서는 상단)의 **`설정`** 탭(`모델` / `검색` / `스킬` / `Git` / `브라우저` / `일반`)을 열어 Gemini, Anthropic 또는 OpenAI 호환(로컬 서버 포함) API 키를 입력·저장한 뒤 **모델 불러오기**를 눌러 사용할 모델과 기본 추론 수준을 저장합니다. 최신 공식 문서·라이브러리 검색이 필요할 때는 `검색` 탭 최상단의 **1단계 · 검색엔진 API 키 등록**에서 `Exa`·`Tavily`·`Brave`·`Serper`·`Firecrawl` 중 원하는 무료 티어 엔진 키를 등록(`연결 테스트` 지원)하고 상단 **`검색`** 드롭다운(`⚙ 검색 키 설정…` 바로가기 포함)으로 언제든 켜고 전환할 수 있습니다. 라이브 웹(`external_web`)이나 로컬 개발 서버(`local_preview`) 화면·DOM/콘솔·네트워크 점검이 필요할 때는 상단 **`브라우저`** 팝오버에서 모드를 선택해 연결하세요(재시작 및 워크스페이스 전환 시 항상 `OFF`로 복귀). 반복 코드 리뷰/감사 절차는 `스킬` 탭에서 `[+ AI로 스킬 만들기]` 또는 기존 `SKILL.md` 불러오기로 등록한 뒤 **`스킬`** 팝오버나 `/스킬` 자동완성으로 턴에 즉시 반영할 수 있으며, 원격 GitHub/GitLab 저장소를 열려면 `Git` 탭에서 환경 진단·호스트별 CLI/자체 PAT·SSH 설정을 확인하세요.
 2. **로컬 폴더 또는 원격 레포 열기**: 상단 `로컬 폴더` / `원격 레포` (또는 연결 후 `[열기 ▾]`) 메뉴에서 로컬 디렉터리나 원격 Git 저장소 URL을 열 수 있습니다(기존 파일과 원격 저장소는 절대 수정되지 않음). 로컬 폴더를 열면 이후 재실행 시 유효할 때 자동 재연결되며, 폴더가 소실되거나 연결 `해제`를 누르면 `"연결된 폴더 없음"` 빈 상태로 깔끔하게 시작합니다. 원격 레포는 상단 `⎇ branch@sha ▾` 팝오버와 `[↻]` 버튼으로 브랜치 전환 및 수동 동기화를 할 수 있습니다.
 3. **대화 및 Hand-off 정리**:
-   - 일반 질문·설계 검토를 진행하고, 특정 파일을 집중 점검하려면 입력창에 `@`를 입력하거나 `Files` 드로어에서 파일(코드·문서·이미지·미디어)을 첨부하세요.
-   - 대화 내용을 정리해 남기고 싶을 때는 *"이 내용을 handoff 문서로 저장해줘"*라고 요청하거나, 입력창의 `Hand-off 쓰기` 토글(해당 1턴 전용 명시 승인, 전송 후 자동 해제) 또는 답변 하단 `Hand-off 초안 ↗` 버튼을 이용해 `<폴더>\_codementor_handoff\`에 저장하세요.
+   - 일반 질문·설계 검토를 진행하고, 특정 파일을 집중 점검하려면 입력창에 `@`를 입력하거나 **`파일`** 패널(드로어)에서 파일(코드·문서·이미지·미디어)을 첨부하세요.
+   - 대화 내용을 정리해 남기고 싶을 때는 *"이 내용을 handoff 문서로 저장해줘"*라고 요청하거나, 입력창의 `Hand-off 쓰기` 토글(해당 1턴 전용 명시 승인, 전송 후 자동 해제) 또는 답변 하단 `Hand-off 초안 ↗` 버튼을 이용해 `<폴더>\_codementor_handoff\`에 저장하세요. (`문서` 탭의 미저장 초안은 다른 우측 탭 이동·`◫` 패널 접기 중에도 메모리에 유지되며 탭에 `•` 점으로 표시됩니다.)
 
 ---
 
@@ -133,6 +133,7 @@ wails3 dev
 | [docs/audit/remediation_3.md](docs/audit/remediation_3.md) | 제3차 독립 감사(`0.3.0`) 시정 및 14개 반례·WebView2 재감사 보고서 |
 | [docs/audit/remediation_4.md](docs/audit/remediation_4.md) | 제4차 독립 감사(`0.3.0`) 시정(Option A 포함) 및 17개 반례·WebView2 재감사 보고서 |
 | [docs/audit/remediation_5.md](docs/audit/remediation_5.md) | 제5차 전체 감사·작업 폴더 자동 복원/명료화 시정 및 17개 반례·`-race` 재검증 보고서 |
+| [docs/audit/remediation_16.md](docs/audit/remediation_16.md) · [docs/multi_audit/1/remediation_1.md](docs/multi_audit/1/remediation_1.md) | 제6차~제16차 감사 시정 기록(`docs/audit/remediation_6.md`~`16.md`) 및 제1차 멀티 감사 시정 보고서 |
 | [CHANGELOG.md](CHANGELOG.md) | 버전별 변경 이력 |
 | [LICENSE](LICENSE) | Apache License 2.0 전문 |
 

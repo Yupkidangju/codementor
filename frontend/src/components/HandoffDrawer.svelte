@@ -564,7 +564,9 @@
       class="drawer-backdrop"
       aria-label="Hand-off 드로어 닫기"
       disabled={saving}
-      onclick={() => requestLeave(onClose)}
+      onclick={() => {
+        if (!saving) onClose();
+      }}
     ></button>
   {/if}
   <aside class="drawer" class:is-docked={docked} aria-label="Hand-off 문서 관리" data-drawer="handoff">

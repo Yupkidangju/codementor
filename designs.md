@@ -24,8 +24,8 @@ flowchart TD
     BP -- "Yes (와이드 워크벤치)" --> Wide["좌측 대화 캔버스 + 4px 스플리터 + 우측 전고 도킹 패널 (기본 480px · 대화 탭)"]
     BP -- "No (< 1024px)" --> Compact["단일 컬럼 캔버스 + 슬라이드 오버 드로어 (v0.8.2 컴팩트)"]
 
-    Wide -->|"대화/파일/문서/설정 탭 · ◫ 접기 · openHandoffDoc"| WideSwitch{"settingsBusy / Handoff isDirty 가드"}
-    WideSwitch -- "통과" --> WidePanel["도킹 탭 전환 / 접기·펼치기 (SavePanelLayout 영속화)"]
+    Wide -->|"대화/파일/문서/설정 탭 · ◫ 접기 · openHandoffDoc"| WideSwitch{"settingsBusy / Handoff saving 가드"}
+    WideSwitch -- "통과" --> WidePanel["도킹 탭 전환 / 접기·펼치기 (미저장 문서 • 유지 · SavePanelLayout 영속화)"]
 
     Compact -->|"헤더 버튼 / Hand-off 초안"| Overlay["우측 슬라이드 오버 드로어 (Esc/닫기 복귀)"]
 ```
@@ -44,11 +44,11 @@ flowchart TD
 | Layer | Z-Index | 구성 요소 | 동작 |
 | --- | --- | --- | --- |
 | Base Shell | `1` | **와이드 (`>= 1024px`)**: 좌측(`HeaderBar` 44px `INFO & STATUS` 통합 바 + `ChatControlTelemetryBar` 36px 1줄 제어 바 + `MessageFeed` + `Composer`) + `4px` 스플리터 + 우측 전고 도킹 패널(`44px` 4탭 바 + 활성 도킹 드로어)<br>**컴팩트 (`< 1024px`)**: Header(`44px`) + Workspace Strip(`>= 36px`) + `LocalPreviewBanner`(`28px`) + Control & Telemetry Bar + Message Feed + Composer | 창 폭 `1024px` 기준 자동 전환 |
-| Inline Autocomplete & Popovers | `20`–`38` | `@파일`/`/스킬`(`z=32`), `대화 옵션(z=25)`, `RULES`/`BRANCH`/`OPEN_MENU`/`정보`/`SKILLS`/`BROWSER`/`세션 사용량`/`본문 n%`(`z=35`–`38`) | 필요 시 부유 표시 (`Escape`로 닫힘) |
-| Floating Block / Selection Bar | `30` / `56` / `60` / `65` | `SelectionToolbar`(컴팩트 기본 `30`, 오버레이 열림 `56`, 와이드 도킹 모드 `60`), `pendingBlockExport` 우클릭/블록 저장 메뉴(`64`–`65`) | 뷰포트 경계 클램핑 |
+| Inline Menus, Bars & Popovers | `20`–`38` | `MessageItem`/`HandoffDrawer` 메뉴(`z=20`), `Composer` `@파일`/`/스킬`(`z=22`), 상단 바 루트(`.ctrl-telemetry` `z=25` / `.ws-strip` `z=28` / `.header-bar` `z=30`), `SelectionToolbar` 저장 메뉴(`z=32`), 상단 드롭다운·팝오버(`대화 옵션`/`ID`/`RULES`/`BRANCH`/`OPEN_MENU`/`정보`/`SKILLS`/`BROWSER`/`세션 사용량`/`본문 n%` 일괄 `z=38`) | 필요 시 부유 표시 (상호 배타·바깥 클릭·`Escape` 닫힘) |
+| Floating Block / Selection Bar | `30` / `56` / `60` / `64`–`66` | `SelectionToolbar`(컴팩트 기본 `30`, 오버레이 열림 `56`, 와이드 도킹 모드 `60`), `pendingBlockExport` 블록 저장 메뉴(`64`–`65`) 및 토스트(`66`) | 뷰포트 경계 클램핑 |
 | Drawer Backdrop (컴팩트 전용) | `40` | 반투명 스크림 (`rgba(17, 19, 21, 0.24)`) | `< 1024px` 컴팩트 모드에서만 표시 |
 | Slide-Over Drawer (컴팩트 전용) | `50` | `FilesDrawer` / `HandoffDrawer` / `SessionsDrawer` / `SettingsDrawer` (`docked=false`) | 컴팩트 모드 우측 오버레이 (`docked=true` 시 `position: relative`, `z-index: auto`) |
-| Modal Confirm / Author | `70` | `SkillAuthorModal` / `RemoteRepoModal` / Hand-off 충돌·삭제 확인 / 세션 삭제 확인 | `min(392px, 94vw)`, 전체 창 기준 중앙 다이얼로그 |
+| Modal Confirm / Author | `68` / `70` | `SkillAuthorModal` / `RemoteRepoModal` 백드롭(`68`) 및 본체(`70`), Hand-off 충돌·삭제 확인 / 세션 삭제 확인(`70`) | `min(392px, 94vw)`, 전체 창 기준 중앙 다이얼로그 |
 | Visual Zoom Modal | `80 / 85` | `VisualZoomModal` 백드롭(`80`) 및 Mermaid/Chart/브라우저 캡처 확대 모달(`85`) | 도킹 패널 및 모달 최상위에서 확대 및 저장 |
 
 ### 3.3 메인 창 영역 배치
@@ -192,7 +192,7 @@ flowchart TD
 | `WorkspaceStrip` | **와이드**: `44px` 바 내부 인라인 경로 복사 + `⎇branch` + `[↻]` + `RULES N` + `비수정` + `정보 ▾`(드롭다운 팝오버 `#workspace-details`) + `열기 ▾`<br>**컴팩트**: `>= 36px` 스트립(정보 기본 접힘) | `codementor:workspace:updated`, `GitService.ListRemoteBranches`, `SwitchRemoteBranch`, `SyncCurrentRemoteRepo`, `CloseWorkspace` |
 | `LocalPreviewBanner` | Mode B(`local_preview`) 활성 시 와이드에서는 `INFO & STATUS` 내부 인라인 알약(`PREVIEW` · 오리진 · `LIVE` · `[해제]`), 컴팩트에서는 `28px` 독립 배너로 표시 | `browserStatus`, `codementor:browser:status`, `BrowserService.Disconnect` |
 | `RemoteRepoModal` | `z-index: 70` 모달(`min(392px, 94vw)`): 원격 Git URL 입력(GitHub/GitLab HTTPS/SSH), 선택적 브랜치, 최근 원격 레포 빠른 선택, `codementor:git:progress` 클론 진행률 바, 미등록 SSH 호스트 접속 시 **SSH TOFU 공개키 확인(SHA-256 핑거프린트·`[신뢰하고 계속]`)** 뷰 (일부 승계 미완료 시에도 마운트 요약 반영 후 메인 경고 배너로 인계) | `GitService.OpenRemoteRepo`, `ConfirmSSHHostKey`, `WorkspaceService.GetCurrentWorkspace`, `codementor:git:progress` |
-| `ChatControlTelemetryBar` | **와이드(`layoutMode="wide"`)**: `36px` 1줄 제어 바(`모델 ▾`+`ID ▾` · `프롬프트 ▾` · `추론 ▾` · `검색 ▾` · `스킬 N ▾` · `브라우저 ... ▾` · `문맥 n%` + `2px` 게이지, `container-type: inline-size` `<= 780px`에서 자동 prefix 축약)<br>**컴팩트(`layoutMode="compact"`)**: 독립 모델 행 + `대화 옵션 ▾` 오버레이(`z=25`) + 요약 + `본문 n%` + `문맥 n%` | `modelCache`, `activeModelKey`, `activeReasoningLevel`, `promptProfiles`, `searchCaps`, `searchStatuses`, `config.search`, `skills`, `browserStatus`, `config.recentLocalPreviews`, `BrowserService.*`, `SessionUsage`, `WindowService.SetContentScale` |
+| `ChatControlTelemetryBar` | **와이드(`layoutMode="wide"`)**: `36px` 1줄 제어 바(`모델 ▾`+`ID ▾` · `프롬프트 ▾` · `추론 ▾` · `검색 ▾`(`⚙ 검색 키 설정…` 포함) · `스킬 N ▾` · `브라우저 ... ▾` · `문맥 n%` + `2px` 게이지, `container-type: inline-size` `<= 780px` prefix 축약·`<= 660px` 자동 래핑)<br>**컴팩트(`layoutMode="compact"`)**: 독립 모델 행 + `대화 옵션 ▾` 오버레이(`z=38`, `.ctrl-telemetry` `z=25` 내) + 요약 + `본문 n%` + `문맥 n%` | `modelCache`, `activeModelKey`, `activeReasoningLevel`, `promptProfiles`, `searchCaps`, `searchStatuses`, `config.search`, `skills`, `browserStatus`, `config.recentLocalPreviews`, `BrowserService.*`, `SessionUsage`, `WindowService.SetContentScale` |
 | `MessageFeed` | `isWide` 지원(`empty-card` `max-width: 720px` 중앙 정렬): `ERR_VAULT_UNREADABLE` 복구 배너, `ERR_LEGACY_MIGRATION_PARTIAL` 승계 배너, 최근 폴더 리스트, 사용자/조언자 블록(와이드 시 산문 `max-width: 980px`, Mermaid/Chart/표/코드 `100%`), 접힘식 `THINKING`·`READ`·`SEARCH`·`SKILL`·`BROWSER` 트레이스, Skill/Hand-off 카드, `VisualZoomModal`, `[복사 ▾]`·`[저장 ▾]` | `vaultCorruptError`, `legacyMigrationWarning`, `codementor:chat:*`, `codementor:chat:browser_read`, `BrowserService.GetCapturePreview`, `codementor:media:status`, `ExportService.*` |
 | `SelectionToolbar` | 와이드 `z=60` / 컴팩트 `z=30` (`56`) 플로팅 미니 바: `.md-body` 및 `HandoffDrawer` 미리보기 텍스트 선택 시 선택 영역 상/하단에 `서식 복사` · `텍스트 복사` · **`저장 ▾` (`DOCX`/`PDF`/`PNG`/`JPG`)** 표시(선택 범위 내 라이브 `<canvas>`/`<svg>` 비트맵 실체화 및 감싸는 인라인 조상 서식 보존) | `clipboard.ts` (`materializeRangeFragment`), `exportCapture.ts`, `ExportService.*` |
 | `Composer` | `isWide` 시 `.composer-inner` (`max-width: 1120px`) 중앙 정렬, 첨부 칩 & 명시 선택 스킬 칩(`/{name} ×`), `/` 인라인 스킬 팝오버, `@파일`/`/스킬`/`📎미디어`/`Hand-off 쓰기`, 예상 토큰, `새 대화`, 입력창(`--content-scale`, 한국어 IME 조합 보호), `전송`/`중지` | `WorkspaceService.PreviewFileMetaForModel`, `BudgetCheckResult`, `ChatRunState`, `AllowHandoffWrite`, `enabledSkills` |
@@ -210,7 +210,7 @@ flowchart TD
 
 | 화면/영역 | 버튼명 | 활성화 조건 | 실행 액션 / Bridge 호출 | 결과 상태 업데이트 |
 | --- | --- | --- | --- | --- |
-| `HeaderBar` | `Pin` (항상 위) | 항상 활성 | `WindowService.SetAlwaysOnTop(!alwaysOnTop)` | `windowState.alwaysOnTop` 토글, 핀 버튼 `--accent-tint` 활성 표시 |
+| `HeaderBar` | `Pin` (항상 위) | 항상 활성 | `WindowService.SetAlwaysOnTop(!alwaysOnTop)` | `alwaysOnTop` 및 `config.window.alwaysOnTop` 동시 토글, 핀 버튼 `--accent-tint` 활성 표시 |
 | `HeaderBar` (`wide`) | `◫` 우측 패널 접기/펼치기 | `viewportWidth >= 1024` (설정/문서 저장 중 잠금 표시) | `toggleRightPanelCollapsed()` → `navigatePanel('none')` 또는 펼침 + `WindowService.SavePanelLayout` | 도킹 패널·스플리터 숨김/복원 (`settingsBusy`/`handoffSaving` 중 차단, 미저장 `Handoff` 초안은 메모리 유지) |
 | `HeaderBar` (`compact`) | `파일` / `문서` / `대화` / `설정` | `파일`·`문서`·`대화`: `workspace !== null`, `설정`: 항상 | `navigatePanel(drawer)` (`설정`은 직전 하위 탭 유지) | 컴팩트 오버레이 드로어 열기/닫기 (`Handoff` 미저장 시 `•` 표시 및 초안 유지) |
 | 우측 패널 4탭 / 스플리터 (`wide`) | `대화` · `파일` · `문서` · `설정` / `4px` 리사이저 | `viewportWidth >= 1024` | `navigatePanel(tab)`, 포인터 드래그(`400~680px`)/더블클릭(`480px`)/키보드(`←`/`→`/`Home`) → `WindowService.SavePanelLayout` | 단일 인스턴스 도킹 드로어 전환(`settingsBusy`/`handoffSaving` 시 잠금 피드백, `설정` 탭은 직전 하위 탭 유지, `문서` 미저장 시 `•` 표시) 및 패널 폭 영속화 |
@@ -219,12 +219,12 @@ flowchart TD
 | `LocalPreviewBanner` | `[연결 해제]` | `browserStatus.mode === "local_preview"` (항상 활성) | `BrowserService.Disconnect()` | Headless 브라우저 즉시 종료, `browser_tmp/` 삭제, 메모리 캡처 소거 후 `mode = "off"` |
 | `ChatControlTelemetryBar` | `ID ▾` / `대화 옵션 ▾` | `ID`: `selectedModelId !== ""`, `대화 옵션`: 항상 (내부 제어 `disabled` 유지) | `#active-model-identity` 또는 `#chat-options-panel` 토글(타 팝오버와 상호 배타) | 전체 모델 ID·표시명 확인/복사, `프롬프트`·`추론`·`검색`·`스킬`·`브라우저` 패널 열기/닫기 |
 | `ChatControlTelemetryBar` | `브라우저 ... ▾` 팝오버 (`꺼짐`/`외부 웹 페이지 열람 (HTTPS)` · `웹페이지 열람 전용(검색 아님)` 부제 및 `SEARCH OFF` 안내 배너(`[검색 설정]`/`[자율 탐색 설정]` 바로가기)/`로컬 프리뷰` · `[연결 테스트]` · `[승인 및 연결]`) | `꺼짐`: 항상 활성(비상 정지), 모드 전환: `!isWorkspaceTransitioning`, 테스트: 유효 루프백 URL 시 | `BrowserService.Disconnect` / `SetMode` / `TestLocalPreview` | 3단 상호 배타 모드 즉시 전환(기존 세션 파기), 최근 루프백 오리진 최대 5개 기록, 다음 턴 5종 브라우저 도구 자동 반영 |
-| `ChatControlTelemetryBar` | `모델 / 프롬프트 / 추론 / 검색 드롭다운` | `chatRunState === "idle" \|\| "error"` | 현재 세션/턴 오버라이드 상태 변경 (`프롬프트` 변경 시 활성 기본값 동기화, **`검색` 변경 시 `SearchService.SaveSearchConfig` 즉시 저장**) | 다음 `SendMessage`부터 새 세션을 열지 않고도 선택 모델·추론·마스터 프롬프트·**웹 검색엔진 스키마 및 Layer 5 하네스** 즉시 반영 |
+| `ChatControlTelemetryBar` | `모델 / 프롬프트 / 추론 / 검색 드롭다운` | `chatRunState === "idle" \|\| "error"` | 현재 세션/턴 오버라이드 상태 변경 (`프롬프트` 변경 시 활성 기본값 동기화, **`검색` 변경 시 `SearchService.SaveSearchConfig` 즉시 저장**, `⚙ 검색 키 설정…` 선택 시 `openSettingsTab('search')`) | 다음 `SendMessage`부터 새 세션을 열지 않고도 선택 모델·추론·마스터 프롬프트·**웹 검색엔진 스키마 및 Layer 5 하네스** 즉시 반영 또는 `설정 > 검색` 직행 |
 | `ChatControlTelemetryBar` | `본문 n%` 텍스트 배율 | 항상 활성 | `WindowService.SetContentScale(pct)` (팝오버/슬라이더/±/`100%` 초기화, 단축키 `Ctrl + =/- /0`) | `contentScalePct` 즉시 갱신·`config.json` 영속화, 상단 크롬 고정 채 본문만 `50%~200%` 스케일 |
 | `MessageItem` | `BROWSER · N건` 썸네일 클릭 / `[이미지 저장]` | `captureId !== ""` (`GetCapturePreview` 라이브 시) | `VisualZoomModal`(`kind: "image"`) 또는 `ExportService.ExportImage` | 메모리 링 버퍼 이미지 확대 보기 및 `SaveFileDialog` 수동 저장 (만료 시 메타데이터 안내) |
-| `MessageItem` | `타 엔진으로 전환` (`ERR_SEARCH_QUOTA` 인라인 바) | `searchRead.errorCode === "ERR_SEARCH_QUOTA"` 및 타 등록 엔진 존재 & `!isStreaming` | `SearchService.SaveSearchConfig({ ...config.search, activeEngine: target })` | 한도 초과 엔진에서 다른 등록 엔진으로 1클릭 즉시 전환 |
+| `MessageItem` | `타 엔진으로 전환` / `설정 > 검색 열기` (`ERR_SEARCH_QUOTA` 인라인 바) | `searchRead.errorCode === "ERR_SEARCH_QUOTA"` 및 `!isStreaming` | 타 등록 엔진 존재 시 `SearchService.SaveSearchConfig({ ...config.search, activeEngine: target })`, 부재 시 `openSettingsTab('search')` | 한도 초과 엔진에서 다른 등록 엔진으로 1클릭 즉시 전환 또는 `설정 > 검색` 탭 직행 |
 | `MessageItem` | `편집 후 저장` / `저장 후 켜기` (Skill 초안 승인 카드) | `propose_skill_draft` 카드 수신 시 (`valid` 검증 상태) | `편집`: `SkillAuthorModal` 프리필 / `저장 후 켜기`: `SkillService.SaveSkillDraft(draft, false, true)` | 명시 클릭 전 디스크 0바이트; 클릭 후 `O_EXCL` 저장·활성화 |
-| `MessageItem` | `Hand-off 초안 ↗` / `HAND-OFF SAVED [열기]` | `workspace !== null && !isStreaming` | `DraftHandoffFromSession` 또는 `openHandoffDoc(docId)` → `navigatePanel('handoff', ...)` | `HandoffDrawer` 전환(와이드 모드에서 패널이 접혀 있으면 자동 펼침 + `settingsBusy`/`isDirty` 가드 경유) |
+| `MessageItem` | `Hand-off 초안 ↗` / `HAND-OFF SAVED [열기]` | `workspace !== null && !isStreaming` | `DraftHandoffFromSession` 또는 `openHandoffDoc(docId)` → `navigatePanel('handoff', ...)` | `HandoffDrawer` 전환(와이드 모드에서 패널이 접혀 있으면 자동 펼침 + `settingsBusy`/`handoffSaving` 잠금 경유, 다른 문서 전환 시 `HandoffDrawer` 내부 `isDirty` 확인) |
 | `MessageItem` | `스킬 초안 ↗` | `!isStreaming && message.content !== ""` | `SkillService.DraftSkillFromMessage(sessionId, messageId)` | `SkillAuthorModal`을 열고 대화 기반 `SKILL.md` 초안 프리필 |
 | `MessageItem` | `복사 ▾` (`서식 복사` / `텍스트 복사` / `Markdown 원문`) | 메시지 텍스트 비어있지 않음 | `clipboard.ts` (`copyRichHTML` · `copyPlainTextPreservingTables` · `copyMarkdownRaw`) | `800ms` 동안 라벨 `"복사됨"` 표시 (단일 표 `TSV` 미니 버튼 별도 제공) |
 | `MessageItem` / `HandoffDrawer` / 블록 | `저장 ▾` (`DOCX` / `PDF` / `PNG` / `JPG`) | `!isStreaming && content !== ""` | `exportCapture.ts` → `ExportService.ExportDOCX` / `ExportImage` / `ExportPDF` (`SaveFileDialog`, 폴백 시 `#codementor-print-stage` + `window.print()`) | 사용자가 직접 지정한 경로에 파일 저장 완료 또는 취소(원본 워크스페이스 무변경) |

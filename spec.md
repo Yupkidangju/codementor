@@ -1,8 +1,8 @@
 # CodeMentor Master Specification (`spec.md`)
 
 **문서 버전:** `0.8.3`  
-**기준일:** 2026-12-03  
-**상태:** v0.8.3 Wide Workbench UI Refactoring Release (기존 기능·보안 경계 불변 / 2-컬럼 와이드 워크벤치 + `< 1024px` 컴팩트 폴백)
+**기준일:** 2026-12-04  
+**상태:** v0.8.3 Wide Workbench UI Refactoring & UI Audit Remediation Release (기존 기능·보안 경계 불변 / 2-컬럼 와이드 워크벤치 + `< 1024px` 컴팩트 폴백 + `UI-AUD-01`~`UI-AUD-10` 정합화)
 
 ---
 
@@ -78,6 +78,7 @@
 | `v0.6.1` 로컬 문서·도구 보강 | 정체성 `"원본 코드·로컬 데이터 비수정"`, `.pptx`/`.hwpx`/`.ipynb` Pure-Go 추출, `CapExtractedDocument`(`64 KiB`/가용 예산 40% 연동·`8 KiB` 하한), 대용량 `CSV`/`TSV`/`JSON`/`LOG` 스마트 프리뷰(`> 16 KiB` 또는 `> 150줄`), `read_file` 장문 1줄 0바이트 수정, `search_text` `regex`/`path_prefix`/`context_lines` | `ADR-016` |
 | `v0.6.2` 읽기·복사 UX 고도화 | 콘텐츠 전용 `--content-scale`(`50%~200%`, 10% 단위) 팝오버 슬라이더·단축키(`Ctrl +/-/0`)·`WindowService.SetContentScale` 영속화, 2-모드 복사(`서식 유지 HTML` + `CJK 전각 폭 표 보존 텍스트` + `MD 원문` + 개별 표 `TSV`) & 드래그 선택 플로팅 바 | `ADR-017` |
 | `v0.7.0` 내보내기 & 로컬 PDF 추출 | UI 전용 `ExportService`(`DOCX` Pure-Go OOXML / `PNG·JPG` 2x 캡처 / Edge·Chrome `--disable-javascript --print-to-pdf` + `#codementor-print-stage` 폴백, LLM 도구 미등록), Pure-Go 한국어 PDF 텍스트 추출(`ObjStm`/`Identity-H`/`ToUnicode`/`ERR_PDF_SCANNED_NO_TEXT`) | `ADR-018` |
+| `v0.8.0` Agent Browser | Headless 시스템 Edge/Chrome 공용 탐색기 + CDP 코어(`--headless=new` + Job Object + `browser_tmp/`), Go IP-pinned 프록시 + CDP `Fetch.enable` 2중 `RISK-12` 격리, Advisor 5종 도구·Mode A 출처 경계·3사 Vision `ToolResult.Parts`, UI 전용 `BrowserService` 및 메모리 전용 캡처 프리뷰(`0B` 세션 JSON) | `ADR-019`~`ADR-021` |
 
 ---
 
@@ -87,7 +88,7 @@
 - **언어 및 런타임**: Go `1.26+` (현재 검증 환경: `go1.27.1 windows/amd64`), Node.js `^22.22.2 || ^24.15.0 || >=26.0.0` (권장 `24.15.0+`, 현재 검증 환경: `v24.22.1`)
 - **데스크톱 셸**: Wails v3 (`github.com/wailsapp/wails/v3/pkg/application`), Edge WebView2 Runtime
 - **프론트엔드**: TypeScript + Svelte 5 + Vite + `yaml` (YAML 1.2) + Pure CSS Custom Properties (`tokens.css`)
-- **Go 외부 주요 의존성**: `golang.org/x/sys/windows` (Windows DPAPI/`CryptProtectData`, `RtlSecureZeroMemory`, Registry `HKCU`), `gopkg.in/yaml.v3` (`SKILL.md` Frontmatter Pure-Go 파싱)
+- **Go 외부 주요 의존성**: `golang.org/x/sys/windows` (Windows DPAPI/`CryptProtectData`, `RtlSecureZeroMemory`, Registry `HKCU`), `gopkg.in/yaml.v3` (`SKILL.md` Frontmatter Pure-Go 파싱), `github.com/coder/websocket` (Agent Browser Headless CDP WebSocket 클라이언트)
 - **Office 문서 파싱(Phase 3)**: Go 표준 `archive/zip` + `encoding/xml` 기반 Pure-Go 추출기 (외부 바이너리 무의존)
 - **로컬 상태 저장**: `%LOCALAPPDATA%\CodeMentor\` 하위 JSON 파일 및 DPAPI 암호화 바이너리(`vault.bin`)
 
@@ -147,12 +148,32 @@ CodeMentor/
 │   │   ├── handoff_service.go
 │   │   ├── window_service.go
 │   │   ├── export_service.go            # Phase 3 (v0.7.0): UI 전용 DOCX/PNG·JPG/PDF 내보내기 + SaveFileDialog (LLM 도구 미노출)
+│   │   ├── browser_service.go           # Phase 3 (v0.8.0): UI 전용 Agent Browser 상태·모드·프리뷰 파사드 (LLM 도구 미노출)
 │   │   └── events.go
-│   ├── export/                          # Phase 3 (v0.7.0): Pure-Go DOCX 생성, PNG/JPG 매직 검증, 격리 Edge/Chrome PDF 출력
+│   ├── browser/                         # v0.8.0: 공용 Edge/Chrome 로케이터, Headless CDP 코어, IP-pinned 프록시·Fetch 2중 게이트
+│   │   ├── types.go
+│   │   ├── policy.go
+│   │   ├── fetch_guard.go
+│   │   ├── proxy.go
+│   │   ├── cdp.go
+│   │   ├── snapshot.go
+│   │   ├── capture.go
+│   │   ├── console.go
+│   │   ├── interact.go
+│   │   ├── locator.go
+│   │   ├── manager.go
+│   │   ├── process_windows.go
+│   │   ├── process_other.go
+│   │   ├── reparse_windows.go
+│   │   └── reparse_other.go
+│   ├── export/                          # Phase 3 (v0.7.0): Pure-Go DOCX 생성·OMML 수식, PNG/JPG 매직 검증, 격리 Edge/Chrome PDF 출력
 │   │   ├── types.go
 │   │   ├── docx_writer.go
+│   │   ├── docx_math.go
 │   │   ├── image_export.go
 │   │   ├── browser_locator.go
+│   │   ├── lock_windows.go
+│   │   ├── lock_other.go
 │   │   ├── reparse_windows.go
 │   │   ├── reparse_other.go
 │   │   ├── pdf_export.go
@@ -181,6 +202,8 @@ CodeMentor/
 │   │   ├── askpass.go
 │   │   ├── runner.go
 │   │   ├── mirror.go
+│   │   ├── exec_windows.go
+│   │   ├── exec_other.go
 │   │   ├── reparse_windows.go
 │   │   └── reparse_other.go
 │   ├── workspace/                       # os.Root 기반 Read-Only 스캐너, Denylist, 검색
@@ -195,6 +218,8 @@ CodeMentor/
 │   ├── handoff/                         # _codementor_handoff/ 전용 생성(O_EXCL) 및 소유권 관리
 │   │   ├── registry.go
 │   │   ├── validator.go
+│   │   ├── reparse_windows.go
+│   │   ├── reparse_other.go
 │   │   └── store.go
 │   ├── secret/                          # Windows DPAPI, HKCU 솔트, JIT 복호화, 메모리 소거, 마스킹
 │   │   ├── store.go
@@ -212,15 +237,17 @@ CodeMentor/
 │   │   ├── providers/                   # Gemini / Anthropic / OpenAI-compat 채팅 스트리밍 어댑터
 │   │   │   ├── gemini.go
 │   │   │   ├── anthropic.go
-│   │   │   └── openai_compat.go
+│   │   │   ├── openai_compat.go
+│   │   │   └── sse.go
 │   │   └── multimodal/                  # 4-Tier 첨부 처리, Gemini Files API, Pure-Go OOXML·PDF 추출
 │   │       ├── router.go
 │   │       ├── token_estimator.go
 │   │       ├── gemini_files.go
 │   │       ├── office_extract.go
 │   │       └── pdf_extract.go           # Phase 3 (v0.7.0): Pure-Go 한국어 CIDFont/Identity-H/ToUnicode PDF 텍스트 레이어 추출
-│   ├── advisor/                         # 통합 제3자 조언자, 적응형 추론, Read-Only + 샌드박스 Hand-off Tool 루프
+│   ├── advisor/                         # 통합 제3자 조언자, 적응형 추론, Read-Only/웹/스킬/브라우저/Hand-off Tool 루프
 │   │   ├── modes.go
+│   │   ├── browser_guard.go
 │   │   └── loop.go
 │   └── session/                         # %LOCALAPPDATA%\CodeMentor 영속성 (config, cache, prompt_profiles, sessions)
 │       ├── paths.go
@@ -237,21 +264,29 @@ CodeMentor/
         ├── App.svelte
         ├── styles/
         │   └── tokens.css               # 기업형 스위스 디자인 토큰
-        ├── lib/                         # Wails 브리지, markdown-it+DOMPurify+KaTeX+Mermaid+Chart.js 렌더, 클립보드, 내보내기, 토큰 포맷터
+        ├── lib/                         # Wails 브리지, markdown-it+DOMPurify+KaTeX+Mermaid+Chart.js 렌더, 클립보드, 내보내기, 비동기/팝오버 가드
+        │   ├── asyncGuard.ts            # 비동기 순번·소유권 가드, CRLF 정규화 Hand-off dirty, 설정 하위 탭 보존
         │   ├── bridge.ts
+        │   ├── browserUi.ts             # 브라우저 칩·루프백 검증·캡처 세대 만료 헬퍼
         │   ├── clipboard.ts             # 3모드(서식 HTML/일반 텍스트/원본 MD) & 테이블 TSV·정렬 복사
+        │   ├── composerKeyGuard.ts      # 한국어 IME 조합 중 Enter 전송/선택 보호
         │   ├── exportCapture.ts         # Phase 3 (v0.7.0): DOM→ExportBlock 직렬화, 2x PNG/JPG 캡처, A4 HTML·인쇄 폴백
         │   ├── markdown.ts
+        │   ├── mathFormat.ts            # 수식 장식 기호 보존 및 평문/2D 폴백 포맷터
+        │   ├── mermaidRepair.ts         # Flowchart/Graph 파싱 실패 시 1회 텍스트 구문 보정
         │   ├── richRender.ts
-        │   └── tokens.ts
+        │   ├── skillMarkdown.ts         # YAML 1.2 무손실 SKILL.md 파서/직렬화기
+        │   ├── tokens.ts
+        │   └── topbarPopover.ts         # 상단 바 팝오버 상호 배타·외부 클릭·캡처 Escape 리스너
         └── components/
             ├── HeaderBar.svelte
             ├── WorkspaceStrip.svelte
+            ├── LocalPreviewBanner.svelte
             ├── ChatControlTelemetryBar.svelte
             ├── MessageFeed.svelte
             ├── MessageItem.svelte
             ├── Composer.svelte
-            ├── SelectionToolbar.svelte  # 드래그 선택 플로팅 툴바(서식/텍스트 복사)
+            ├── SelectionToolbar.svelte  # 드래그 선택 플로팅 툴바(서식/텍스트 복사 및 저장 ▾)
             ├── VisualZoomModal.svelte
             ├── SkillAuthorModal.svelte
             ├── RemoteRepoModal.svelte
@@ -823,10 +858,30 @@ type BrowserReadRecord struct {
     ErrorCode   string `json:"errorCode,omitempty"`
 }
 
-// ChatMessageStatus: "" | "complete" | "cancelled" | "error"
-// ChatMessage: ..., ToolReads, SearchReads, SkillReads, SkillDrafts, BrowserReads, HandoffActions, Usage
+// WindowPreferences (config.json) & WindowState (WindowService 응답, v0.8.3)
+type WindowPreferences struct {
+    Width               int  `json:"width"`                         // 기본 1920, 최소 420
+    Height              int  `json:"height"`                        // 기본 1080, 최소 540
+    AlwaysOnTop         bool `json:"alwaysOnTop"`
+    ContentScalePct     int  `json:"contentScalePct,omitempty"`     // 50..200 (10단위, 기본 100)
+    LayoutVersion       int  `json:"layoutVersion,omitempty"`       // CurrentWindowLayoutVersion = 2
+    RightPanelWidth     int  `json:"rightPanelWidth,omitempty"`     // 400..680 (기본 480)
+    RightPanelCollapsed bool `json:"rightPanelCollapsed,omitempty"` // false 시 JSON 생략, WindowState는 항상 포함
+}
+
+type WindowState struct {
+    Width               int  `json:"width"`
+    Height              int  `json:"height"`
+    AlwaysOnTop         bool `json:"alwaysOnTop"`
+    ContentScalePct     int  `json:"contentScalePct"`
+    RightPanelWidth     int  `json:"rightPanelWidth"`
+    RightPanelCollapsed bool `json:"rightPanelCollapsed"`
+}
+
+// ChatMessage.Status: "" | "complete" | "truncated" | "blocked" | "cancelled" | "error"
+// ChatMessage: ..., Status, FinishReason, ToolReads, SearchReads, SkillReads, SkillDrafts, BrowserReads, HandoffActions, Usage
 // ChatSession: ..., PromptProfileID, PinnedProjectMap, PinnedWorkspaceRules, PinnedWorkspaceRulesToks, PinnedWorkspaceRuleFiles, PinnedWorkspaceRulesCaptured
-// AppConfig: ..., ActivePromptProfileID, AutoLoadWorkspaceRules, Search, Skills, Git, Browser, LastWorkspace, RecentRemoteRepos, RecentLocalPreviews
+// AppConfig: ..., ActivePromptProfileID, AutoLoadWorkspaceRules, Window, Media, Search, Skills, Git, Browser, LastWorkspace, LastExportDir, RecentWorkspaces, RecentRemoteRepos, RecentLocalPreviews
 ```
 
 ### 11.3 Wails v3 Service Method Contracts (`10` 서비스, `86` 메서드)
@@ -959,7 +1014,7 @@ type BrowserReadRecord struct {
      - `gemini`: `"https://generativelanguage.googleapis.com"`
      - `anthropic`: `"https://api.anthropic.com"`
      - `openai_compat`: `"https://api.openai.com"`
-   - `window`: `{ width: 1920, height: 1080, alwaysOnTop: false, contentScalePct: 100, layoutVersion: 2, rightPanelWidth: 480, rightPanelCollapsed: false }` (최소 창 크기 `420 × 540`, `LayoutVersion=2` 1회 승격)
+   - `window`: `{ width: 1920, height: 1080, alwaysOnTop: false, contentScalePct: 100, layoutVersion: 2, rightPanelWidth: 480, rightPanelCollapsed: false }` (최소 창 크기 `420 × 540`, `LayoutVersion=2` 1회 승격; `config.json` 직렬화 시 `rightPanelCollapsed: false`는 `omitempty`로 생략될 수 있으나 `WindowService.GetWindowState`는 항상 명시 반환)
    - `media`: `{ maxUploadMiB: 200, inlineThresholdMiB: 15, enableGeminiNativeOffice: false, autoDeleteRemoteOnSessionClose: false }`
    - `lastWorkspace`: `""` (`omitempty` 미사용으로 명시적 해제 상태 보존; `"lastWorkspace"` 키가 없던 레거시 설정만 최초 1회 `recentWorkspaces[0]`로 마이그레이션)
    - `lastExportDir`: `""` (`omitempty`; `DOCX`/`PNG`/`JPG`/`PDF` 저장 성공 직후 해당 폴더를 기억해 다음 `SaveFileDialog` 시작 폴더로 사용하며, 비어 있거나 삭제된 경우에만 `Documents`로 폴백)
@@ -1073,9 +1128,9 @@ contextOccupancyPct   = (effectiveInputLimit > 0 && contextTokens > 0)
     "width": 1920,
     "height": 1080,
     "alwaysOnTop": true,
+    "contentScalePct": 100,
     "layoutVersion": 2,
-    "rightPanelWidth": 480,
-    "rightPanelCollapsed": false
+    "rightPanelWidth": 480
   },
   "media": {
     "maxUploadMiB": 200,
@@ -1294,7 +1349,8 @@ source_files:
 | **v0.6.2 (`v0.7.0` Phase 2)** | 텍스트 배율 팝오버, 2-모드 복사 & 드래그 선택 바 | 콘텐츠 전용 `--content-scale` (`50%~200%`, 10% 단위, `WindowService.SetContentScale` + `Ctrl +/-/0`), `clipboard.ts`(`서식 유지 HTML` + `CJK 폭 표 보존 텍스트` + `MD 원문` + 표 `TSV`), `SelectionToolbar` (`z=30`), `HandoffDrawer` `[복사 ▾]` |
 | **v0.7.0 (Phase 3 · 릴리스)** | 파일 내보내기(`DOCX`/`PNG·JPG`/`PDF`) & 한국어 PDF 텍스트 추출 | UI 전용 `ExportService` 4메서드 + `SaveFileDialog`, Pure-Go OOXML `.docx` 생성(`Malgun Gothic`/`Consolas`/PNG 임베드), 2x `PNG`/`JPG` 캡처(`<= 25 MiB`), 격리 Edge/Chrome `--print-to-pdf` + `#codementor-print-stage` 인쇄 폴백, Pure-Go 한국어 PDF 텍스트 추출(`ObjStm`/`Identity-H`/`ToUnicode`/`ERR_PDF_SCANNED_NO_TEXT`) |
 | **v0.8.0 (Phase 3 · 릴리스)** | Agent Browser (CDP 라이브 웹·로컬 프리뷰 그라운딩) | Headless 시스템 Edge/Chrome 경량 CDP 연동(`v0.7.1`→`v0.7.2`→`v0.8.0`), Go 프록시+CDP Fetch 2-모드 상호 배타 격리(`RISK-12`), Advisor 5종 도구·Mode A 출처 경계·3사 Vision `ToolResult.Parts`, UI 전용 `BrowserService` 6메서드 + `420×680` `BROWSER` 팝오버/`LocalPreviewBanner`/6탭 `SettingsDrawer`/메모리 전용 썸네일 & `VisualZoom` 저장 |
-| **v0.8.3 (Wide Workbench · 릴리스)** | 와이드 워크벤치 UI 리팩토링 (`Zero Feature Addition`) | `WindowPreferences` `LayoutVersion=2`(`1920×1080` 1회 승격·`WorkArea` 클램핑·최소 `420×540`) + `WindowService.SavePanelLayout`(`400~680px`·접힘 영속화), `>= 1024px` 2-컬럼 와이드 워크벤치(`44px` `INFO & STATUS` + `36px` 1줄 제어 바 + `980px`/`100%` 하이브리드 가독성 + `1120px` 입력창 + 전고 4탭 도킹 패널 기본 `대화`) 및 `< 1024px` 컴팩트 폴백(`ADR-022`) |
+| **v0.8.1 ~ v0.8.2 (감사 경화 · 릴리스)** | 감사 #14~#16·멀티 감사 #1 보안·내보내기·비동기 경화 & 상단 UI 제안 B | 내보내기 수식(`docx_math.go`)/차트/PDF 잠금(`DBG-F025`), 스킬 리소스 보존(`A15-DBG-001`), `.gitignore` `/**/`·Fail-Closed(`A15-SEC-001`/`002`, `A16-SEC-001`), 비동기 소유권·IME 보호(`A15-DBG-002`~`004`), CDP 이벤트 큐 분리(`A15-DBG-005`), 상단 UI 제안 B |
+| **v0.8.3 (Wide Workbench · 릴리스)** | 와이드 워크벤치 UI 리팩토링 & `UI-AUD-01`~`UI-AUD-10` 시정 (`Zero Feature Addition`) | `WindowPreferences` `LayoutVersion=2`(`1920×1080` 1회 승격·`WorkArea` 클램핑·최소 `420×540`) + `WindowService.SavePanelLayout`(`400~680px`·접힘 영속화), `>= 1024px` 2-컬럼 와이드 워크벤치(`44px` `INFO & STATUS` + `36px` 1줄 제어 바 + `980px`/`100%` 하이브리드 가독성 + `1120px` 입력창 + 전고 4탭 도킹 패널 기본 `대화`) 및 `< 1024px` 컴팩트 폴백, `설정 > 검색` 1단계 API 키 최상단·지연 로드, `문서` 비파괴 탭 전환(`•` 표시) 및 파괴적 이탈 가드, 상단 팝오버 계층(`z=38`)·좁은 와이드(`1024px`) 비클리핑(`ADR-022`) |
 
 ---
 
@@ -1304,9 +1360,9 @@ source_files:
 | --- | --- | --- |
 | 전체 Go 테스트 및 경계 보안 | `go test ./...` | 0 failures (심볼릭 링크 탈출, Denylist, DPAPI 왕복, `O_EXCL` 덮어쓰기 거부, Redactor 포함) |
 | 레이스 컨디션 검사 | `go test -race ./internal/...` | Data race 0건 (스트리밍 취소, 동시 이벤트, `WithDecryptedKey` 동시 호출) |
-| 프론트엔드 타입 및 빌드 | `cd frontend && npm run check && npm run build` | TypeScript 오류 0건, Vite 번들 성공 |
+| 프론트엔드 타입·테스트 및 빌드 | `cd frontend && npm run check && npm test && npm run build` | TypeScript/Svelte 오류 0건, 7종 회귀 테스트 통과, Vite 번들 성공 |
 | 정적 분석 | `go vet ./...` | 경고 0건 |
-| Wails v3 통합 빌드 | `wails3 build` | `bin/CodeMentor.exe` 생성 및 창 실행 확인 |
+| Wails v3 통합 빌드 | `.\build.ps1` (또는 `wails3 build`) | `bin/CodeMentor.exe` 생성 및 창 실행 확인 |
 
 ---
 
@@ -1349,7 +1405,7 @@ source_files:
        - PDF 텍스트 추출 폴백(`pdf_extract.go`)은 글꼴 `/Widths`·`/DW`·`/W`와 텍스트 행렬 좌표를 추적해 영단어 내부 허위 공백 삽입을 방지하며(`FIN-F014`), 비공백 40자 미만 거부 메시지는 스캔 이미지 또는 매우 짧은 텍스트 PDF 가능성을 함께 안내한다(`A04-F004`).
      - **CDP 동시 이벤트 큐 분리, 비동기 선택/초안 소유권 및 IME 조합 보호 (`A15-DBG-002`~`A15-DBG-005`)**:
        - `internal/browser/cdp.go`의 `readLoop`는 `Fetch.requestPaused` 등 동시 제어 이벤트를 유한 버퍼(`256`) 채널과 고정 워커 풀(`16`)로 비차단 전달하여 `Call()` 응답 수신과 세마포어 대기 간 데드락을 방지하며, 큐 포화 시 조용히 유실하거나 무제한 goroutine을 생성하지 않고 Fail-Closed(`ErrCDPEventQueueOverflow` + 연결 취소)로 중단한다(`A15-DBG-005`).
-       - 프론트엔드 비동기 작업(첨부 미리보기 추가/제거, 세션 로드/새로고침, `SettingsDrawer` 제공자별 모델 조회, `HandoffDrawer` 생성/수정/삭제)은 순번(`seq`/`generation`) 및 작업공간·세션·제공자 식별자 소유권을 검증해 늦게 도착한 응답이 최신 선택이나 미저장 초안을 덮어쓰지 않도록 보장하며, `HandoffDrawer`는 저장 중 이동 차단 및 미저장(`isDirty`) 전환 확인 가드를 제공한다(`A15-DBG-002`, `A15-DBG-003`).
+       - 프론트엔드 비동기 작업(첨부 미리보기 추가/제거, 세션 로드/새로고침, `SettingsDrawer` 제공자별 모델 조회, `HandoffDrawer` 생성/수정/삭제)은 순번(`seq`/`generation`) 및 작업공간·세션·제공자 식별자 소유권을 검증해 늦게 도착한 응답이 최신 선택이나 미저장 초안을 덮어쓰지 않도록 보장한다(`A15-DBG-002`, `A15-DBG-003`). `HandoffDrawer`는 저장 중(`saving`) 모든 전환을 차단하고, 미저장(`isDirty`, CRLF 정규화) 상태에서 우측 타 탭 전환·`◫` 접기·컴팩트 닫기는 초안을 메모리에 보존한 채 비차단(`•` 표시) 허용하며, `목록`/`+ 새 문서`/타 문서 열기 및 워크스페이스 전환·해제(`guardHandoffBeforeWorkspaceChange`) 같은 파괴적 이탈 시에만 `requestLeave` 확인 가드를 강제한다(`UI-AUD-02`, `UI-AUD-06`).
        - `Composer` 키 입력 핸들러는 `compositionstart`/`compositionend` 추적, `KeyboardEvent.isComposing`, `ev.key === 'Process'`, `keyCode === 229` 상태에서 `Enter` 전송 및 자동완성 선택을 무시해 한국어 IME 조합 중 의도치 않은 메시지 전송을 방지한다(`A15-DBG-004`).
 
 ---
@@ -1366,6 +1422,9 @@ source_files:
 | `RISK-06` | `web_extract`는 봇 차단·로그인 월·유료 페이월 사이트 본문을 읽지 못할 수 있음 | 추출 실패 시 모델에게 명확한 오류 문자열을 반환해 다른 검색 결과로 우회하도록 안내 |
 | `RISK-07` | 외부 `git`/`gh`/`glab` CLI의 구형 버전에서는 일부 플래그나 credential 출력 형식이 다를 수 있음 | 진단 단계에서 `--version` 확인, 타임아웃 `5s`/`120s` 제한 및 비파괴 오류 메시지로 자체 PAT/SSH 분기 안내 |
 | `RISK-08` | 초대형 모노레포는 `--depth 1`이라도 체크아웃 용량이 `500 MiB`를 초과할 수 있음 | `AppConfig.Git.MaxRepoSizeMiB` (`100~2048 MiB`) 사용자 조정 및 디스크 캐시 일괄 삭제 UI 제공 |
+| `RISK-09` | 스캔 이미지 PDF·암호화 PDF·비표준 커스텀 폰트 PDF는 Pure-Go 텍스트 레이어 추출만으로 복원할 수 없음 | 한국어 PDF 스파이크(Chrome/Word/한컴 100%) 검증 경로 + `ERR_PDF_SCANNED_NO_TEXT`/`ERR_PDF_ENCRYPTED` 안내 및 네이티브 PDF 지원 모델 자동 우선 경로 유지 |
+| `RISK-10` | 매우 긴 응답의 2x `PNG`/`JPG` 단일 이미지 캡처가 브라우저 캔버스 최대 높이(`16,384 px`)를 초과할 수 있음 | 2x/1x 적응형 캡처 전 높이 상한 사전 검사 및 초과 시 절단 저장 대신 `PDF`/`DOCX` 전환 안내 반환 |
+| `RISK-11` | Edge/Chrome 미설치 Windows 환경에서는 헤드리스 직접 `.pdf` 생성이 불가능함 | `FallbackPrintRequired: true` 반환 시 `#codementor-print-stage` 격리 인쇄(`window.print()`, 5열 이상 가로 `@page` 포함)로 자동 폴백 |
 | `RISK-12` | 로컬 프리뷰(Mode B) 또는 외부 웹(Mode A)에서 타 로컬 포트·사설 IP·클라우드 메타데이터 접근 또는 DNS Rebinding 우회 | Go 루프백 강제 프록시(IP-pinned `DialContext` + `--proxy-bypass-list=<-loopback>`) + CDP `Fetch.enable` 2중 게이트 + 상호 배타 단일 모드 강제 |
 | `RISK-13` | Headless 브라우저가 DOM/SVG/이미지 렌더링 또는 다중 리다이렉트 중 과도한 CPU·메모리·프로세스 고아화 유발 | `15s` 페이지 타임아웃, `idleTimeoutMinutes` 자동 종료, Windows Job Object 커널 자동 정리, 기동 시 고아 `browser_tmp/*` 스윕, 허용 뷰포트 3프리셋 고정(`desktop 1280×800`, `tablet 768×1024`, `mobile 390×844` · 축별 `<= 1280×1024 px` · 총 픽셀 `<= 1,024,000 px` · `<= 2 MiB`) |
 | `RISK-14` | 로그인이 필요한 SPA·사내 대시보드는 Headless 격리 프로필에서 인증 화면만 보일 수 있음 | 개인 브라우저 프로필 미접근 원칙에 따른 의도적 비목표로 명시(문서화 + UI 안내)하며, 로컬 개발 서버 프리뷰와 공개 웹 해부에 집중 |

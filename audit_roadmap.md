@@ -1,6 +1,6 @@
 # CodeMentor Audit & Phase Gate Roadmap (`audit_roadmap.md`)
 
-**문서 버전:** `0.8.0`  
+**문서 버전:** `0.8.3`  
 **기준 표준:** [AI_AUDIT_DOC_STANDARD.md](AI_AUDIT_DOC_STANDARD.md), [AI_IMPLEMENTATION_DOC_STANDARD.md](AI_IMPLEMENTATION_DOC_STANDARD.md)
 
 ---
@@ -9,8 +9,8 @@
 
 ### 1.1 일관성 감사 (Consistency Audit)
 모든 Phase 게이트 통과 시 아래 4항목을 교차 검증한다.
-1. `spec.md` §11의 **10개 Wails 서비스**·`17`개 이벤트명(`85`개 공개 서비스 메서드 포함)이 `internal/app/` 및 `frontend/src/lib/bridge.ts`·`frontend/bindings/`와 1:1 일치하는가?
-2. `designs.md` §4의 CSS 토큰 hex 값과 창 크기(`420×680`, 최소 `360×540`)가 `frontend/src/styles/tokens.css` 및 `main.go`와 일치하는가?
+1. `spec.md` §11의 **10개 Wails 서비스**·`17`개 이벤트명(`86`개 공개 서비스 메서드 포함)이 `internal/app/` 및 `frontend/src/lib/bridge.ts`·`frontend/bindings/`와 1:1 일치하는가?
+2. `designs.md` §4의 CSS 토큰 hex 값과 창 규격(`1920×1080` 기본·`WorkArea` 클램핑·최소 `420×540`, `< 1024px` 컴팩트 폴백)이 `frontend/src/styles/tokens.css`, `internal/session/config_store.go`, `main.go`와 일치하는가?
 3. `spec.md` §13의 토큰 추정 및 컨텍스트 예산 수식이 Go(`token_estimator.go`)와 TS(`tokens.ts`)에서 동일한 결과를 산출하는가?
 4. 코드에 하드코딩된 모델 목록이나 모델명 기반 스펙 추측 테이블이 0건인가?
 
@@ -163,6 +163,18 @@
   2. `internal/advisor` & `internal/llm/providers`: Mode A 사용자·금턴 검색 출처 외 오리진 `ERR_BROWSER_ORIGIN_NOT_GROUNDED` 차단, Layer 1~3 Prefix 바이트 불변, 6회/2캡처 상한, `[UNTRUSTED BROWSER SNAPSHOT]` 격리, Anthropic/Gemini/OpenAI-compat 멀티모달 `ToolResult.Parts` 직렬화 및 비-Vision `0B` 차단.
   3. `internal/app` & `frontend`: `BrowserService` LLM 미노출, 재시작 `OFF` 복귀, 워크스페이스 전환·닫기 자동 연결 해제, 세션 JSON 이미지 바이너리 `0B`, `SendMessage`+`SetMode`/`Disconnect` `-race` 통과, `svelte-check`/`npm test`(`test-browser-ui.mjs` 포함)/`vite build`/`.\build.ps1 -Clean` 통과.
 
+### v0.8.1 ~ v0.8.2: 감사 경화 (`Audit #14~#16`, `Multi-Audit #1`) & 상단 UI 제안 B
+- **목표**: 내보내기(편집/미리보기 동등 시각물·2D 폴백·PDF 배타 잠금·OMML/평문 수식 장식 보존), `.gitignore`(`/**/`·긴 주석·Fail-Closed·베이스명 `**`), 스킬 편집 리소스 보존, CDP 동시 이벤트 큐 분리, 프론트엔드 비동기 소유권·한국어 IME 조합 보호 및 상단 UI 제안 B를 완성한다.
+- **검증 포인트 (Exit Gate)**:
+  1. `docs/audit/remediation_14.md` · `docs/multi_audit/1/remediation_1.md` · `docs/audit/remediation_15.md` · `docs/audit/remediation_16.md` 각 회귀 프로브 및 정상 대조군 PASS.
+  2. Node.js 지원 범위(`^22.22.2 || ^24.15.0 || >=26.0.0`) 및 Markdown 표 화면 가독성 검증 통과.
+
+### v0.8.3: `1920×1080` 와이드 워크벤치 UI 리팩토링 & `UI-AUD-01`~`UI-AUD-10` 시정 (`Zero Feature Addition`)
+- **목표**: 기존 10개 서비스 보안 경계·17종 이벤트 계약을 유지한 채 기본 `1920×1080`(`WorkArea` 클램핑·`LayoutVersion=2` 1회 승격·최소 `420×540`) 2-컬럼 와이드 워크벤치(`>= 1024px`) 및 `< 1024px` 컴팩트 폴백을 도입하고, `UI-AUD-01`~`UI-AUD-10` 순차 메뉴·비파괴 탭 전환·팝오버 계층·비클리핑 정합성을 확보한다.
+- **검증 포인트 (Exit Gate)**:
+  1. Go 백엔드: `WindowPreferences` `LayoutVersion=2` 승격·`ClampWindowSizeToWorkArea`·`WindowService.SavePanelLayout`(`400~680px` 정규화) 단위 테스트 및 `wails3 generate bindings -clean=true -ts -i` (`10 Services, 86 Methods, 17 Events`) 정합성 통과.
+  2. 프론트엔드: `test-async-state.mjs` (`UI-AUD-01`~`UI-AUD-10` 회귀 어서션 포함 `7/7` 테스트 스크립트), `svelte-check` `0 errors / 0 warnings`, `vite build` 및 `.\build.ps1` 단일 EXE 검증 통과.
+
 ---
 
 ## 3. 체크포인트 판정 정책 (Checkpoint Policy)
@@ -186,9 +198,8 @@
 | `RISK-08` | v0.6.0 | 완화됨 | `MaxRepoSizeMiB` (`100~2048 MiB`, 기본 `500 MiB`) 상한 초과 시 캐시 즉시 폐기 및 캐시 정리 UI 제공 |
 | `RISK-09` | v0.7.0 | 완화됨 | 한국어 PDF 스파이크(Chrome/Word/한컴 100%) 통과 + 스캔/암호화 PDF `ERR_PDF_SCANNED_NO_TEXT`/`ERR_PDF_ENCRYPTED` 안내 및 네이티브 PDF 모델 자동 우선 유지 |
 | `RISK-10` | v0.7.0 | 완화됨 | 2x PNG/JPG 단일 이미지 캡처 시 `16,384 px` 높이 상한 사전 검사 및 장문 `PDF`/`DOCX` 전환 안내 |
+| `RISK-11` | v0.7.0 | 완화됨 | Edge/Chrome 미설치 Windows 환경에서도 `FallbackPrintRequired`로 `#codementor-print-stage` + `window.print()` 제공 |
 | `RISK-12` | v0.8.0 | 완화됨 | Go IP-pinned 강제 프록시(`--proxy-bypass-list=<-loopback>`) + CDP `Fetch.enable` 2중 게이트 + 상호 배타 단일 모드 강제 |
 | `RISK-13` | v0.8.0 | 완화됨 | `15s` 페이지 타임아웃, `idleTimeoutMinutes`(`3..30분`), Windows Job Object 자동 정리, 고아 `browser_tmp/*` 스윕, 뷰포트 3프리셋(`1280×800`/`768×1024`/`390×844` · 축별 `<= 1280×1024 px` · 총 픽셀 `<= 1,024,000 px` · `<= 2 MiB`) |
 | `RISK-14` | v0.8.0 | 수용(Design Choice) | Headless 격리 프로필 전용으로 개인 쿠키 미접근 원칙 준수; 공개 웹·로컬 프리뷰 집중 안내 |
 | `RISK-15` | v0.8.0 | 완화됨 | `[UNTRUSTED BROWSER SNAPSHOT]` 래핑, `SEC-F001` 격리, `secret.Sanitize`, Mode A 기본 출처 제한 |
-| `RISK-11` | v0.7.0 | 완화됨 | Edge/Chrome 미설치 Windows 환경에서도 `FallbackPrintRequired`로 `#codementor-print-stage` + `window.print()` 제공 |
-| `RISK-12` | v0.8.0+ | 설계 고정 | 차기 Agent Browser 도입 시 외부 웹 SSRF 엄격 차단 vs 사용자 명시 루프백 오리진 2-모드 격리 선행 고정 |
